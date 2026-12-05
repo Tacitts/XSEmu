@@ -181,16 +181,17 @@ pub fn user_data(layout: &[RootParam], stage: HwStage, args: &RootArgs, roots: &
 /// `volatile`, a place in a volatile table is read too and guarded (`Known::buffer_guarded`: the program checks the word
 /// as it runs and reaches nothing through a V# that changed), its word going into `volatile` for the list's submit to
 /// check ([`WordCheck`]). A place in the directly indexed heap, whose table isn't set or whose word can't be read is
-/// left out, and the translation reads it as it runs. A V# in a static table whose range ([`KnownRun::range`]) `run`
-/// gives a known run's entry for (the binder's next free one, holding the directory run that covers it) is known to be
-/// in that run.
+/// left out, and the translation reads it as it runs. A V# whose range ([`KnownRun::range`]) `run` gives a known run's
+/// entry for (the binder's next free one, holding the directory run that covers it) is known to be in that run; a
+/// guarded one's `run` is also given its [`Guarded`] place and words, for the list's submit to find its run again from
+/// what the table holds then and the program to check the V# against.
 pub fn known(
     layout: &[RootParam],
     args: &RootArgs,
     static_tables: &[bool],
     places: &[BufferPlace],
     read: impl Fn(u64) -> Option<u32>,
-    mut run: impl FnMut(u64, u64) -> Option<u8>,
+    mut run: impl FnMut(u64, u64, Option<Guarded>) -> Option<u8>,
     mut volatile: Option<&mut Vec<WordCheck>>,
 ) -> Known {
     let mut known = Known::default();
@@ -210,17 +211,25 @@ pub fn known(
         let word = |i: u64| read(at.checked_add(4 * i)?);
         let Some(word3) = word(3) else { continue };
         known.buffer_word3.push((place, word3));
+        let guarded = checks.is_some();
         if let Some(checks) = checks {
             known.buffer_guarded.push(place);
             checks.push(WordCheck { at: at + 12, word: word3, mask: !0 });
-            continue;
         }
-        let words = (|| Some([word(0)?, word(1)?, word(2)?, word3]))();
-        if let Some(k) = words.and_then(KnownRun::range).and_then(|(base, bytes)| run(base, bytes)) {
+        let Some(words) = (|| Some([word(0)?, word(1)?, word(2)?, word3]))() else { continue };
+        let guard = guarded.then_some(Guarded { at, words });
+        if let Some(k) = KnownRun::range(words).and_then(|(base, bytes)| run(base, bytes, guard)) {
             known.buffer_runs.push((place, k));
         }
     }
     known
+}
+
+/// A guarded V# a known run was found for: its console heap address and the words the bind read there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Guarded {
+    pub at: u64,
+    pub words: [u32; 4],
 }
 
 /// A descriptor word a bind read from where the title may still change it until the list runs (a volatile table, or
@@ -249,7 +258,7 @@ pub fn table_runs(
     layout: &[RootParam],
     args: &RootArgs,
     tables: &[(u32, u32, Option<u32>)],
-    mut run: impl FnMut(u64, u64) -> Option<u8>,
+    mut run: impl FnMut(u64, u64, Option<Guarded>) -> Option<u8>,
 ) -> Vec<(u32, u8)> {
     tables
         .iter()
@@ -259,7 +268,7 @@ pub fn table_runs(
             if high.is_some_and(|h| u64::from(h) != table >> 32 & 0xFFFF) {
                 return None;
             }
-            Some((param, run(table, u64::from(bytes))?))
+            Some((param, run(table, u64::from(bytes), None)?))
         })
         .collect()
 }
@@ -471,7 +480,7 @@ mod tests {
             vsharps.as_flattened().get(i).copied()
         };
         let mut ranges = Vec::new();
-        let run = |base: u64, bytes: u64| {
+        let run = |base: u64, bytes: u64, _| {
             ranges.push((base, bytes));
             (base != 0x1_0030_0000).then_some(ranges.len() as u8 - 1)
         };
@@ -480,6 +489,31 @@ mod tests {
         assert_eq!(known.buffer_word3.len(), 3);
         assert_eq!(known.buffer_runs, [(places[0], 0)], "the raw V# in one run; the unchecked one asks for none");
         assert_eq!(ranges, [(0x1_0010_0000, 256), (0x1_0030_0000, 512)]);
+    }
+
+    #[test]
+    fn a_guarded_vsharps_run_carries_its_place_and_words() {
+        let mut args = RootArgs::default();
+        args.set_signature(1);
+        args.set_table(0, 0x2000_0000);
+        let layout = [param(RootType::Table, 1, 0, 0)];
+        let vsharps: [[u32; 4]; 2] = [[0x10_0000, 1, 256, 3 << 28], [0x20_0000, 1 | 16 << 16, 8, 1 << 28]];
+        let read = |at: u64| {
+            let i = usize::try_from(at.checked_sub(0x2000_0000)? / 4).ok()?;
+            vsharps.as_flattened().get(i).copied()
+        };
+        let mut asked = Vec::new();
+        let run = |base: u64, bytes: u64, guard: Option<Guarded>| {
+            asked.push((base, bytes, guard));
+            Some(0)
+        };
+        let places = [0, 16].map(|offset| BufferPlace { param: 0, offset });
+        let mut checks = Vec::new();
+        let known = known(&layout, &args, &[false], &places, read, run, Some(&mut checks));
+        assert_eq!(known.buffer_guarded, places);
+        assert_eq!(known.buffer_runs, [(places[0], 0)], "the raw V# in its run; the unchecked one asks for none");
+        assert_eq!(asked, [(0x1_0010_0000, 256, Some(Guarded { at: 0x2000_0000, words: vsharps[0] }))]);
+        assert_eq!(checks.len(), 2, "each word 3 still checked at submit");
     }
 
     #[test]
@@ -549,7 +583,7 @@ mod tests {
             param(RootType::Table, 1, 3, 3),
         ];
         let mut asked = Vec::new();
-        let run = |base: u64, bytes: u64| {
+        let run = |base: u64, bytes: u64, _| {
             asked.push((base, bytes));
             (base != 0x2100_0000).then_some(asked.len() as u8 - 1)
         };
@@ -596,7 +630,7 @@ mod tests {
         let place = |param, offset| BufferPlace { param, offset };
         let places = [place(0, 0x40), place(1, 0x20), place(2, 0), place(3, 0), place(0, 0x80), place(7, 0)];
         let read = |at: u64| (at != 0x2000_008C).then_some(at as u32 ^ 0xFF);
-        let known = known(&layout, &args, &static_tables, &places, read, |_, _| None, None);
+        let known = known(&layout, &args, &static_tables, &places, read, |_, _, _| None, None);
         assert_eq!(
             known.buffer_word3,
             [(place(0, 0x40), 0x2000_00B3)],
@@ -604,10 +638,9 @@ mod tests {
         );
         assert!(known.buffer_runs.is_empty());
         let mut checks = Vec::new();
-        let known = super::known(&layout, &args, &static_tables, &places, read, |_, _| Some(0), Some(&mut checks));
+        let known = super::known(&layout, &args, &static_tables, &places, read, |_, _, _| Some(0), Some(&mut checks));
         assert_eq!(known.buffer_word3, [(place(0, 0x40), 0x2000_00B3), (place(3, 0), 0x2100_00F3)], "a volatile table is read too");
         assert_eq!(known.buffer_guarded, [place(3, 0)], "and its V# checked as the program runs");
-        assert!(known.buffer_runs.iter().all(|&(p, _)| p != place(3, 0)), "a volatile table's V# takes no known run");
         assert_eq!(checks, [WordCheck { at: 0x2100_000C, word: 0x2100_00F3, mask: !0 }], "for its submit to check");
         assert!(checks[0].holds(read));
         assert!(!checks[0].holds(|at| read(at).map(|w| w ^ 1)), "a word 3 changed since the bind");
@@ -704,6 +737,7 @@ mod tests {
             reserved: [0; 2],
             vertex_buffers: [[0; 4]; xsemu_shader::binding::VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
+            known_words: Default::default(),
         };
         let resolve = |a| if a == 0x1000 { 40 } else { UNRESOLVED };
         let resolve_sampler = |a| if a == 0x9000 { 7 } else { UNRESOLVED };
@@ -728,6 +762,7 @@ mod tests {
             reserved: [0; 2],
             vertex_buffers: [[0; 4]; xsemu_shader::binding::VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
+            known_words: Default::default(),
         };
         let layout = [param(RootType::ResourceHeap, 1, 0, 4), param(RootType::SamplerHeap, 1, 1, 5), param(RootType::Table, 1, 2, 6)];
         let resolve = |a| if a == 0x3000_0000 { 900 } else { UNRESOLVED };
@@ -762,6 +797,7 @@ mod tests {
             reserved: [0; 2],
             vertex_buffers: [[0; 4]; xsemu_shader::binding::VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
+            known_words: Default::default(),
         };
         let mut args = RootArgs::default();
         args.set_constants(0, 0, &[5, 0x9040]);
@@ -810,6 +846,7 @@ mod tests {
             reserved: [0; 2],
             vertex_buffers: [[0; 4]; xsemu_shader::binding::VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
+            known_words: Default::default(),
         };
         b.tables[0] = 40;
         let span = |descriptors, sampler| Some(TableSpan { descriptors, sampler });

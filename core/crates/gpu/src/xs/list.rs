@@ -513,7 +513,7 @@ impl Recorder {
         pso: &PipelineState,
         layout: &[RootParam],
         found: &Found,
-        runs: &RefCell<Vec<(KnownRun, u64, u64)>>,
+        runs: &RefCell<Vec<HeldRun>>,
         words: &RefCell<Vec<WordCheck>>,
     ) -> Known {
         let static_tables = pso.static_tables();
@@ -525,13 +525,13 @@ impl Recorder {
         let r = self.lock();
         let args = if compute { &r.roots.compute } else { &r.roots.graphics };
         let bindless = &self.device.inner.bindless;
-        let run = |base: u64, bytes: u64| {
+        let run = |base: u64, bytes: u64, guard: Option<binder::Guarded>| {
             let mut runs = runs.borrow_mut();
             if runs.len() >= KNOWN_RUNS as usize {
                 return None;
             }
             let (srv, uav, delta) = bindless.run_covering(base, bytes)?;
-            runs.push((KnownRun { srv, uav, delta, reserved: 0 }, base, bytes));
+            runs.push((KnownRun { srv, uav, delta, reserved: 0 }, base, bytes, guard));
             Some(runs.len() as u8 - 1)
         };
         let mut checks = words.borrow_mut();
@@ -619,8 +619,9 @@ impl Recorder {
             return Err((E_INVALIDARG, format!("the program reads images through root slot {k}, which names no shader-visible heap")));
         }
         let runs = runs.into_inner();
-        for (entry, (run, ..)) in bindings.known_runs.iter_mut().zip(&runs) {
-            *entry = *run;
+        for (k, &(run, .., guard)) in runs.iter().enumerate() {
+            bindings.known_runs[k] = run;
+            bindings.known_words[k] = guard.map_or([0; 4], |g| g.words);
         }
         let root = host_root(&self.device.inner).map_err(|hr| (hr, "the host has no binding contract root signature".to_string()))?;
         let _scope = owner_scope(Owner::GpuObjects);
@@ -631,7 +632,7 @@ impl Recorder {
         let no_room = |e: windows::core::Error| (e.code().0, "no upload memory for the root constants".to_string());
         let [b0] = allocator.inner.constants([&b0]).map_err(no_room)?;
         let (b1, cpu) = allocator.inner.bindings(&bindings.dwords()).map_err(no_room)?;
-        known.extend(checks(cpu, runs));
+        known.extend(checks(cpu, runs, &pipeline));
         let bindless = &self.device.inner.bindless;
         let l = segment.list();
         // SAFETY: a recording host list; every object it is given lives until the GPU is done with it (the device's,
@@ -722,8 +723,9 @@ impl Recorder {
         bindings.start_instance = start_instance;
         bindings.first_vertex = first_vertex;
         let runs = runs.into_inner();
-        for (entry, (run, ..)) in bindings.known_runs.iter_mut().zip(&runs) {
-            *entry = *run;
+        for (k, &(run, .., guard)) in runs.iter().enumerate() {
+            bindings.known_runs[k] = run;
+            bindings.known_words[k] = guard.map_or([0; 4], |g| g.words);
         }
         let root =
             graphics_root(&self.device.inner).map_err(|hr| (hr, "the host has no binding contract graphics root signature".to_string()))?;
@@ -742,7 +744,7 @@ impl Recorder {
             .inner
             .bindings(&bindings.dwords())
             .map_err(|e| (e.code().0, "no upload memory for the root constants".to_string()))?;
-        known.extend(checks(cpu, runs));
+        known.extend(checks(cpu, runs, &pipeline));
         let bindless = &self.device.inner.bindless;
         let l = segment.list();
         let expanded = pipeline.inner.expanded;
@@ -772,13 +774,17 @@ impl Recorder {
     }
 }
 
-/// The submit checks of the known runs `runs` a `b1` at CPU address `cpu` holds.
-fn checks(cpu: usize, runs: Vec<(KnownRun, u64, u64)>) -> impl Iterator<Item = KnownCheck> {
-    runs.into_iter().enumerate().map(move |(k, (run, base, bytes))| KnownCheck {
+/// A known run a bind found: its entry, the range it covers and, for a guarded V#, where it is and the words read.
+type HeldRun = (KnownRun, u64, u64, Option<binder::Guarded>);
+
+/// The submit checks of the known runs `runs` a `b1` at CPU address `cpu` holds, for a draw or dispatch of `pipeline`.
+fn checks(cpu: usize, runs: Vec<HeldRun>, pipeline: &ComPtr<PipelineState>) -> impl Iterator<Item = KnownCheck> {
+    runs.into_iter().enumerate().map(move |(k, (run, base, bytes, guard))| KnownCheck {
         at: cpu + 4 * (Bindings::KNOWN_RUNS_DWORD as usize + 4 * k),
         base,
         bytes,
         run,
+        guard: guard.map(|g| (g, pipeline.clone())),
     })
 }
 

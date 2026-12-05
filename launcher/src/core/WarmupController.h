@@ -7,6 +7,7 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
@@ -93,6 +94,16 @@ public:
 
     // XSEmu Core's warm-up line: with a game, its folder (and its Core settings file when there is one)
     static QStringList warmupArguments(bool full, const QString& gameFolder = {}, const QString& settingsFile = {});
+    // XSEmu Core's check of a game: "warm-up --check", which builds nothing
+    static QStringList checkArguments(const QString& gameFolder, const QString& settingsFile = {});
+
+    // A game that runs with XSEmu Core: how many pipelines its runs recorded that no warm-up has built
+    // on this PC, as its last check said (nullopt before one finished). Checked in the background
+    // after each of its runs and warm-ups, so Play only reads the answer.
+    std::optional<qint64> unwarmed(const QString& titleId) const;
+    void check(const Game& game);
+    // Ends a check still running and waits for it, before a game or a warm-up starts.
+    void stopCheck();
 
     // What Continue does for a game: the pass a warm-up that stopped without finishing was running, so
     // that running the same command again builds only the keys it left (the emulator keeps every blob
@@ -121,6 +132,7 @@ signals:
     void stateChanged(WarmupController::State state);
     void progressChanged();
     void finished(const WarmupRun& run);
+    void checked(const QString& titleId, qint64 unwarmed);
 
 private:
     void setState(State s);
@@ -158,4 +170,6 @@ private:
     qint64 m_phaseSettled = 0; // pipelines the phases before the current one finished with
     QDateTime m_startedAt;
     QElapsedTimer m_checkpointClock; // throttles the checkpoint writes while progress ticks
+    QPointer<ProcessTree> m_check;
+    QHash<QString, qint64> m_unwarmed;
 };

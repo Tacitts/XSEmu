@@ -428,6 +428,7 @@ impl Warp {
             reserved: [0; 2],
             vertex_buffers,
             known_runs: Default::default(),
+            known_words: Default::default(),
         };
         let reads = if bound.remap.is_empty() { &[NULL_VIEW][..] } else { bound.remap };
         let resource_remap: Vec<[u32; 2]> = reads.iter().map(|&r| [r, r + UAV_OFFSET]).collect();
@@ -435,6 +436,9 @@ impl Warp {
         for (entry, &(address, bytes)) in bindings.known_runs.iter_mut().zip(bound.known_runs) {
             let (srv, uav, delta) = directory.run_covering(address, bytes).unwrap_or((NULL_VIEW, NULL_VIEW + UAV_OFFSET, 0));
             *entry = KnownRun { srv, uav, delta, reserved: 0 };
+        }
+        for (entry, words) in bindings.known_words.iter_mut().zip(bound.known_words) {
+            *entry = *words;
         }
         let mut entries: Vec<Entry> = directory.blocks.iter().flatten().copied().collect();
         if entries.is_empty() {
@@ -721,7 +725,8 @@ struct Dispatch<'a> {
 /// static samplers (`Translated::samplers`), sampler `i` made at `SamplerDescriptorHeap[i]` and its twin without a
 /// depth comparison `PLAIN_SAMPLERS` above it; with none, both places hold a point sampler. `vertex_buffers` are a
 /// draw's V#s, slot by slot from 0, in `b1` (`Bindings::vertex_buffers`). `known_runs` are the ranges of `b1`'s known
-/// runs, entry by entry, each the run of packed pages that holds it (or the null pair where one doesn't).
+/// runs, entry by entry, each the run of packed pages that holds it (or the null pair where one doesn't), and
+/// `known_words` the words a guarded V# is checked against, entry by entry (`Bindings::known_words`).
 #[derive(Clone, Copy, Debug)]
 pub struct Bound<'a> {
     pub tables: [u32; TABLES],
@@ -730,11 +735,20 @@ pub struct Bound<'a> {
     pub samplers: &'a [[u32; 4]],
     pub vertex_buffers: &'a [[u32; 4]],
     pub known_runs: &'a [(u64, u64)],
+    pub known_words: &'a [[u32; 4]],
 }
 
 impl Default for Bound<'_> {
     fn default() -> Self {
-        Bound { tables: [UNRESOLVED; TABLES], remap: &[], images: &[], samplers: &[], vertex_buffers: &[], known_runs: &[] }
+        Bound {
+            tables: [UNRESOLVED; TABLES],
+            remap: &[],
+            images: &[],
+            samplers: &[],
+            vertex_buffers: &[],
+            known_runs: &[],
+            known_words: &[],
+        }
     }
 }
 

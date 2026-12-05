@@ -133,6 +133,7 @@ bool WarmupController::start(bool full, const Game& forGame, QString* error)
             *error = why.isEmpty() ? m_gate.blockedReason(ProcessGate::Action::StartWarmup) : why;
         return false;
     }
+    stopCheck();
     m_game = forGame;
     m_progress = {};
     m_progress.full = full;
@@ -179,6 +180,57 @@ bool WarmupController::start(bool full, const Game& forGame, QString* error)
     p->startTree(m_settings.emulatorPath(),
                  warmupArguments(full, forGame.isValid() ? forGame.folder : QString(), QFileInfo(coreSettings).isFile() ? coreSettings : QString()));
     return true;
+}
+
+QStringList WarmupController::checkArguments(const QString& gameFolder, const QString& settingsFile)
+{
+    QStringList args{QStringLiteral("warm-up"), QStringLiteral("--check"), QStringLiteral("--progress-json")};
+    if (!settingsFile.isEmpty())
+        args << QStringLiteral("--settings") << QDir::toNativeSeparators(settingsFile);
+    args << QDir::toNativeSeparators(gameFolder);
+    return args;
+}
+
+std::optional<qint64> WarmupController::unwarmed(const QString& titleId) const
+{
+    const auto it = m_unwarmed.constFind(titleId);
+    return it == m_unwarmed.cend() ? std::nullopt : std::optional<qint64>(*it);
+}
+
+void WarmupController::check(const Game& game)
+{
+    const RunnerSpec* spec = game.isValid() ? runnerFor(game) : nullptr;
+    if (!spec || !spec->speaksCoreProtocol() || !m_settings.xsemuWarmup() || isActive() || m_check)
+        return;
+    auto* p = new ProcessTree(this);
+    m_check = p;
+    p->setProcessEnvironment(LaunchConfig::runEnvironment(QProcessEnvironment::systemEnvironment(), m_settings, game.titleId()));
+    p->setWorkingDirectory(QFileInfo(m_settings.emulatorPath()).absolutePath());
+    const QString titleId = game.titleId();
+    connect(p, &QProcess::finished, this, [this, p, titleId] {
+        for (const QByteArray& line : p->readAllStandardOutput().split('\n')) {
+            const Protocol::Event ev = Protocol::parse(line.trimmed());
+            if (const auto* c = std::get_if<Protocol::WarmupCheck>(&ev)) {
+                m_unwarmed.insert(titleId, c->unwarmed);
+                emit checked(titleId, c->unwarmed);
+            }
+        }
+        p->deleteLater();
+    });
+    connect(p, &QProcess::errorOccurred, this, [p](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            p->deleteLater();
+    });
+    const QString coreSettings = Paths::coreSettingsToml(titleId);
+    p->startTree(m_settings.emulatorPath(), checkArguments(game.folder, QFileInfo(coreSettings).isFile() ? coreSettings : QString()));
+}
+
+void WarmupController::stopCheck()
+{
+    if (m_check && m_check->state() != QProcess::NotRunning) {
+        m_check->killTree();
+        m_check->waitForFinished(3000); // gone before a warm-up starts: the Core refuses one beside another Core
+    }
 }
 
 void WarmupController::cancel()
@@ -332,6 +384,8 @@ void WarmupController::finish(WarmupRun run)
         m_process = nullptr;
     }
     m_gate.release(ProcessGate::Owner::Warmup);
+    if (!m_spec)
+        m_unwarmed.remove(run.titleId);
     switch (run.result) {
     case WarmupRun::Result::Finished:
     case WarmupRun::Result::NothingToBuild: setState(State::Finished); break;
@@ -340,6 +394,8 @@ void WarmupController::finish(WarmupRun run)
     case WarmupRun::Result::Failed: setState(State::Failed); break;
     }
     emit finished(run);
+    if (!m_spec)
+        check(m_game);
 }
 
 void WarmupController::startRunnerStep()
