@@ -5846,36 +5846,32 @@ mod compute {
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
-    /// A UAV clear of a placed raw buffer view, which has no resource, writes its values to the title memory the view
-    /// names through the buffer over the memory's open chunk, and no further. On a device of its own, so its raw pages
-    /// are the only ones.
-    #[test]
-    fn a_uav_clear_of_a_raw_buffer_view_writes_the_title_memory_it_names() {
+    /// Places a raw UAV of \`bytes\` from \`memory\` on a device of its own, so its raw pages are the only ones, and clears it
+    /// to 0x5566_7788 through the view: no resource is behind it. False, skipped, where the host can't open title memory
+    /// as a heap.
+    fn clear_raw_view(memory: u64, bytes: u64) -> bool {
         use crate::xs::device::{Device, PlacedRaw};
         use crate::xs::failures::count;
         use crate::xs::views::UavDesc;
-        let Some(d) = crate::xs::entry::tests::private_device() else { return };
-        let mut region = xsemu_memory::Region::reserve(None, 0x10000, xsemu_telemetry::Owner::TitleGraphics).unwrap();
-        region.commit(0, 0x10000, xsemu_memory::Protect::ReadWrite).unwrap();
-        let memory = region.base();
-        // SAFETY: our committed region of 64 KiB.
-        let words = unsafe { std::slice::from_raw_parts_mut(memory as *mut u32, 0x4000) };
-        words.fill(0xabab_abab);
+        let Some(d) = crate::xs::entry::tests::private_device() else { return false };
         let (_heap, first) = descriptor_heap(&d, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1);
         let place_raw: unsafe extern "system" fn(*mut c_void, *const D3D12_RESOURCE_DESC, *const PlacedRaw<UavDesc>, u64) =
             call(d.as_raw(), "CreatePlacedRawUnorderedAccessViewX");
-        let view = PlacedRaw { view: UavDesc { format: 39, dimension: 1, view: [0, 0, 64, 0, 0, 0, 1, 0] }, address: memory };
+        let elements = (bytes / 4) as u32;
+        let view = PlacedRaw { view: UavDesc { format: 39, dimension: 1, view: [0, 0, elements, 0, 0, 0, 1, 0] }, address: memory };
         let refused = count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL);
         // SAFETY: the method's shape, into the heap's descriptor.
-        unsafe { place_raw(d.as_raw(), &buffer_uav(0x10000), &view, first) };
+        unsafe { place_raw(d.as_raw(), &buffer_uav(bytes), &view, first) };
         if count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL) > refused {
             skip("this host's D3D12 cannot open title memory as a heap");
-            return;
+            return false;
         }
         // SAFETY: the title device is ours.
         let device = unsafe { crate::xs::com::downcast::<Device>(d.as_raw()) }.unwrap();
         assert!(crate::xs::resource::buffer_at(memory).is_none(), "no resource behind the view");
-        assert_eq!(device.inner.chunks.raw_census(), (1, 1), "one raw page, held by no resource");
+        let pages = bytes.div_ceil(0x1_0000) as usize;
+        assert_eq!(device.inner.chunks.raw_census(), (pages, pages), "its raw pages, held by no resource");
+        let cleared = crate::xs::failures::count("ClearUnorderedAccessViewUint", crate::xs::com::E_NOTIMPL);
         run(&d, DIRECT, |l| {
             let raw = l.as_raw();
             let clear: unsafe extern "system" fn(
@@ -5890,9 +5886,66 @@ mod compute {
             // SAFETY: the method's shape; the view's CPU handle is its slot, as a console heap's is.
             unsafe { clear(raw, first, first, std::ptr::null_mut(), &[0x5566_7788, 0, 0, 0], 0, std::ptr::null()) };
         });
-        assert!(words[..64].iter().all(|&v| v == 0x5566_7788), "{:#x?}", &words[..4]);
-        assert_eq!(words[64], 0xabab_abab, "and no further");
+        assert_eq!(crate::xs::failures::count("ClearUnorderedAccessViewUint", crate::xs::com::E_NOTIMPL), cleared, "the clear ran");
         crate::xs::entry::tests::assert_no_debug_errors();
+        true
+    }
+
+    /// A UAV clear of a placed raw buffer view of title memory allocated as one allocation writes its values there
+    /// through the buffer over the allocation's chunk, and no further.
+    #[test]
+    fn a_uav_clear_of_a_raw_buffer_view_writes_the_title_memory_it_names() {
+        let mut region = xsemu_memory::Region::reserve(None, 0x10000, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+        region.commit(0, 0x10000, xsemu_memory::Protect::ReadWrite).unwrap();
+        // SAFETY: our committed region of 64 KiB.
+        let words = unsafe { std::slice::from_raw_parts_mut(region.base() as *mut u32, 0x4000) };
+        words.fill(0xabab_abab);
+        if clear_raw_view(region.base(), 256) {
+            assert!(words[..64].iter().all(|&v| v == 0x5566_7788), "{:#x?}", &words[..4]);
+            assert_eq!(words[64], 0xabab_abab, "and no further");
+        }
+    }
+
+    /// A UAV clear of a raw buffer view across 64 KiB windows of a section (the pages a raw view holds open a window
+    /// each at the default grid) writes all of it, through a window opened over the whole range, and no further.
+    #[test]
+    fn a_uav_clear_of_a_raw_buffer_view_across_section_windows_writes_all_of_it() {
+        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows::Win32::System::Memory::*;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        use xsemu_memory::sections::{self, Section};
+        const TOTAL: usize = 0x4_0000;
+        const VIEWED: u64 = 0x2_0000;
+        // SAFETY: a pagefile section mapped over a placeholder of its size, both ours.
+        let (section, base) = unsafe {
+            let section = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE | SEC_COMMIT, 0, TOTAL as u32, None).unwrap();
+            let base = VirtualAlloc2(None, None, TOTAL, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS.0, None);
+            assert!(!base.is_null());
+            let v = MapViewOfFile3(section, None, Some(base), 0, TOTAL, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE.0, None);
+            assert_eq!(v.Value, base);
+            (section, base as u64)
+        };
+        assert!(sections::insert(base, TOTAL as u64, Section { id: base, handle: section.0 as isize, size: TOTAL as u64 }, 0));
+        // SAFETY: the section's view, all ours.
+        let words = unsafe { std::slice::from_raw_parts_mut(base as *mut u32, TOTAL / 4) };
+        words.fill(0xabab_abab);
+        if clear_raw_view(base, VIEWED) {
+            let n = (VIEWED / 4) as usize;
+            assert!(
+                words[..n].iter().all(|&v| v == 0x5566_7788),
+                "the first word left is {:?}",
+                words[..n].iter().position(|&v| v != 0x5566_7788)
+            );
+            assert_eq!(words[n], 0xabab_abab, "and no further");
+        }
+        sections::remove(base, TOTAL as u64);
+        // SAFETY: our view and section, which nothing uses any more.
+        unsafe {
+            UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }, MEM_PRESERVE_PLACEHOLDER)
+                .unwrap();
+            CloseHandle(section).unwrap();
+            let _ = VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
+        }
     }
 
     /// `AllocateFromCommandAllocatorX` hands out memory at its alignment that the title writes with the CPU and a

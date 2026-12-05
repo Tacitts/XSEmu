@@ -389,6 +389,14 @@ struct RawPages {
     changes: Option<xsemu_memory::sections::Changes>,
 }
 
+/// What a view of title memory with no buffer reaches it through ([`Chunks::target_at`]): its view of the chunk's buffer,
+/// that buffer, which shaders also write, and the chunk, which must stay open while the GPU uses it.
+pub struct MemoryTarget {
+    pub target: Target,
+    pub host: ID3D12Resource,
+    pub chunk: Arc<Chunk>,
+}
+
 /// Where a raw page the directory couldn't take is named.
 pub const RAW_PAGE_SITE: &str = "ID3D12Device::CreatePlacedRaw*ViewX (a raw view's page in the address directory)";
 
@@ -520,28 +528,13 @@ impl Chunks {
         (raw.pages.len(), alone)
     }
 
-    /// The target a view of title memory with no buffer at `address` reaches (a UAV clear of a raw view): the buffer
-    /// over the open chunk holding it, from its heap offset to the chunk's end, written through the same buffer.
-    pub fn target_at(&self, address: u64) -> Option<(Target, ID3D12Resource, Option<ID3D12Resource>)> {
-        let (chunk, into) = match xsemu_memory::sections::backing(address, 1) {
-            Some((s, offset)) => {
-                let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-                let largest = self.largest.load(Ordering::Relaxed);
-                let chunk = open
-                    .range(Source::Section(s.id, 0)..=Source::Section(s.id, offset))
-                    .rev()
-                    .take_while(|(source, _)| matches!(source, Source::Section(_, start) if start + largest > offset))
-                    .find_map(|(_, w)| w.upgrade().filter(|c| offset < c.base + c.size))?;
-                let into = offset - chunk.base;
-                (chunk, into)
-            }
-            None => {
-                let base = self.allocation_holding(address)?;
-                let chunk = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(&Source::Allocation(base))?.upgrade()?;
-                (chunk, address - base)
-            }
-        };
-        let raw = chunk.raw()?.clone();
+    /// The target a view of title memory with no buffer at `address` reaches for `len` bytes (a UAV clear of a raw
+    /// view): the buffer over a chunk holding all of them, a section's window opened over the whole range if none is,
+    /// from the heap offset of `address` to the chunk's end. `None` where no one chunk holds the range (named by the
+    /// clear). The caller holds [`MemoryTarget::chunk`] until the GPU is done with the target.
+    pub fn target_at(&self, device: &ID3D12Device, bindless: &Arc<Bindless>, address: u64, len: u64) -> Option<MemoryTarget> {
+        let (chunk, into) = self.open(device, bindless, address, len.max(1)).ok()?;
+        let host = chunk.raw()?.clone();
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: chunk.size - into,
@@ -557,7 +550,7 @@ impl Chunks {
             offset: into,
             host_format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN.0 as u32,
         };
-        Some((target, raw.clone(), Some(raw)))
+        Some(MemoryTarget { target, host, chunk })
     }
 }
 

@@ -72,13 +72,18 @@ impl Drop for Changes {
 fn changed(start: u64, end: u64) {
     let _scope = owner_scope(Owner::CoreHeap);
     for (_, c) in CHANGED.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
-        if c.len() < CHANGES_HELD {
-            c.push((start, end));
-        } else {
-            let lo = c.iter().map(|r| r.0).min().unwrap_or(start).min(start);
-            let hi = c.iter().map(|r| r.1).max().unwrap_or(end).max(end);
-            *c = vec![(lo, hi)];
-        }
+        note(c, start, end);
+    }
+}
+
+/// Adds `[start, end)` to a follower's ranges, which past [`CHANGES_HELD`] become one range over them all.
+fn note(c: &mut Ranges, start: u64, end: u64) {
+    if c.len() < CHANGES_HELD {
+        c.push((start, end));
+    } else {
+        let lo = c.iter().map(|r| r.0).min().unwrap_or(start).min(start);
+        let hi = c.iter().map(|r| r.1).max().unwrap_or(end).max(end);
+        *c = vec![(lo, hi)];
     }
 }
 
@@ -190,14 +195,13 @@ mod tests {
     #[test]
     fn past_the_ranges_a_follower_holds_it_holds_one_over_them_all() {
         let base = 0x7e00_0000_0000u64;
-        let changes = Changes::follow();
-        for i in 0..CHANGES_HELD as u64 + 1 {
-            changed(base + i * M, base + i * M + 1);
+        let mut all = Vec::new();
+        for i in 0..CHANGES_HELD as u64 {
+            note(&mut all, base + i * M, base + i * M + 1);
         }
-        let all = changes.take();
-        let (lo, hi) = (all.iter().map(|r| r.0).min().unwrap(), all.iter().map(|r| r.1).max().unwrap());
-        assert!(all.len() < CHANGES_HELD, "held as one range");
-        assert!(lo <= base && hi > base + CHANGES_HELD as u64 * M, "covering every range");
+        assert_eq!(all.len(), CHANGES_HELD, "each range held");
+        note(&mut all, base + CHANGES_HELD as u64 * M, base + CHANGES_HELD as u64 * M + 1);
+        assert_eq!(all, [(base, base + CHANGES_HELD as u64 * M + 1)], "then one range over them all");
     }
 
     fn section(id: u64) -> Section {

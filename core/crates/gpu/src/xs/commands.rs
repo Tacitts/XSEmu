@@ -496,7 +496,11 @@ fn clear_views(p: *mut Com<GraphicsList>, what: &'static str, gpu: u64, cpu: u64
         // SAFETY: a readable 32-byte console descriptor.
         super::fill::readable(cpu, 32).then(|| unsafe { std::ptr::read_unaligned(cpu as *const [u32; 8]) })
     };
-    let views = device.inner.bindless.clear_views(gpu, read, |a| device.inner.chunks.target_at(a));
+    let inner = &device.inner;
+    let views = inner.bindless.clear_views(gpu, read, |a, bytes| {
+        let _placing = super::resource::placing();
+        inner.chunks.target_at(&inner.gpu.device, &inner.bindless, a, bytes)
+    });
     if views.is_none() {
         failures::failed(E_NOTIMPL, what, || format!("view at {gpu:#x} (CPU {cpu:#x}) names nothing the host can write; skipped"));
     }
