@@ -218,6 +218,7 @@ fn main_loop(
             xsemu_gpu::xs::compile::set_skip(store.get(store.key::<bool>("gpu.skip_compiling").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_lazy(store.get(store.key::<bool>("gpu.lazy_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize(store.get(store.key::<bool>("gpu.specialize_buffers").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_specialize_volatile(store.get(store.key::<bool>("gpu.specialize_volatile").map_err(invalid)?));
             xsemu_gpu::xs::binder::set_spill(store.get(store.key::<bool>("gpu.spill_user_data").map_err(invalid)?));
             xsemu_gpu::xs::pages::set_queued(store.get(store.key::<bool>("gpu.queued_remaps").map_err(invalid)?));
             if store.get(store.key::<bool>("gpu.shader_cache").map_err(invalid)?) {
@@ -509,8 +510,13 @@ fn main_loop(
 /// Where the title's files go: `--sandbox`, else run-sandbox beside the executable, made absolute
 /// before the title's start moves the working directory to its package.
 fn sandbox(opts: &RunOptions) -> windows::core::Result<std::path::PathBuf> {
+    sandbox_of(opts.sandbox.as_deref())
+}
+
+/// The sandbox `given`, else run-sandbox beside the executable, made absolute: the run's, and a warm-up's.
+pub fn sandbox_of(given: Option<&std::path::Path>) -> windows::core::Result<std::path::PathBuf> {
     let os = |e: std::io::Error| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string());
-    match &opts.sandbox {
+    match given {
         Some(s) => std::path::absolute(s).map_err(os),
         None => Ok(std::env::current_exe().map_err(os)?.with_file_name("run-sandbox")),
     }
