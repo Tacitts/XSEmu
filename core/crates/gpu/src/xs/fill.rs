@@ -188,6 +188,7 @@ struct Flight {
 struct Stamps {
     _heap: ID3D12QueryHeap,
     back: ID3D12Resource,
+    _charge: Charge,
 }
 
 impl Stamps {
@@ -197,7 +198,8 @@ impl Stamps {
         // SAFETY: a valid description and out pointer.
         unsafe { device.CreateQueryHeap(&desc, &mut heap)? };
         let heap = heap.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-        Ok(Stamps { _heap: heap, back: d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, 24, D3D12_RESOURCE_STATE_COPY_DEST)? })
+        let back = d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, 24, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        Ok(Stamps { _heap: heap, back, _charge: charge(Owner::GpuStaging, Domain::Ram, 24) })
     }
 
     /// Records timestamp `i`.
