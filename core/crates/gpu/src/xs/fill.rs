@@ -197,6 +197,8 @@ struct Verify {
     base: u64,
     len: u64,
     want: Vec<u8>,
+    /// The title's bytes the CPU untiled `want` from.
+    tiled: Vec<u8>,
     /// Each subresource: its index and rows, offsets from `base`.
     subresources: Vec<(u32, Rows)>,
     /// The texture, for the log: its address, description and whether it was read through a page table.
@@ -255,11 +257,25 @@ impl Verify {
             base,
             len,
             want,
+            tiled,
             subresources,
             address: r.inner.address,
             desc: r.inner.desc,
             paged: source.as_ref().is_some_and(|s| s.paged.is_some()),
         })
+    }
+
+    /// The title's bytes under the texture read again: how many differ from those the CPU untiled, and in how many
+    /// 4 KiB pages.
+    fn changed(&self) -> (usize, usize) {
+        let now = readable_spans(self.address, self.tiled.len() as u64, std::iter::once(0..self.tiled.len() as u64).collect());
+        let (mut bytes, mut pages) = (0, 0);
+        for (a, b) in now.chunks(0x1000).zip(self.tiled.chunks(0x1000)) {
+            let n = a.iter().zip(b).filter(|(a, b)| a != b).count();
+            bytes += n;
+            pages += usize::from(n != 0);
+        }
+        (bytes, pages)
     }
 
     /// Compares the rows read back with the CPU's once the fill is done: the subresources that match and those that
@@ -274,6 +290,7 @@ impl Verify {
         }
         // SAFETY: mapped above, `len` bytes.
         let got = unsafe { std::slice::from_raw_parts(at.cast::<u8>(), self.len as usize) };
+        let mut changed = None;
         for (i, rows) in &self.subresources {
             let differs = (0..rows.rows as usize).find_map(|y| {
                 let row = rows.offset + y * rows.pitch..rows.offset + y * rows.pitch + rows.row_bytes;
@@ -286,10 +303,14 @@ impl Verify {
                 None => add(Count::FillVerified, 1),
                 Some((y, x)) => {
                     add(Count::FillVerifyMismatches, 1);
+                    let (bytes, pages) = *changed.get_or_insert_with(|| self.changed());
+                    if bytes == 0 {
+                        add(Count::FillVerifyUnchanged, 1);
+                    }
                     if MISMATCHES_LOGGED.fetch_add(1, Ordering::Relaxed) < LOGGED_MISMATCHES {
                         let d = &self.desc;
                         eprintln!(
-                            "xsemu-core: d3d12_xs: texture fills: the GPU untile differs from the CPU's: texture at {:#x}, format {}, {}x{}, {} slices, {} mips, {}, subresource {i} (mip {}, slice {}), first at row {y}, byte {x} (a write by the title between the two reads shows here too)",
+                            "xsemu-core: d3d12_xs: texture fills: the GPU untile differs from the CPU's: texture at {:#x}, format {}, {}x{}, {} slices, {} mips, {}, subresource {i} (mip {}, slice {}), first at row {y}, byte {x}; {}",
                             self.address,
                             d.Format.0,
                             d.Width,
@@ -299,6 +320,10 @@ impl Verify {
                             if self.paged { "through its pool's windows" } else { "read in place" },
                             rows.mip,
                             rows.slice,
+                            match bytes {
+                                0 => "its title bytes, read again after the fill, hadn't changed since the CPU's read".to_string(),
+                                _ => format!("{bytes} of its title bytes, in {pages} pages, changed after the CPU's read"),
+                            },
                         );
                     }
                 }
