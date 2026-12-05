@@ -63,7 +63,7 @@
 use std::collections::HashMap;
 
 use super::descriptors::{Address, Bank, Follows, Origin, constant, follow, trace};
-use super::formats::{SINT, UINT, UNORM, element};
+use super::formats::{LAST, SINT, UINT, UNORM, element, format};
 use super::{Ctx, NU, PlaceSampler, RN, RO, Refusal, Result, Slot, Type, Value};
 use crate::binding::{CONSTANT_TABLES, ConstantTable, MAX_TABLES, PLAIN_SAMPLERS, RESOURCE_STRIDE, SAMPLER_STRIDE};
 use crate::container::HwStage;
@@ -87,6 +87,9 @@ pub(super) struct Bound {
     pub sampler: Option<SamplerAt>,
     /// Whether it is a gather.
     pub gather: bool,
+    /// The number class a bind found its T# to have ([`super::Known::image_classes`]), and whether it is checked as the
+    /// program runs.
+    pub class: Option<(u8, bool)>,
 }
 
 /// Every image instruction's [`Bound`], by block and index.
@@ -110,6 +113,14 @@ impl Place {
         match self {
             Place::At { k, .. } => vec![*k],
             Place::Followed { ks, .. } => ks.clone(),
+        }
+    }
+
+    /// The root slot and constant byte offset it is at, where it is one with no SGPR offset.
+    pub fn fixed(&self) -> Option<(u32, i64)> {
+        match *self {
+            Place::At { k, offset, load: None } => Some((k, offset)),
+            _ => None,
         }
     }
 
@@ -148,6 +159,12 @@ pub(super) enum View {
 const F32: u32 = 9;
 const I32: u32 = 4;
 const U32: u32 = 5;
+
+/// Whether an image access by `op` reads through a view of its T#'s number class, which a bind may know
+/// ([`Bound::class`]): every one but the atomics.
+pub(super) fn classed(op: Op) -> bool {
+    taken(op) && atomic(op).is_none()
+}
 
 /// The operations this module takes.
 fn taken(op: Op) -> bool {
@@ -340,7 +357,7 @@ fn bind_with(
                 true => Some(sampler_of(sources, native, (b, i), inst.op, m.ssamp, statics, traced)?),
                 false => None,
             };
-            found.push(((b, i), inst.op, Bound { place, view, sampler, gather: is_gather(inst.op) }));
+            found.push(((b, i), inst.op, Bound { place, view, sampler, gather: is_gather(inst.op), class: None }));
         }
     }
     let stores: Vec<Bound> = found.iter().filter(|(_, op, _)| writes(*op)).map(|(_, _, b)| b.clone()).collect();
@@ -679,7 +696,16 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
     let sample_coords = if cube { 4 } else { coords };
     let undef = cx.b.module.undef(cx.t.i32);
     cx.part("number format");
-    let class = number_class(cx, m.srsrc);
+    let known = bound.class.filter(|_| classed(op));
+    let class = match known {
+        Some((class, _)) => cx.i32(class.into()),
+        None => number_class(cx, m.srsrc),
+    };
+    let stale = known.filter(|&(_, guarded)| guarded).map(|(class, _)| {
+        let running = number_class(cx, m.srsrc);
+        let class = cx.i32(class.into());
+        cx.b.cmp(Pred::INe, running, class)
+    });
     if let Some(a) = atomic(op) {
         let write = cx.write_view(position);
         let at: Vec<Value> = (0..3).map(|c| if c < coords { address[c] } else { undef }).collect();
@@ -726,10 +752,33 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
         cx.b.cond_br(active, body, join);
         cx.b.at(body);
     }
-    let kinds: Vec<(bool, u32)> = views.iter().flat_map(|&w| [F32, U32, I32].map(|ty| (w, ty))).collect();
+    const CLASSES: [u32; 3] = [F32, U32, I32];
+    let classes = match known {
+        Some((class, _)) => &CLASSES[usize::from(class).min(2)..][..1],
+        None => &CLASSES[..],
+    };
+    let kinds: Vec<(bool, u32)> = views.iter().flat_map(|&w| classes.iter().map(move |&ty| (w, ty))).collect();
     let blocks: Vec<_> = kinds.iter().map(|_| cx.b.new_block()).collect();
-    let cases = (1..blocks.len()).map(|c| (cx.b.module.constant(Const::Int(cx.t.i32, c as i64)), blocks[c])).collect();
-    cx.b.switch(class, blocks[0], cases);
+    let value = |(written, ty): (bool, u32)| {
+        let view = views.iter().position(|&w| w == written).expect("a kind's view");
+        let class = CLASSES.iter().position(|&c| c == ty).expect("a kind's class");
+        (class + 3 * view) as i64
+    };
+    let mut cases: Vec<_> = (1..blocks.len()).map(|c| (cx.b.module.constant(Const::Int(cx.t.i32, value(kinds[c]))), blocks[c])).collect();
+    let stale = stale.map(|stale| (stale, cx.b.new_block()));
+    let chosen = match stale {
+        Some((stale, block)) => {
+            let none = cx.i32(-1);
+            cases.push((cx.b.module.constant(Const::Int(cx.t.i32, -1)), block));
+            cx.b.select(stale, none, class)
+        }
+        None => class,
+    };
+    if cases.is_empty() {
+        cx.b.br(blocks[0]);
+    } else {
+        cx.b.switch(chosen, blocks[0], cases);
+    }
     let mut results = Vec::new();
     for (&block, &(written, ty)) in blocks.iter().zip(&kinds) {
         cx.b.at(block);
@@ -817,6 +866,11 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
             let channels = if m.d16 { channels.into_iter().map(|c| to16(cx, c, float)).collect() } else { channels };
             results.push((channels, cx.b.current()));
         }
+        cx.b.br(join);
+    }
+    if let Some((_, block)) = stale {
+        cx.b.at(block);
+        results.push((vec![cx.i32(0); 4], block));
         cx.b.br(join);
     }
     cx.b.at(join);
@@ -2455,23 +2509,72 @@ fn select(cx: &mut Ctx<'_, '_>, word3: Value, c: u32, channels: &[Value], float:
 /// format's stencil plane, the only one the gpu crate makes views of.
 const IMAGE_UINT: [u32; 1] = [142];
 
-/// The view a T# in SGPRs from `srsrc` is read through, by its format's number format: 0 float, 1 UINT, 2 SINT. The
-/// buffer formats (1-77) have theirs; an image-only one is UINT if it's in [`IMAGE_UINT`] and float otherwise.
+/// Each format's number class, two bits a format and 32 formats a word: 0 float, 1 UINT, 2 SINT. The buffer formats
+/// (1-77) have theirs; an image-only one is UINT if it's in [`IMAGE_UINT`] and float otherwise.
+pub(super) fn class_of_format(format: u32) -> u8 {
+    class_words().get(format as usize / 32).map_or(0, |w| (w >> (2 * (format % 32)) & 3) as u8)
+}
+
+fn class_words() -> [i64; 16] {
+    let mut words = [0u64; 16];
+    let formats = (1..=LAST).filter_map(|f| format(f).map(|(_, nf)| (f, nf)));
+    for (f, nf) in formats.chain(IMAGE_UINT.map(|f| (f, UINT))) {
+        let class = match nf {
+            UINT => 1u64,
+            SINT => 2,
+            _ => 0,
+        };
+        words[f as usize / 32] |= class << (2 * (f % 32));
+    }
+    words.map(|w| w as i64)
+}
+
+/// The view a T# in SGPRs from `srsrc` is read through, by its format's number class ([`class_words`]): 0 float, 1
+/// UINT, 2 SINT.
 fn number_class(cx: &mut Ctx<'_, '_>, srsrc: u8) -> Value {
     let word1 = cx.get(Slot::from(srsrc) + 1);
     let k = cx.i32(20);
     let format = cx.b.bin(BinOp::LShr, word1, k);
     let k = cx.i32(0x1FF);
     let format = cx.b.bin(BinOp::And, format, k);
-    let nf = element(cx, format).nf;
-    let (u, s) = (cx.i32(UINT.into()), cx.i32(SINT.into()));
-    let (is_u, is_s) = (cx.b.cmp(Pred::IEq, nf, u), cx.b.cmp(Pred::IEq, nf, s));
-    let is_u = IMAGE_UINT.iter().fold(is_u, |acc, &f| {
-        let f = cx.i32(f.into());
-        let is = cx.b.cmp(Pred::IEq, format, f);
-        cx.b.bin(BinOp::Or, acc, is)
-    });
-    let (one, two, zero) = (cx.i32(1), cx.i32(2), cx.i32(0));
-    let class = cx.b.select(is_s, two, zero);
-    cx.b.select(is_u, one, class)
+    let k = cx.i32(5);
+    let index = cx.b.bin(BinOp::LShr, format, k);
+    let mut word = cx.i64(0);
+    for (i, w) in class_words().into_iter().enumerate().filter(|&(_, w)| w != 0) {
+        let k = cx.i32(i as i64);
+        let is = cx.b.cmp(Pred::IEq, index, k);
+        let w = cx.i64(w);
+        word = cx.b.select(is, w, word);
+    }
+    let k = cx.i32(31);
+    let shift = cx.b.bin(BinOp::And, format, k);
+    let k = cx.i32(1);
+    let shift = cx.b.bin(BinOp::Shl, shift, k);
+    let i64_ty = cx.i64_ty();
+    let shift = cx.zext(shift, i64_ty);
+    let class = cx.b.bin(BinOp::LShr, word, shift);
+    let class = cx.b.cast(CastOp::Trunc, class, cx.t.i32);
+    let k = cx.i32(3);
+    cx.b.bin(BinOp::And, class, k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_class_table_holds_each_formats_number_class() {
+        let words = class_words();
+        let class = |f: u32| words[f as usize / 32] >> (2 * (f % 32)) & 3;
+        for f in 0..512 {
+            let want = match format(f).map(|(_, nf)| nf) {
+                Some(UINT) => 1,
+                Some(SINT) => 2,
+                _ if IMAGE_UINT.contains(&f) => 1,
+                _ => 0,
+            };
+            assert_eq!(class(f), want, "format {f}");
+        }
+        assert_eq!([5, 6, 13, 60, 61, 77, 142].map(class), [1, 2, 0, 1, 2, 0, 1]);
+    }
 }

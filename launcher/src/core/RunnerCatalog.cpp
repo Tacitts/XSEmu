@@ -411,6 +411,20 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
     s.cacheDir = r.str("cacheDir");
     if (!s.cacheDir.isEmpty() && !isRunnerPath(s.cacheDir))
         r.failField(QStringLiteral("cacheDir"), QStringLiteral("is not inside {runnerDir}/ or {installDir}/"));
+    s.brokenVersions = r.list("brokenVersions");
+    if (s.brokenVersions.contains(QString()))
+        r.failField(QStringLiteral("brokenVersions"), QStringLiteral("has an empty version"));
+    else if (s.isBrokenVersion(s.pinnedVersion()))
+        r.failField(QStringLiteral("brokenVersions"), QStringLiteral("names the pinned version"));
+    else if (!s.brokenVersions.isEmpty() && !s.replacedBy.isEmpty())
+        r.failField(QStringLiteral("brokenVersions"), QStringLiteral("is set on a replaced runner, which has no update to offer"));
+    s.clearOnVersionChange = r.list("clearOnVersionChange");
+    for (const QString& folder : s.clearOnVersionChange) {
+        // a folder below the runner's own or its install, every name plain (RunnerSpec::isPlainFolder):
+        // no short name, stream, trailing dot or "." that could name the install another way
+        if (!RunnerSpec::isPlainFolder(folder))
+            r.failField(QStringLiteral("clearOnVersionChange"), QStringLiteral("names %1, which is not a folder inside {runnerDir}/ or {installDir}/").arg(folder));
+    }
     s.configFile = r.str("configFile");
     if (!s.configFile.isEmpty() && !isRunnerPath(s.configFile))
         r.failField(QStringLiteral("configFile"), QStringLiteral("is not inside {runnerDir}/ or {installDir}/"));
