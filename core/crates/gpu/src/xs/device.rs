@@ -167,7 +167,7 @@ impl Device {
         let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
         // A view of a texture made there as it describes, the title's own or one made for a view before, sees that
         // texture, whose writes it must see: it's used again, after any placed over it since.
-        if !buffer && let Some(r) = super::resource::texture_at(address).filter(|r| desc_key(&r.inner.desc) == key) {
+        if !buffer && let Some(r) = super::resource::texture_at(address).filter(|r| desc_key(&r.inner.desc()) == key) {
             self.fills.touch(&r.inner);
             return;
         }

@@ -135,7 +135,7 @@ pub struct Transition {
 impl Transition {
     pub fn apply(&self) {
         if let Some(r) = Resource::live(self.raw, self.serial)
-            && let Some(t) = &r.inner.fill
+            && let Some(t) = r.inner.fill()
         {
             t.set(self.subresource, self.after);
         }
@@ -229,9 +229,9 @@ impl Fills {
     /// Fills `r` at the next submit, and again after each write to its pages.
     pub fn add(&self, r: &ComPtr<Resource>) {
         let _scope = owner_scope(Owner::GpuObjects);
-        let bytes = r.inner.fill.as_ref().map_or(0, |t| t.bytes);
+        let bytes = r.inner.fill().map_or(0, |t| t.bytes);
         let p = Pending { raw: r.as_raw() as u64, serial: r.inner.serial, address: r.inner.address, bytes };
-        self.watched.lock().unwrap_or_else(|e| e.into_inner()).insert(p.address, p.bytes, p.serial, layout(&r.inner.desc), p);
+        self.watched.lock().unwrap_or_else(|e| e.into_inner()).insert(p.address, p.bytes, p.serial, layout(&r.inner.desc()), p);
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(p);
     }
 
@@ -282,7 +282,7 @@ impl Fills {
     /// takes tiles again at the next submit, filled from its pages.
     pub fn touch(&self, r: &Resource) {
         let _scope = owner_scope(Owner::GpuObjects);
-        let Some(t) = &r.fill else { return };
+        let Some(t) = r.fill() else { return };
         let Some(p) = self.watched.lock().unwrap_or_else(|e| e.into_inner()).touch(r.address, t.bytes, r.serial) else { return };
         if r.reserved().is_none() {
             return;
@@ -403,7 +403,7 @@ impl Host {
         let mut plans = Vec::new();
         let mut total = 0u64;
         for (r, want) in textures {
-            let Some(tracked) = &r.inner.fill else { continue };
+            let Some(tracked) = r.inner.fill() else { continue };
             let res = &r.inner;
             let covered = |bytes: Range<u64>| {
                 watched.lock().unwrap_or_else(|e| e.into_inner()).covered(res.address, tracked.bytes, res.serial, bytes)
@@ -436,7 +436,7 @@ impl Host {
         let untiling = std::time::Instant::now();
         for (r, _, surface, footprints) in &plans {
             let whole = 0..surface.size();
-            let volume = r.inner.desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+            let volume = r.inner.desc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
             let spans: Vec<Range<u64>> = footprints
                 .iter()
                 .map(|(_, _, rows)| if volume { None } else { span(surface, rows.slice, rows.mip) }.unwrap_or(whole.clone()))
@@ -517,10 +517,10 @@ fn plan(
         Want::Bare(p) => (Some(&p[..]), true, false),
         Want::Used(p) => (Some(&p[..]), true, true),
     };
-    let surface = match states::texture_surface(console_desc(&r.desc)) {
+    let surface = match states::texture_surface(console_desc(&r.desc())) {
         Ok(s) if untile::supported(&s) => s,
         Ok(_) => {
-            let d = &r.desc;
+            let d = r.desc();
             failures::failed(E_NOTIMPL, SITE, || {
                 format!(
                     "texture at {:#x} (dimension {}, format {}, {} samples, flags {:#x}): untiling depth and multisampled textures",
@@ -530,7 +530,7 @@ fn plan(
             return None;
         }
         Err(hr) => {
-            failures::failed(hr, SITE, || format!("texture at {:#x}: {:?}", r.address, console_desc(&r.desc)));
+            failures::failed(hr, SITE, || format!("texture at {:#x}: {:?}", r.address, console_desc(&r.desc())));
             return None;
         }
     };
