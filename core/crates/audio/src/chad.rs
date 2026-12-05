@@ -363,24 +363,28 @@ impl Stream {
             return;
         }
         STATS.blocks.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: the title's output holds one block of the stream, and no other slice of it is
-        // alive.
+        let at = |c: usize, i: usize| if self.deinterleaved { c * frames + i } else { i * channels + c };
+        let mut engine = engine.filter(|_| command.input != 0);
+        // The input is copied, and its slice gone, before the output's slice is made: a title may
+        // convolve in place.
+        if let Some(engine) = engine.as_mut() {
+            // SAFETY: the title's input holds one block of the stream, and no slice of its output
+            // is alive yet.
+            let input = unsafe { std::slice::from_raw_parts(command.input as *const f32, frames * channels) };
+            for c in 0..channels {
+                for (i, s) in engine.input[c * frames..(c + 1) * frames].iter_mut().enumerate() {
+                    *s = input[at(c, i)];
+                }
+            }
+        }
+        // SAFETY: the title's output holds one block of the stream, and no other slice of it, or
+        // of the input, is alive.
         let output = unsafe { std::slice::from_raw_parts_mut(command.output as *mut f32, frames * channels) };
-        let Some(engine) = engine.filter(|_| command.input != 0) else {
+        let Some(engine) = engine else {
             STATS.silent.fetch_add(1, Ordering::Relaxed);
             output.fill(0.0);
             return;
         };
-        // The input is copied before the output is made, a channel at a time: a title may
-        // convolve in place.
-        // SAFETY: the title's input holds one block of the stream.
-        let input = unsafe { std::slice::from_raw_parts(command.input as *const f32, frames * channels) };
-        let at = |c: usize, i: usize| if self.deinterleaved { c * frames + i } else { i * channels + c };
-        for c in 0..channels {
-            for (i, s) in engine.input[c * frames..(c + 1) * frames].iter_mut().enumerate() {
-                *s = input[at(c, i)];
-            }
-        }
         let (mut skipped, mut silent_input) = (true, true);
         for (c, convolver) in engine.convolvers.iter_mut().enumerate() {
             let done = convolver.process(&engine.input[c * frames..(c + 1) * frames], &mut engine.out);
@@ -999,6 +1003,42 @@ mod tests {
         }
         assert_eq!(deactivate(s), S_OK);
         assert!(outputs.iter().all(|o| o.iter().all(|v| !v.is_nan())), "every block ran before it returned");
+        assert_eq!(disconnect(dsp), S_OK);
+    }
+
+    #[test]
+    fn a_block_convolved_in_place_matches_one_with_its_own_output() {
+        let response = layout(&[0.25, 1.0, -0.5], 512);
+        let input: Vec<f32> = (0..1024).map(|i| ((i * 13) % 29) as f32 / 29.0 - 0.5).collect();
+        let (dsp, _base) = connect_one(4);
+        let a = Activation {
+            kind: CONVOLUTION,
+            block_frames: 512,
+            channels: 2,
+            response_floats: response.len() as u32,
+            response: response.as_ptr() as u64,
+            ..Activation::default()
+        };
+        let ((apart, apart_status), (in_place, in_place_status)) = (stream(dsp, &a), stream(dsp, &a));
+        let mut want = vec![0.0f32; 1024];
+        block(apart, apart_status, &input, &mut want, [1.0, 1.0]);
+        let mut buffer = input.clone();
+        let command = Command {
+            begin_scale: 1.0,
+            end_scale: 1.0,
+            input: buffer.as_ptr() as u64,
+            output: buffer.as_mut_ptr() as u64,
+            block_buffer_multiplier: 0,
+        };
+        let mut sequence = 0;
+        assert_eq!(submit(in_place, &command, &mut sequence), S_OK);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while in_place_status.last_processed.load(Ordering::Acquire) != sequence {
+            assert!(Instant::now() < deadline, "block {sequence} not processed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(buffer, want);
+        assert_eq!((deactivate(apart), deactivate(in_place)), (S_OK, S_OK));
         assert_eq!(disconnect(dsp), S_OK);
     }
 
