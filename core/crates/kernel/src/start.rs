@@ -745,4 +745,53 @@ mod tests {
         // Its TLS template stays in use for every thread the process starts, as a title's would.
         std::mem::forget(b);
     }
+
+    const CONFINED_CHILD: &str = "XSEMU_START_CONFINED_CHILD";
+
+    /// A thread already running when the process confines itself, as the PC runtime's thread pool
+    /// workers are, gets its title TLS when the title's images get theirs, after the confinement.
+    #[test]
+    fn a_thread_running_before_the_confinement_gets_its_tls() {
+        if let Some(dir) = std::env::var_os(CONFINED_CHILD) {
+            let dir = std::path::PathBuf::from(dir);
+            let b = Binder::new(Exports::default(), TitleDlls::mapped(&dir).unwrap(), crate::host::lookup, Box::new(|_| 0xdead));
+            let Route::Title(_) = b.route("first.dll", Name::Name("Entry")) else { panic!("{:?}", b.title().loaded()) };
+            let images = b.title().images();
+            let base = images[0].base;
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let (running, started) = std::sync::mpsc::channel::<()>();
+            let early = xsemu_telemetry::thread::spawn("test-early", xsemu_telemetry::thread::Role::Title, move || {
+                running.send(()).unwrap();
+                wait.recv().unwrap();
+                // SAFETY: the sample's TLS reader, on a thread that started before the confinement.
+                let f: unsafe extern "system" fn() -> u32 = unsafe { std::mem::transmute((base + 0x1040) as usize) };
+                // SAFETY: as above.
+                unsafe { f() }
+            })
+            .unwrap();
+            started.recv().unwrap();
+            let root = dir.join("sandbox");
+            std::fs::create_dir_all(&root).unwrap();
+            crate::files::confine(&root).unwrap();
+            assign_tls(&images).unwrap();
+            go.send(()).unwrap();
+            assert_eq!(early.join().unwrap(), 0x0707_0707, "a thread running before the confinement gets its TLS");
+            std::mem::forget(b);
+            return;
+        }
+        if on_wine() {
+            println!("SKIPPED: Wine doesn't enforce integrity levels");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("xsemu-start-confined-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("first.dll"), xsemu_loader::testpe::Builder::sample().build()).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["start::tests::a_thread_running_before_the_confinement_gets_its_tls", "--exact", "--test-threads=1"])
+            .env(CONFINED_CHILD, &dir)
+            .status()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success(), "the confined child: {status}");
+    }
 }
