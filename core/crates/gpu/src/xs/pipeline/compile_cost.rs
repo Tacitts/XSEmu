@@ -55,7 +55,8 @@ fn recipe(stage: Stage, native: xsemu_shader::container::NativeProgram, params: 
 /// What the lever's binds read for `native`: `XSEMU_COMPILE_WORD3` at each place its V#s are read from, else nothing;
 /// with `XSEMU_COMPILE_APART`, every image pair apart; with `XSEMU_COMPILE_CLASS` (0 float, 1 UINT, 2 SINT), that
 /// number class for the T# at each fixed place, checked as the program runs too with `XSEMU_COMPILE_GUARDED`, which
-/// also guards each V# place.
+/// also guards each V# place; with `XSEMU_COMPILE_RUNS`, a known run for each V# place while a draw's entries last
+/// (`all`: for every place, past them, as an upper bound).
 fn known(native: &xsemu_shader::container::NativeProgram) -> Known {
     let word3 = std::env::var("XSEMU_COMPILE_WORD3").ok().and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok());
     let images_apart = std::env::var_os("XSEMU_COMPILE_APART").is_some();
@@ -70,10 +71,13 @@ fn known(native: &xsemu_shader::container::NativeProgram) -> Known {
     let known = Known { images_apart, image_classes, image_guarded, ..Known::default() };
     let Some(word3) = word3 else { return Known { table_runs, ..known } };
     let places = translate::buffer_places(native).unwrap_or_default();
-    let runs = std::env::var_os("XSEMU_COMPILE_RUNS").is_some() && !guarded;
     let free = KNOWN_RUNS as usize - table_runs.len();
-    let buffer_runs =
-        if runs { places.iter().take(free).enumerate().map(|(k, &p)| (p, (table_runs.len() + k) as u8)).collect() } else { Vec::new() };
+    let entry = |k: usize| ((table_runs.len() + k) % KNOWN_RUNS as usize) as u8;
+    let buffer_runs = match std::env::var("XSEMU_COMPILE_RUNS").ok().as_deref() {
+        Some("all") => places.iter().enumerate().map(|(k, &p)| (p, entry(k))).collect(),
+        Some(_) => places.iter().take(free).enumerate().map(|(k, &p)| (p, entry(k))).collect(),
+        None => Vec::new(),
+    };
     let buffer_guarded = if guarded { places.clone() } else { Vec::new() };
     Known { buffer_word3: places.into_iter().map(|p| (p, word3)).collect(), buffer_runs, buffer_guarded, table_runs, ..known }
 }
@@ -90,7 +94,14 @@ fn cost(device: &Device, file: &[u8]) -> Result<Cost, String> {
             let StageIo::Cs(_) = &native.io else { return Err("no dispatch settings".into()) };
             let named = "the serialized compute program".to_string();
             let s = StageRecipe::new(Arc::new(native), None, Vec::new(), named);
-            let program = translated(device, &s, &known(&s.native)).map_err(|(_, why)| why)?;
+            let known = known(&s.native);
+            println!(
+                "# {} V# places, {} in known runs, {} tables",
+                known.buffer_word3.len(),
+                known.buffer_runs.len(),
+                known.table_runs.len()
+            );
+            let program = translated(device, &s, &known).map_err(|(_, why)| why)?;
             let dxil = &program.dxil;
             let root = host_root(device).map_err(|hr| format!("the root signature: {hr:#x}"))?;
             let t = Instant::now();

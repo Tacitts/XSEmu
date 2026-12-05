@@ -216,13 +216,14 @@ pub struct BufferPlace {
 ///
 /// `buffer_runs` names the places whose V#'s whole range the binder found in one directory run, each with its entry
 /// of `Bindings::known_runs` (`crate::binding`'s known runs): an access there whose range check bounds it by that range
-/// (its known word 3 says OOB_SELECT 3 and it has no index, or OOB_SELECT 0 and no SGPR offset) reads the entry's
-/// views instead of the directory.
+/// (its known word 3 says OOB_SELECT 3 and it has no index, or OOB_SELECT 0 and no SGPR offset), and every scalar load
+/// there (`s_buffer_load_*`, whose range the run's holds), reads the entry's views instead of the directory.
 ///
 /// `buffer_guarded` names the places whose V# the binder read from a volatile table, which the title may change until
 /// the list runs: an access there checks the V#'s word 3 as it runs against the one the build was written for, and
-/// where they differ reaches nothing (its range taken as empty), as a draw whose build isn't ready is dropped. A
-/// guarded place takes no known run.
+/// where they differ reaches nothing (its range taken as empty), as a draw whose build isn't ready is dropped. One that
+/// reads through a known run checks the V#'s four words against those the run was found for (`Bindings::known_words`)
+/// and reaches nothing where they differ.
 ///
 /// `image_classes` gives the number class (0 float, 1 UINT, 2 SINT: [`image_class`]) of the T# at each place of
 /// [`image_places`] the binder read one at, so an access there reads through that class's view alone, not a switch
@@ -362,16 +363,17 @@ pub fn buffer_places(native: &NativeProgram) -> std::result::Result<Vec<BufferPl
     Ok(places)
 }
 
-/// Each buffer access whose V# is read from one place, by block and instruction, with that place.
+/// Each buffer access and scalar buffer load whose V# is read from one place, by block and instruction, with that place.
 fn buffers_at(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram) -> HashMap<(usize, usize), BufferPlace> {
     let mut at = HashMap::new();
     for (b, block) in sources.program.blocks.iter().enumerate() {
         for (i, inst) in block.insts.iter().enumerate() {
-            let Fields::Buf(buf) = &inst.fields else { continue };
-            if !matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) {
-                continue;
-            }
-            let origin = descriptors::trace(sources, native, b as u32, i, buf.srsrc, 4);
+            let srsrc = match &inst.fields {
+                Fields::Buf(buf) if matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) => buf.srsrc,
+                Fields::Smem(s) if memory::buffer_load_dwords(inst.op).is_some() => s.sbase,
+                _ => continue,
+            };
+            let origin = descriptors::trace(sources, native, b as u32, i, srsrc, 4);
             if let descriptors::Origin::Indexed {
                 param,
                 root: RootType::Table | RootType::ResourceHeap,
@@ -513,7 +515,6 @@ fn translate_with(
         .collect();
     let known_runs: HashMap<(usize, usize), u8> = buffers_at(&sources, native)
         .into_iter()
-        .filter(|(_, place)| !known.buffer_guarded.contains(place))
         .filter_map(|(at, place)| known.buffer_runs.iter().find(|(p, _)| *p == place).map(|&(_, k)| (at, k)))
         .collect();
     let known_runs: HashMap<(usize, usize), u8> = known_runs
@@ -881,6 +882,9 @@ pub(crate) struct Ctx<'m, 'p> {
     guard: bool,
     /// The known run the current buffer access reads instead of the directory.
     pub(super) known_run: Option<u8>,
+    /// The first register of the current access's V#, where it reads through a known run only while the V# holds the
+    /// words that run was found for ([`Known::buffer_guarded`]).
+    pub(super) run_words: Option<Slot>,
     pub b: Builder<'m>,
     pub t: Types,
     program: &'p Program,
@@ -1018,6 +1022,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
             guarded: HashSet::new(),
             guard: false,
             known_run: None,
+            run_words: None,
             memory: None,
             dump: Vec::new(),
             pixel: None,
@@ -1425,10 +1430,12 @@ impl<'m, 'p> Ctx<'m, 'p> {
             }
             Fields::Sopp { .. } => self.sopp(inst.op),
             Fields::Smem(s) => {
-                self.known_run =
-                    self.known_runs.get(&(self.cur, self.index)).copied().filter(|_| memory::scalar_load_dwords(inst.op).is_some());
+                let at = (self.cur, self.index);
+                self.known_run = self.known_runs.get(&at).copied().filter(|_| memory::dwords(inst.op).is_some());
+                self.run_words = (self.known_run.is_some() && self.guarded.contains(&at)).then_some(Slot::from(s.sbase));
                 let lowered = memory::smem(self, inst.op, s);
                 self.known_run = None;
+                self.run_words = None;
                 lowered
             }
             Fields::Valu(v) if !vector::once(inst.op) => self.per_lane(|cx| vector::lower(cx, inst.op, v)),
@@ -1443,9 +1450,11 @@ impl<'m, 'p> Ctx<'m, 'p> {
                     _ => false,
                 };
                 self.known_run = self.known_runs.get(&(self.cur, self.index)).copied().filter(|_| word3.is_some_and(bounded));
+                self.run_words = (self.guard && self.known_run.is_some()).then_some(Slot::from(b.srsrc));
                 let lowered = self.per_lane(|cx| memory::buffer(cx, inst.op, b));
                 self.known = None;
                 self.known_run = None;
+                self.run_words = None;
                 self.guard = false;
                 lowered
             }

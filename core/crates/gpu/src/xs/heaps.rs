@@ -142,12 +142,14 @@ impl State {
 }
 
 /// A known run a recorded draw's or dispatch's `b1` holds ([`KnownRun`]): where its entry sits in upload memory, the
-/// range it covers and what the entry holds now.
+/// range it covers and what the entry holds now; for a guarded V#, where it is and the words its entry was found for,
+/// which its `Bindings::known_words` entry holds (`Bindings::KNOWN_WORDS_DWORD` less `KNOWN_RUNS_DWORD` above `at`).
 pub struct KnownCheck {
     pub at: usize,
     pub base: u64,
     pub bytes: u64,
     pub run: KnownRun,
+    pub guard: Option<super::binder::Guarded>,
 }
 
 /// The device's bindless heap and directory.
@@ -474,6 +476,7 @@ impl Bindless {
             reserved: [0; 2],
             vertex_buffers: [[0; 4]; xsemu_shader::binding::VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
+            known_words: Default::default(),
         }
     }
 
@@ -1064,7 +1067,9 @@ impl Bindless {
     }
 
     /// At a list's submit, after the sync: rewrites each of its known runs whose range the directory now holds
-    /// otherwise, with the run covering it now or, where none does, the null pair, named under `gpu.log_failures`.
+    /// otherwise, with the run covering it now or, where none does, the null pair, named under `gpu.log_failures`. A
+    /// guarded V# is read again first, and one the title has changed since takes the range and run of its words now,
+    /// which its `known_words` entry is rewritten to.
     pub fn recheck(&self, checks: &mut [KnownCheck]) {
         if checks.is_empty() {
             return;
@@ -1072,7 +1077,21 @@ impl Bindless {
         let null = KnownRun { srv: NULL_PAIR, uav: NULL_PAIR + self.uav_offset, delta: 0, reserved: 0 };
         let s = self.lock();
         for c in checks {
-            let now = s.directory.run_covering(c.base, c.bytes).map_or(null, |(srv, uav, delta)| KnownRun { srv, uav, delta, reserved: 0 });
+            if let Some(guard) = &mut c.guard {
+                // SAFETY: each dword is inside a registered heap, whose memory lives while it is registered.
+                let word = |i: u64| {
+                    s.tables.holds(guard.at + 4 * i, 4).then(|| unsafe { std::ptr::read_unaligned((guard.at + 4 * i) as *const u32) })
+                };
+                if let Some(words) = (|| Some([word(0)?, word(1)?, word(2)?, word(3)?]))().filter(|w| *w != guard.words) {
+                    (c.base, c.bytes) = KnownRun::range(words).unwrap_or((0, 0));
+                    let row = c.at + 4 * (Bindings::KNOWN_WORDS_DWORD - Bindings::KNOWN_RUNS_DWORD) as usize;
+                    // SAFETY: the entry's row in the list's `b1`, as for the run's below.
+                    unsafe { (row as *mut [u32; 4]).write_unaligned(words) };
+                    guard.words = words;
+                }
+            }
+            let run = (c.bytes > 0).then(|| s.directory.run_covering(c.base, c.bytes)).flatten();
+            let now = run.map_or(null, |(srv, uav, delta)| KnownRun { srv, uav, delta, reserved: 0 });
             if now == c.run {
                 continue;
             }
