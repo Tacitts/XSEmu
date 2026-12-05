@@ -81,6 +81,13 @@ pub enum Count {
     FillFlightUs,
     FillGpuUntileUs,
     FillGpuCopyUs,
+    /// Under `gpu.untile_pool_windows`: subresources untiled on the GPU through windows of their page pool, the pool
+    /// windows opened, and subresources left on the CPU because their pages were in more than one pool or none, or in
+    /// more block windows than a dispatch takes.
+    FillPooled,
+    FillPoolWindows,
+    FillCpuPools,
+    FillCpuWindows,
     /// Presses and releases a `--input-script` gave the title.
     ScriptedInput,
     /// The microseconds submits spent bringing the mirrors of shader-visible heaps up to date (logged as
@@ -172,6 +179,10 @@ const NAMES: [&str; COUNTS] = [
     "ms fills spent in flight",
     "GPU ms untiling",
     "GPU ms copying fills",
+    "subresources untiled through pool windows",
+    "pool windows opened",
+    "CPU-untiled outside one pool",
+    "CPU-untiled past the pool windows a dispatch takes",
     "scripted inputs",
     "ms syncing descriptors",
     "slots remirrored for their resource",

@@ -150,6 +150,11 @@ impl Pools {
         Some(base)
     }
 
+    /// The pools registered: each one's base and pages.
+    pub fn list(&self) -> BTreeMap<u64, u64> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// `UnregisterPagePoolX`: whether `handle` named a pool.
     pub fn unregister(&self, handle: u64) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle).is_some()
