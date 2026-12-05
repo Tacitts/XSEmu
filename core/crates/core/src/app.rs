@@ -262,6 +262,7 @@ fn main_loop(
             xsemu_storage::set_unbuffered(store.get(store.key::<bool>("storage.unbuffered").map_err(invalid)?));
             let output: Key<u32> = store.key("audio.output").map_err(invalid)?;
             xsemu_audio::output::set_mode(xsemu_audio::output::Mode::from_choice(store.get(output)));
+            xsemu_audio::output::mix::set_mix_times(store.get(store.key::<bool>("audio.mix_times").map_err(invalid)?));
             let bcpack: Key<u32> = store.key("storage.bcpack_tables").map_err(invalid)?;
             xsemu_storage::tables_file::start(store.get(bcpack) == 0);
             Work::Title(
