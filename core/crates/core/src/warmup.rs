@@ -225,6 +225,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     {
         eprintln!("xsemu-core: warm-up: the pipeline record can't be added to: {e}; samplers placed here aren't recorded");
     }
+    let read_started = Instant::now();
     let record = match Record::read(&path) {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
@@ -234,6 +235,8 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
     }
     let _sampler = Sampler::start(|| Duration::from_secs(1));
+    let read_ms = read_started.elapsed().as_secs_f64() * 1e3;
+    let gpu_started = Instant::now();
     let gpu = match xsemu_gpu::device::Gpu::new(opts.warp) {
         Ok(g) => g,
         Err(e) => return fail(NO_DEVICE, format!("no D3D12 device: {e}")),
@@ -242,6 +245,11 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if opts.check {
         let unwarmed = record.unwarmed(&host);
         let total = record.keys.len();
+        eprintln!(
+            "xsemu-core: warm-up --check: the record read in {read_ms:.0} ms, the GPU in {:.0} ms, {:.0} ms in all",
+            gpu_started.elapsed().as_secs_f64() * 1e3,
+            started.elapsed().as_secs_f64() * 1e3
+        );
         say(json_out, &check_line(total, unwarmed), || {
             format!("{unwarmed} of {total} recorded pipelines not warmed up for this GPU and driver")
         });
