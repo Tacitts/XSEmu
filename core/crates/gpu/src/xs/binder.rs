@@ -241,20 +241,24 @@ impl WordCheck {
 }
 
 /// A known run (`Bindings::known_runs` entry, as `run` gives one for a range) for each table root parameter of
-/// `tables` (its index in `layout` and the bytes the program's scalar loads read from its start,
-/// [`xsemu_shader::translate::table_reads`]) whose table the root arguments set and one directory run covers. The
-/// table's address is the root argument itself, so a bind reads none of its descriptors for this.
+/// `tables` (its index in `layout`, the bytes the program's scalar loads read from its start and the high 16 bits it
+/// gives a one-SGPR table's address, [`xsemu_shader::translate::table_reads`]) whose table the root arguments set, at
+/// an address with those high bits, and one directory run covers. The table's address is the root argument itself, so
+/// a bind reads none of its descriptors for this.
 pub fn table_runs(
     layout: &[RootParam],
     args: &RootArgs,
-    tables: &[(u32, u32)],
+    tables: &[(u32, u32, Option<u32>)],
     mut run: impl FnMut(u64, u64) -> Option<u8>,
 ) -> Vec<(u32, u8)> {
     tables
         .iter()
-        .filter_map(|&(param, bytes)| {
+        .filter_map(|&(param, bytes, high)| {
             let p = layout.get(param as usize).filter(|p| p.root == RootType::Table)?;
             let &Arg::Table(table) = args.get(usize::from(p.slot)) else { return None };
+            if high.is_some_and(|h| u64::from(h) != table >> 32 & 0xFFFF) {
+                return None;
+            }
             Some((param, run(table, u64::from(bytes))?))
         })
         .collect()
@@ -549,8 +553,13 @@ mod tests {
             asked.push((base, bytes));
             (base != 0x2100_0000).then_some(asked.len() as u8 - 1)
         };
-        let runs = table_runs(&layout, &args, &[(0, 0x80), (1, 16), (2, 64), (3, 8), (9, 4)], run);
-        assert_eq!(runs, [(0, 0)], "the heap, a table no run covers, an unset one and a parameter the layout lacks take none");
+        let tables = [(0, 0x80, Some(0)), (0, 0x40, Some(1)), (1, 16, None), (2, 64, None), (3, 8, None), (9, 4, None)];
+        let runs = table_runs(&layout, &args, &tables, run);
+        assert_eq!(
+            runs,
+            [(0, 0)],
+            "high bits the table's address lacks, the heap, a table no run covers, an unset one and a parameter the layout lacks take none"
+        );
         assert_eq!(asked, [(0x2000_0000, 0x80), (0x2100_0000, 64)]);
     }
 

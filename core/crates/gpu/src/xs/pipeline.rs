@@ -257,7 +257,7 @@ pub struct Found {
     pub places: Vec<BufferPlace>,
     pub pairs: Vec<ImagePair>,
     pub images: Vec<(u32, i64)>,
-    pub tables: Vec<(u32, u32)>,
+    pub tables: Vec<(u32, u32, Option<u32>)>,
     rays: bool,
 }
 

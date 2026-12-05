@@ -255,8 +255,9 @@ impl Case {
                 runs.push(range);
             }
         }
-        for (param, bytes) in crate::translate::table_reads(native) {
-            if param == 0 && bytes as usize <= table.len() && runs.len() < KNOWN_RUNS as usize {
+        for (param, bytes, high) in crate::translate::table_reads(native) {
+            let at_table = high.is_none_or(|h| u64::from(h) == IMAGE_TABLE >> 32 & 0xFFFF);
+            if param == 0 && at_table && bytes as usize <= table.len() && runs.len() < KNOWN_RUNS as usize {
                 known.table_runs.push((param, runs.len() as u8));
                 runs.push((IMAGE_TABLE, u64::from(bytes)));
             }

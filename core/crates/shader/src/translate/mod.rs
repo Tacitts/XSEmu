@@ -291,26 +291,37 @@ pub fn image_class(format: u32) -> u8 {
 }
 
 /// The table root parameters (by index in `native`'s layout) that scalar loads (`s_load_dword*`) read from at constant
-/// offsets, each with the bytes from the table's start they reach: the ranges a bind looks for a known run over
-/// ([`Known::table_runs`]).
-pub fn table_reads(native: &NativeProgram) -> Vec<(u32, u32)> {
+/// offsets, each with the bytes from the table's start they reach and, for a table of one SGPR, the high 16 bits of
+/// the address the program gives it (the same for every load, or the table is left out): the ranges a bind looks for a
+/// known run over ([`Known::table_runs`]), where the table's address has those high bits.
+pub fn table_reads(native: &NativeProgram) -> Vec<(u32, u32, Option<u32>)> {
     let code = native.code_with_exports(|_| ExportFormat::Abgr32);
     let Ok(program) = Program::build(&code, native.stage, native.wave) else { return Vec::new() };
     let sources = crate::ir::sources::Sources::new(&program);
-    let mut reach: Vec<(u32, u32)> = Vec::new();
-    for (_, param, end) in table_loads(&sources, native) {
-        match reach.iter_mut().find(|(p, _)| *p == param) {
-            Some((_, bytes)) => *bytes = (*bytes).max(end),
-            None => reach.push((param, end)),
+    let mut reach: Vec<(u32, u32, Option<u32>)> = Vec::new();
+    let mut mixed = Vec::new();
+    for (_, param, end, high) in table_loads(&sources, native) {
+        match reach.iter_mut().find(|(p, ..)| *p == param) {
+            Some((_, bytes, h)) => {
+                *bytes = (*bytes).max(end);
+                if *h != high {
+                    mixed.push(param);
+                }
+            }
+            None => reach.push((param, end, high)),
         }
     }
+    reach.retain(|(p, ..)| !mixed.contains(p));
     reach.sort_unstable();
     reach
 }
 
 /// Each scalar load (block, instruction) whose base is a table root parameter's address as the program starts, at a
-/// constant offset: that parameter's index in the layout and the end of the bytes it reads.
-fn table_loads(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram) -> Vec<((usize, usize), u32, u32)> {
+/// constant offset: that parameter's index in the layout, the end of the bytes it reads and, for a table of one SGPR,
+/// the constant high 16 bits the program gives its address.
+type TableLoad = ((usize, usize), u32, u32, Option<u32>);
+
+fn table_loads(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram) -> Vec<TableLoad> {
     let mut out = Vec::new();
     for (b, block) in sources.program.blocks.iter().enumerate() {
         for (i, inst) in block.insts.iter().enumerate() {
@@ -326,13 +337,14 @@ fn table_loads(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram
                 continue;
             };
             let high = match native.layout[param].sgprs {
-                2 => entry(s.sbase + 1) == Some(r + 1),
-                _ => descriptors::constant(sources, b as u32, i, s.sbase + 1, 1).is_some(),
+                2 if entry(s.sbase + 1) == Some(r + 1) => None,
+                2 => continue,
+                _ => match descriptors::constant(sources, b as u32, i, s.sbase + 1, 1) {
+                    Some(h) => Some(h[0] & 0xFFFF),
+                    None => continue,
+                },
             };
-            if !high {
-                continue;
-            }
-            out.push(((b, i), param as u32, s.offset as u32 + 4 * n));
+            out.push(((b, i), param as u32, s.offset as u32 + 4 * n, high));
         }
     }
     out
@@ -509,7 +521,7 @@ fn translate_with(
         .chain(
             table_loads(&sources, native)
                 .into_iter()
-                .filter_map(|(at, param, _)| known.table_runs.iter().find(|(p, _)| *p == param).map(|&(_, k)| (at, k))),
+                .filter_map(|(at, param, ..)| known.table_runs.iter().find(|(p, _)| *p == param).map(|&(_, k)| (at, k))),
         )
         .collect();
     let guarded: HashSet<(usize, usize)> =

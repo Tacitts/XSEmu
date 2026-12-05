@@ -65,7 +65,8 @@ fn known(native: &xsemu_shader::container::NativeProgram) -> Known {
     let image_classes = class.map(|c| images.iter().map(|&p| (p, c)).collect()).unwrap_or_default();
     let image_guarded = if guarded { images } else { Vec::new() };
     let tables = if std::env::var_os("XSEMU_COMPILE_TABLES").is_some() { translate::table_reads(native) } else { Vec::new() };
-    let table_runs: Vec<(u32, u8)> = tables.iter().take(KNOWN_RUNS as usize).enumerate().map(|(k, &(param, _))| (param, k as u8)).collect();
+    let table_runs: Vec<(u32, u8)> =
+        tables.iter().take(KNOWN_RUNS as usize).enumerate().map(|(k, &(param, ..))| (param, k as u8)).collect();
     let known = Known { images_apart, image_classes, image_guarded, ..Known::default() };
     let Some(word3) = word3 else { return Known { table_runs, ..known } };
     let places = translate::buffer_places(native).unwrap_or_default();
