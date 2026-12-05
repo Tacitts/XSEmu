@@ -172,6 +172,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Live,
     },
     Def {
+        id: "gpu.untile_verify",
+        group: "GPU",
+        label: "Check GPU untiles",
+        help: "Diagnostics: one in every this many textures the GPU untiles is read back and compared with the CPU untile of the same bytes, counted in gpu.activity, the first few that differ logged with their format, size and subresource. 0 checks none.",
+        kind: Kind::Int { min: 0, max: 4096, default: 0, unit: "textures" },
+        apply: Apply::Live,
+    },
+    Def {
         id: "gpu.untile_pool_windows",
         group: "GPU",
         label: "Untile pooled textures on the GPU",

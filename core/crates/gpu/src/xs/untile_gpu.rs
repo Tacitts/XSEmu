@@ -6,7 +6,7 @@
 //! A 2D colour texture whose every subresource has terms takes this path; the rest stay on the CPU (`fill.rs`).
 //! Plain Rust but the program and its tables on the host (Windows).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::formats::xg_layout::Surface;
 
@@ -20,6 +20,19 @@ pub fn set_on(on: bool) {
 /// Whether fills untile on the GPU (`gpu.untile_on_gpu`).
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
+}
+
+static VERIFY: AtomicU32 = AtomicU32::new(0);
+
+/// Sets `gpu.untile_verify`: one in every `every` textures the GPU untiles is read back and compared with the CPU
+/// untile of the same bytes; 0, none.
+pub fn set_verify(every: u32) {
+    VERIFY.store(every, Ordering::Relaxed);
+}
+
+/// `gpu.untile_verify`.
+pub fn verify_every() -> u32 {
+    VERIFY.load(Ordering::Relaxed)
 }
 
 static POOL_WINDOWS: AtomicBool = AtomicBool::new(false);
