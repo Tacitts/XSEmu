@@ -107,6 +107,20 @@ pub fn done_line(counts: &Counts, total: u64, secs: f64, cancelled: bool) -> Str
     .to_string()
 }
 
+/// What a warmed mark is good for: the adapter and driver `adapter` names (`Gpu::driver_identity`), and this build
+/// of the Core, by its executable's size and time, since another build may translate a pipeline differently.
+#[cfg(windows)]
+fn host(adapter: &[u8]) -> xsemu_gpu::xs::record::Digest {
+    let build = std::env::current_exe().and_then(std::fs::metadata).map_or_else(
+        |_| Vec::new(),
+        |m| {
+            let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+            [m.len().to_le_bytes(), at.to_le_bytes()].concat()
+        },
+    );
+    xsemu_gpu::xs::record::host(&[adapter, &build].concat())
+}
+
 /// `--check`'s line: the recorded pipelines, and those no warm-up has built for this adapter and driver.
 pub fn check_line(pipelines: usize, unwarmed: usize) -> String {
     json!({"ev": "warmup_check", "pipelines": pipelines, "unwarmed": unwarmed}).to_string()
@@ -234,27 +248,31 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if record.pipelines.is_empty() {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
     }
+    if opts.check {
+        let read_ms = read_started.elapsed().as_secs_f64() * 1e3;
+        let adapter_started = Instant::now();
+        let host = match xsemu_gpu::device::first_driver_identity(opts.warp) {
+            Ok(identity) => host(&identity),
+            Err(e) => return fail(NO_DEVICE, format!("no D3D12 adapter: {e}")),
+        };
+        let unwarmed = record.unwarmed(&host);
+        let total = record.keys.len();
+        eprintln!(
+            "xsemu-core: warm-up --check: the record read in {read_ms:.0} ms, the adapter in {:.0} ms, {:.0} ms in all",
+            adapter_started.elapsed().as_secs_f64() * 1e3,
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        say(json_out, &check_line(total, unwarmed), || {
+            format!("{unwarmed} of {total} recorded pipelines not warmed up for this Core, GPU and driver")
+        });
+        return ExitCode::SUCCESS;
+    }
     let _sampler = Sampler::start(|| Duration::from_secs(1));
-    let read_ms = read_started.elapsed().as_secs_f64() * 1e3;
-    let gpu_started = Instant::now();
     let gpu = match xsemu_gpu::device::Gpu::new(opts.warp) {
         Ok(g) => g,
         Err(e) => return fail(NO_DEVICE, format!("no D3D12 device: {e}")),
     };
-    let host = xsemu_gpu::xs::record::host(&gpu.driver_identity());
-    if opts.check {
-        let unwarmed = record.unwarmed(&host);
-        let total = record.keys.len();
-        eprintln!(
-            "xsemu-core: warm-up --check: the record read in {read_ms:.0} ms, the GPU in {:.0} ms, {:.0} ms in all",
-            gpu_started.elapsed().as_secs_f64() * 1e3,
-            started.elapsed().as_secs_f64() * 1e3
-        );
-        say(json_out, &check_line(total, unwarmed), || {
-            format!("{unwarmed} of {total} recorded pipelines not warmed up for this GPU and driver")
-        });
-        return ExitCode::SUCCESS;
-    }
+    let host = host(&gpu.driver_identity());
     let caches = std::path::absolute(sandbox.join("xsemu-shader-cache"))
         .and_then(|f| xsemu_shader::cache::set_folder(Some(f)))
         .and_then(|()| std::path::absolute(sandbox.join("xsemu-pipeline-cache")))
@@ -316,7 +334,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                             built.map(Some)
                         }
                     });
-                    if matches!(outcome, Ok(None | Some(Built::Kept | Built::Compiled { .. }))) {
+                    if !matches!(outcome, Ok(Some(Built::Cancelled))) {
                         xsemu_gpu::xs::record::warmed(&pipeline_keys[n], &host);
                     }
                     match outcome {

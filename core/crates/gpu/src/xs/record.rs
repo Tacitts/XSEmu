@@ -18,8 +18,8 @@
 //!                    record held when the run opened it), u8 0 compute (program digest, threads) or 1 graphics (state, u8 serialized, stages and their
 //!                    program digests), then the shape: each program's known words
 //!        3 sampler:  the S#'s 4 words and its sampler heap index
-//!        4 warmed:   a pipeline's digest (its frame's payload past its place) and the digest of the adapter and driver a
-//!                    warm-up built it for
+//!        4 warmed:   a pipeline's digest (its frame's payload past its place) and the digest of the Core build, adapter and
+//!                    driver a warm-up tried it for (built, kept or refused alike)
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -637,19 +637,19 @@ pub fn pipeline(order: u64, pipeline: &Pipeline) {
     }
 }
 
-/// The digest of an adapter and driver (`Gpu::driver_identity`), as warmed frames name them.
+/// The digest of what a warmed mark is good for (a Core build, an adapter and its driver), as warmed frames name them.
 pub fn host(identity: &[u8]) -> Digest {
     md5(identity)
 }
 
 impl Record {
-    /// Its pipelines no warm-up has built for the adapter and driver `host` names.
+    /// Its pipelines no warm-up has tried for the Core build, adapter and driver `host` names.
     pub fn unwarmed(&self, host: &Digest) -> usize {
         self.keys.iter().filter(|k| !self.warmed.contains(&(**k, *host))).count()
     }
 }
 
-/// Records that a warm-up built the pipeline of digest `pipeline` (from [`Record::keys`]) for `host`, once a record.
+/// Records that a warm-up tried the pipeline of digest `pipeline` (from [`Record::keys`]) for `host`, once a record.
 pub fn warmed(pipeline: &Digest, host: &Digest) {
     if enabled() {
         append(WARMED, &[&pipeline[..], &host[..]].concat());

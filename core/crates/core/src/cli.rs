@@ -34,7 +34,7 @@ Usage:
       next run reads. One either cache holds costs a lookup, so running it again goes on where it stopped.
       --threads compile threads (default 8). With --progress-json, stdout carries the launcher's warm-up
       lines and stdin takes {\"cmd\":\"cancel\"}. No game folder, or no record yet: an empty, complete warm-up.
-      --check builds nothing: it counts the recorded pipelines no warm-up has built for this adapter and driver.
+      --check builds nothing: it counts the recorded pipelines no warm-up has tried for this Core build, adapter and driver.
   xsemu-core --version | --help
 
 Options:
