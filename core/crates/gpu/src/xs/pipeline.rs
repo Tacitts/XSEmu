@@ -27,9 +27,9 @@ use xsemu_shader::translate::{self, BufferPlace, ImagePair, Known};
 use xsemu_telemetry::Owner;
 use xsemu_telemetry::alloc::owner_scope;
 
-use super::abi::{Guid, Iface};
+use super::abi::{Guid, IID_BLOB, Iface};
 use super::capture;
-use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, Hresult, Unknown, hand_out};
+use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, Hresult, S_OK, Unknown, hand_out};
 use super::compile::{self, Need, Pending};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
@@ -41,7 +41,7 @@ use super::pipeline_stats::{self, STATS};
 use super::record;
 use super::rootsig::TableSpan;
 use super::serialized;
-use super::signature::RootSignature;
+use super::signature::{Blob, RootSignature};
 use windows::core::Interface;
 
 /// The compute root signature's parameters: `b0` and `b1`.
@@ -552,7 +552,14 @@ impl Class for PipelineState {
     const IFACE: Iface = Iface::PipelineState;
 
     fn methods() -> Vec<(&'static str, usize)> {
-        vec![("GetCachedBlob", get_cached_blob as *const () as usize)]
+        vec![
+            ("GetCachedBlob", get_cached_blob as *const () as usize),
+            ("GetGraphicsDesc", get_graphics_desc as *const () as usize),
+            ("GetComputeDesc", get_compute_desc as *const () as usize),
+            ("GetInformationX", get_information as *const () as usize),
+            ("SetOptionX", set_option as *const () as usize),
+            ("PatchShadersX", patch_shaders as *const () as usize),
+        ]
     }
 
     fn parent(&self) -> Option<Unknown> {
@@ -1597,6 +1604,100 @@ unsafe extern "system" fn get_cached_blob(p: *mut Com<PipelineState>, out: *mut 
     failed(E_NOTIMPL, "ID3D12PipelineState::GetCachedBlob", || format!("p = {:?}, out = {:?}", p, out))
 }
 
+/// `GetGraphicsDesc(desc, extended, extended_bytes, so_entries, input_elements)`: fails, writing nothing. The Core keeps
+/// no title address past creation (`kept`), so the bytecode and input layout a description points to are gone, and the
+/// console's extended description has no public layout.
+unsafe extern "system" fn get_graphics_desc(
+    p: *mut Com<PipelineState>,
+    desc: *mut c_void,
+    extended: *mut c_void,
+    extended_bytes: u32,
+    so_entries: *mut c_void,
+    input_elements: *mut c_void,
+) -> Hresult {
+    failed(E_NOTIMPL, "ID3D12PipelineState::GetGraphicsDesc", || {
+        format!(
+            "p = {p:?}, desc = {desc:?}, extended = {extended:?} ({extended_bytes} bytes), so = {so_entries:?}, inputs = {input_elements:?}"
+        )
+    })
+}
+
+/// `GetComputeDesc(desc, extended, extended_bytes)`: fails, writing nothing, as [`get_graphics_desc`] does.
+unsafe extern "system" fn get_compute_desc(
+    p: *mut Com<PipelineState>,
+    desc: *mut c_void,
+    extended: *mut c_void,
+    extended_bytes: u32,
+) -> Hresult {
+    failed(E_NOTIMPL, "ID3D12PipelineState::GetComputeDesc", || {
+        format!("p = {p:?}, desc = {desc:?}, extended = {extended:?} ({extended_bytes} bytes)")
+    })
+}
+
+/// `GetInformationX`'s type for the pipeline's scratch (per-lane private memory) requirement, whose blob's first dword
+/// callers read as the scratch size.
+const INFORMATION_SCRATCH: u32 = 0;
+
+/// `GetInformationX(type, selector, out)`: a blob of what `type` asks about. The host driver gives every host pipeline
+/// the scratch it needs, so the scratch requirement the title must provide for is zero; any other type fails with `out`
+/// cleared.
+unsafe extern "system" fn get_information(p: *mut Com<PipelineState>, kind: u32, selector: u64, out: *mut *mut c_void) -> Hresult {
+    if out.is_null() {
+        return failed(E_INVALIDARG, "ID3D12PipelineState::GetInformationX", || format!("p = {p:?}, type = {kind}, out = null"));
+    }
+    // SAFETY: the title's out pointer.
+    unsafe { *out = std::ptr::null_mut() };
+    if kind != INFORMATION_SCRATCH {
+        return failed_each(E_INVALIDARG, "ID3D12PipelineState::GetInformationX", &kind.to_string(), || {
+            format!("p = {p:?}, type = {kind}, selector = {selector:#x}: not a type the Core answers")
+        });
+    }
+    super::failures::noted("ID3D12PipelineState::GetInformationX (scratch is the host driver's: zero)", || {
+        format!("p = {p:?}, selector = {selector:#x}")
+    });
+    let bytes = {
+        let _scope = owner_scope(Owner::GpuObjects);
+        0u32.to_le_bytes().to_vec()
+    };
+    // SAFETY: `out` is the title's and writable.
+    unsafe { ComPtr::new(Blob::new(bytes)).query(&IID_BLOB, out) }
+}
+
+/// `SetOptionX(type, selector, bytes, data)`: accepted. Its options tune the console hardware's resources for the
+/// pipeline (scratch, registers, LDS), which the host driver sizes for each host pipeline itself.
+unsafe extern "system" fn set_option(p: *mut Com<PipelineState>, kind: u32, selector: u64, bytes: u32, data: *const c_void) -> Hresult {
+    if data.is_null() && bytes != 0 {
+        return failed(E_INVALIDARG, "ID3D12PipelineState::SetOptionX", || {
+            format!("p = {p:?}, type = {kind}, selector = {selector:#x}, {bytes} bytes at null")
+        });
+    }
+    let first = (!data.is_null() && bytes >= 4).then(|| {
+        // SAFETY: the title gave `bytes` readable bytes at `data`.
+        unsafe { data.cast::<u32>().read_unaligned() }
+    });
+    super::failures::noted("ID3D12PipelineState::SetOptionX (the host driver sizes the pipeline's resources)", || {
+        format!("p = {p:?}, type = {kind}, selector = {selector:#x}, {bytes} bytes, first dword {first:?}")
+    });
+    S_OK
+}
+
+/// `PatchShadersX(...)`, eight per-stage pointers: fails. The pipeline's programs were translated from the code it was
+/// created with, and the patch format has no public layout.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn patch_shaders(
+    p: *mut Com<PipelineState>,
+    a: *const c_void,
+    b: *const c_void,
+    c: *const c_void,
+    d: *const c_void,
+    e: *const c_void,
+    f: *const c_void,
+    g: *const c_void,
+    h: *const c_void,
+) -> Hresult {
+    failed(E_NOTIMPL, "ID3D12PipelineState::PatchShadersX", || format!("p = {p:?}, stages = {:?}", [a, b, c, d, e, f, g, h]))
+}
+
 type List = *mut Com<GraphicsList>;
 
 /// `SetPipelineState(pipeline)`: the pipeline the list's dispatches run.
@@ -1663,5 +1764,62 @@ mod tests {
         assert_eq!(built_for(&[]), "any buffer, read as it runs");
         let none = Known::default();
         assert_eq!(built_for(&[none.clone(), Known { images_apart: true, ..none }]), "0 V# words bound, its images apart");
+    }
+
+    #[test]
+    fn the_scratch_a_pipeline_needs_is_a_blob_of_one_zero_dword() {
+        let mut out = std::ptr::dangling_mut::<c_void>();
+        // SAFETY: the method reads nothing of the pipeline; `out` is writable.
+        assert_eq!(unsafe { get_information(std::ptr::null_mut(), INFORMATION_SCRATCH, 0, &mut out) }, S_OK);
+        // SAFETY: the method handed out one reference to an `ID3DBlob`, which this takes over.
+        let blob = unsafe { ID3DBlob::from_raw(out) };
+        // SAFETY: a live blob.
+        let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+        assert_eq!(bytes, 0u32.to_le_bytes());
+    }
+
+    #[test]
+    fn other_information_fails_with_its_blob_cleared() {
+        let mut out = std::ptr::dangling_mut::<c_void>();
+        // SAFETY: as above.
+        assert_eq!(unsafe { get_information(std::ptr::null_mut(), 7, 0, &mut out) }, E_INVALIDARG);
+        assert!(out.is_null());
+        // SAFETY: a null out pointer is refused before anything is written.
+        assert_eq!(unsafe { get_information(std::ptr::null_mut(), INFORMATION_SCRATCH, 0, std::ptr::null_mut()) }, E_INVALIDARG);
+    }
+
+    #[test]
+    fn options_are_accepted_unless_their_bytes_are_missing() {
+        let value = 64u32;
+        // SAFETY: `value` holds the four bytes given.
+        assert_eq!(unsafe { set_option(std::ptr::null_mut(), 3, 0, 4, (&raw const value).cast()) }, S_OK);
+        // SAFETY: no bytes are read.
+        assert_eq!(unsafe { set_option(std::ptr::null_mut(), 3, 0, 0, std::ptr::null()) }, S_OK);
+        // SAFETY: refused before anything is read.
+        assert_eq!(unsafe { set_option(std::ptr::null_mut(), 3, 0, 4, std::ptr::null()) }, E_INVALIDARG);
+    }
+
+    #[test]
+    fn descriptions_and_patches_fail_without_writing() {
+        let mut desc = [0xAAu8; 64];
+        let at = desc.as_mut_ptr().cast::<c_void>();
+        let (this, null) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: the methods write nothing.
+        unsafe {
+            assert_eq!(get_graphics_desc(this, at, null, 0, null, null), E_NOTIMPL);
+            assert_eq!(get_compute_desc(this, at, null, 0), E_NOTIMPL);
+            assert_eq!(patch_shaders(this, at, at, at, at, at, at, at, at), E_NOTIMPL);
+        }
+        assert!(desc.iter().all(|&b| b == 0xAA));
+    }
+
+    #[test]
+    fn every_pipeline_state_slot_is_implemented() {
+        let methods: Vec<_> = PipelineState::methods().into_iter().map(|(name, _)| name).collect();
+        let shared =
+            ["QueryInterface", "AddRef", "Release", "GetPrivateData", "SetPrivateData", "SetPrivateDataInterface", "SetName", "GetDevice"];
+        for name in super::super::abi::PIPELINE_STATE.methods.iter().filter(|m| !shared.contains(m)) {
+            assert!(methods.contains(name), "{name} is a trap");
+        }
     }
 }
