@@ -229,8 +229,8 @@ impl StageRecipe {
         })
     }
 
-    /// Where the program's V#s are read from ([`translate::buffer_places`]) and its image pairs ([`translate::image_pairs`]),
-    /// none where it can't be built, and whether it traces rays.
+    /// Where the program's V#s are read from ([`translate::buffer_places`]), its image pairs ([`translate::image_pairs`])
+    /// and its T#s' fixed places ([`translate::image_places`]), none where it can't be built, and whether it traces rays.
     fn places(&self) -> &Pending<Found> {
         self.places.get_or_init(|| {
             let native = self.native.clone();
@@ -239,6 +239,7 @@ impl StageRecipe {
                 Found {
                     places: translate::buffer_places(&native).unwrap_or_default(),
                     pairs: translate::image_pairs(&native),
+                    images: translate::image_places(&native),
                     rays: translate::traces_rays(&native),
                 }
             })
@@ -246,13 +247,14 @@ impl StageRecipe {
     }
 }
 
-/// What a bind reads for a program of a root layout with V#s at those places and those image pairs.
-pub type Reads<'a> = dyn Fn(&[RootParam], &[BufferPlace], &[ImagePair]) -> Known + 'a;
+/// What a bind reads for a program of a root layout with its V#s, image pairs and T#s where [`Found`] says.
+pub type Reads<'a> = dyn Fn(&[RootParam], &Found) -> Known + 'a;
 
 /// What a program's first bind finds on the compile pool under `gpu.specialize_buffers`.
-struct Found {
-    places: Vec<BufferPlace>,
-    pairs: Vec<ImagePair>,
+pub struct Found {
+    pub places: Vec<BufferPlace>,
+    pub pairs: Vec<ImagePair>,
+    pub images: Vec<(u32, i64)>,
     rays: bool,
 }
 
@@ -423,9 +425,9 @@ impl PipelineState {
             if found.rays && !self.device.inner.raytracing {
                 return Ok(None);
             }
-            shape.push(read(&s.native.layout, &found.places, &found.pairs));
+            shape.push(read(&s.native.layout, found));
         }
-        Ok(shape.iter().any(|k| !k.buffer_word3.is_empty() || k.images_apart).then_some(shape))
+        Ok(shape.iter().any(|k| !k.buffer_word3.is_empty() || !k.image_classes.is_empty() || k.images_apart).then_some(shape))
     }
 
     /// The build for `shape`, made the first time a bind reads it; past [`VARIANTS`] shapes, the generic build.
@@ -498,8 +500,9 @@ fn built_for(shape: &[Known]) -> String {
     match shape {
         [] => "any buffer, read as it runs".to_string(),
         shape => format!(
-            "{} V# words bound{}",
+            "{} V# words bound, {} T# classes{}",
             shape.iter().map(|k| k.buffer_word3.len()).sum::<usize>(),
+            shape.iter().map(|k| k.image_classes.len()).sum::<usize>(),
             if shape.iter().any(|k| k.images_apart) { ", its images apart" } else { "" }
         ),
     }
@@ -1662,6 +1665,6 @@ mod tests {
     fn a_build_says_what_it_reads_its_buffers_as() {
         assert_eq!(built_for(&[]), "any buffer, read as it runs");
         let none = Known::default();
-        assert_eq!(built_for(&[none.clone(), Known { images_apart: true, ..none }]), "0 V# words bound, its images apart");
+        assert_eq!(built_for(&[none.clone(), Known { images_apart: true, ..none }]), "0 V# words bound, 0 T# classes, its images apart");
     }
 }
