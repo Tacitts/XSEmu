@@ -72,8 +72,14 @@ fn known(native: &xsemu_shader::container::NativeProgram) -> Known {
     let places = translate::buffer_places(native).unwrap_or_default();
     let runs = std::env::var_os("XSEMU_COMPILE_RUNS").is_some() && !guarded;
     let free = KNOWN_RUNS as usize - table_runs.len();
-    let buffer_runs =
-        if runs { places.iter().take(free).enumerate().map(|(k, &p)| (p, (table_runs.len() + k) as u8)).collect() } else { Vec::new() };
+    let sruns = std::env::var_os("XSEMU_COMPILE_SRUNS").is_some();
+    let buffer_runs = if sruns {
+        places.iter().enumerate().map(|(k, &p)| (p, (k % KNOWN_RUNS as usize) as u8)).collect()
+    } else if runs {
+        places.iter().take(free).enumerate().map(|(k, &p)| (p, (table_runs.len() + k) as u8)).collect()
+    } else {
+        Vec::new()
+    };
     let buffer_guarded = if guarded { places.clone() } else { Vec::new() };
     Known { buffer_word3: places.into_iter().map(|p| (p, word3)).collect(), buffer_runs, buffer_guarded, table_runs, ..known }
 }

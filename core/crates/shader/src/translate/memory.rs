@@ -255,6 +255,10 @@ pub(super) fn scalar_load_dwords(op: Op) -> Option<u32> {
     dwords(op).filter(|_| op.format() == crate::isa::Format::Smem && !op.name().starts_with("s_buffer_"))
 }
 
+pub(super) fn dwords_of(op: Op) -> Option<u32> {
+    dwords(op)
+}
+
 fn dwords(op: Op) -> Option<u32> {
     match access(op) {
         Some(Access::Load(n)) => Some(n),

@@ -367,11 +367,12 @@ fn buffers_at(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram)
     let mut at = HashMap::new();
     for (b, block) in sources.program.blocks.iter().enumerate() {
         for (i, inst) in block.insts.iter().enumerate() {
-            let Fields::Buf(buf) = &inst.fields else { continue };
-            if !matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) {
-                continue;
-            }
-            let origin = descriptors::trace(sources, native, b as u32, i, buf.srsrc, 4);
+            let srsrc = match &inst.fields {
+                Fields::Buf(buf) if matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) => buf.srsrc,
+                Fields::Smem(s) if inst.op.name().starts_with("s_buffer_load") => s.sbase,
+                _ => continue,
+            };
+            let origin = descriptors::trace(sources, native, b as u32, i, srsrc, 4);
             if let descriptors::Origin::Indexed {
                 param,
                 root: RootType::Table | RootType::ResourceHeap,
@@ -513,7 +514,10 @@ fn translate_with(
         .collect();
     let known_runs: HashMap<(usize, usize), u8> = buffers_at(&sources, native)
         .into_iter()
-        .filter(|(_, place)| !known.buffer_guarded.contains(place))
+        .filter(|(at, place)| {
+            !known.buffer_guarded.contains(place)
+                || matches!(program.blocks[at.0].insts[at.1].fields, Fields::Smem(_))
+        })
         .filter_map(|(at, place)| known.buffer_runs.iter().find(|(p, _)| *p == place).map(|&(_, k)| (at, k)))
         .collect();
     let known_runs: HashMap<(usize, usize), u8> = known_runs
@@ -1426,7 +1430,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
             Fields::Sopp { .. } => self.sopp(inst.op),
             Fields::Smem(s) => {
                 self.known_run =
-                    self.known_runs.get(&(self.cur, self.index)).copied().filter(|_| memory::scalar_load_dwords(inst.op).is_some());
+                    self.known_runs.get(&(self.cur, self.index)).copied().filter(|_| memory::dwords_of(inst.op).is_some());
                 let lowered = memory::smem(self, inst.op, s);
                 self.known_run = None;
                 lowered
