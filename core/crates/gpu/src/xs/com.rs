@@ -482,6 +482,12 @@ pub fn diag_refs(this: *mut c_void) -> u32 {
     unsafe { header(this) }.refs.load(Ordering::Relaxed)
 }
 
+/// Diag: the header's flags word on a live object.
+pub fn diag_flags(this: *mut c_void) -> u32 {
+    // SAFETY: the caller's live object.
+    unsafe { header(this) }.flags.load(Ordering::Relaxed)
+}
+
 fn diag_title<T: Class>(this: *mut c_void, by: i32) {
     #[cfg(not(windows))]
     let _ = (this, by);
@@ -489,6 +495,7 @@ fn diag_title<T: Class>(this: *mut c_void, by: i32) {
     if std::any::TypeId::of::<T>() == std::any::TypeId::of::<super::resource::Resource>() {
         // SAFETY: `this` is a live resource.
         unsafe { &*this.cast::<Com<super::resource::Resource>>() }.inner.diag_title.fetch_add(by, Ordering::Relaxed);
+        super::resource::DIAG_TITLE_CALLS[usize::from(by < 0)].fetch_add(1, Ordering::Relaxed);
     }
 }
 

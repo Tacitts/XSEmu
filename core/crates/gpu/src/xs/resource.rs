@@ -780,13 +780,21 @@ pub fn diag_drv_line() -> String {
 
 /// Diag: live resources the title has let go of (its AddRefs less Releases at -1 or below), by backing, and by the
 /// references left on them.
+pub static DIAG_TITLE_CALLS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 pub fn diag_title_line() -> String {
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut total, mut done, mut kinds, mut refs) = (0u64, 0u64, [0u64; 9], [0u64; 4]);
+    let (mut all_refs, mut balance, mut flags) = ([0u64; 5], [0u64; 5], std::collections::BTreeMap::<u32, u64>::new());
     for &raw in live.iter().flat_map(|m| m.values()) {
         total += 1;
         // SAFETY: a resource in LIVE is not freed while LIVE is locked: its drop takes the lock to leave it.
         let com = unsafe { &*(raw as *const super::com::Com<Resource>) };
+        let r = super::com::diag_refs(raw as *mut std::ffi::c_void);
+        all_refs[if r > 1_000_000 { 4 } else { (r as usize).min(3) }] += 1;
+        let t = com.inner.diag_title.load(Ordering::Relaxed);
+        balance[(t.clamp(-2, 2) + 2) as usize] += 1;
+        *flags.entry(super::com::diag_flags(raw as *mut std::ffi::c_void)).or_default() += 1;
         if com.inner.diag_title.load(Ordering::Relaxed) <= -1 {
             done += 1;
             kinds[diag_kind(&com.inner.backing)] += 1;
@@ -795,12 +803,30 @@ pub fn diag_title_line() -> String {
     }
     let names = ["mapped", "title", "address", "block", "title-range", "small", "runs", "unplaced", "reserved"];
     let by: Vec<String> = names.iter().zip(kinds).filter(|(_, c)| *c > 0).map(|(n, c)| format!("{n} {c}")).collect();
+    let top: Vec<String> = {
+        let mut f: Vec<(u32, u64)> = flags.into_iter().collect();
+        f.sort_by(|a, b| b.1.cmp(&a.1));
+        f.iter().take(4).map(|(k, n)| format!("{k:#x} {n}")).collect()
+    };
     format!(
-        "resources the title let go of but alive: {done} of {total} live ({}); references left 1 {}, 2 {}, 3+ {}",
+        "resources the title let go of but alive: {done} of {total} live ({}); references left 1 {}, 2 {}, 3+ {}; all live by refs 0 {}, 1 {}, 2 {}, 3+ {}, wrapped {}; by title AddRef-Release <=-2 {}, -1 {}, 0 {}, 1 {}, >=2 {}; header flags {}; title calls AddRef {} Release {}",
         by.join(", "),
         refs[1],
         refs[2],
-        refs[3]
+        refs[3],
+        all_refs[0],
+        all_refs[1],
+        all_refs[2],
+        all_refs[3],
+        all_refs[4],
+        balance[0],
+        balance[1],
+        balance[2],
+        balance[3],
+        balance[4],
+        top.join(", "),
+        DIAG_TITLE_CALLS[0].load(Ordering::Relaxed),
+        DIAG_TITLE_CALLS[1].load(Ordering::Relaxed)
     )
 }
 
