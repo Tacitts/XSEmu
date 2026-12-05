@@ -1017,9 +1017,16 @@ fn buffers_read_from_a_table_translate_for_the_words_a_bind_read() {
     assert_eq!(known.buffer_word3.len(), 5, "{known:?}");
     assert_eq!(known.buffer_runs.iter().map(|(_, k)| *k).collect::<Vec<_>>(), [0, 1, 2], "the raw V#s: {known:?}");
     let generic = crate::translate::translate_dumping(&native, &case.dump).unwrap();
-    let words = Known { buffer_runs: Vec::new(), ..known.clone() };
-    let words = crate::translate::translate_dumping_known(&native, &case.dump, &words).unwrap();
+    let words = crate::translate::translate_dumping_known(&native, &case.dump, &words_known(&known)).unwrap();
     let specialized = case.translate().unwrap();
+    let guarded = Known { buffer_guarded: known.buffer_word3.iter().map(|&(p, _)| p).collect(), ..words_known(&known) };
+    let guarded = crate::translate::translate_dumping_known(&native, &case.dump, &guarded).unwrap();
+    assert!(
+        guarded.container.len() * 10 < generic.container.len() * 9,
+        "guarded words stay specialized: {} bytes, {} generic",
+        guarded.container.len(),
+        generic.container.len()
+    );
     eprintln!(
         "{} bytes of DXIL specialized with known runs, {} with words alone, {} generic",
         specialized.container.len(),
@@ -1035,6 +1042,10 @@ fn buffers_read_from_a_table_translate_for_the_words_a_bind_read() {
     );
 }
 
+fn words_known(known: &Known) -> Known {
+    Known { buffer_runs: Vec::new(), ..known.clone() }
+}
+
 /// The per-operation tally counts each lowered operation and the instructions it became.
 #[test]
 fn the_op_cost_tally_counts_each_operation_and_its_instructions() {
@@ -1048,4 +1059,28 @@ fn the_op_cost_tally_counts_each_operation_and_its_instructions() {
     assert!(loads.is_some_and(|c| c.lowered >= 5), "the program's five, and any a test beside it lowered: {costs:?}");
     assert!(costs.iter().all(|c| c.lowered > 0) && costs.iter().any(|c| c.made > 0), "{costs:?}");
     assert!(costs.iter().all(|c| c.kept <= c.made) && costs.iter().any(|c| c.kept < c.made), "{costs:?}");
+}
+
+/// An image access whose T#'s number class a bind read translates for that class alone: smaller than the generic
+/// switch over all three, and a guarded one, which works the class out as it runs too, still smaller.
+#[test]
+fn images_of_a_known_class_translate_for_that_class() {
+    let case = suite().into_iter().find(|c| c.name == "image-samples-W32").unwrap();
+    let native = case.native();
+    let places = crate::translate::image_places(&native);
+    assert!(!places.is_empty());
+    let generic = crate::translate::translate_dumping_known(&native, &case.dump, &Known::default()).unwrap();
+    let classes: Vec<_> = places.iter().map(|&p| (p, 0)).collect();
+    let known = Known { image_classes: classes.clone(), ..Known::default() };
+    let classed = crate::translate::translate_dumping_known(&native, &case.dump, &known).unwrap();
+    let known = Known { image_classes: classes, image_guarded: places, ..Known::default() };
+    let guarded = crate::translate::translate_dumping_known(&native, &case.dump, &known).unwrap();
+    let (g, c, k) = (generic.container.len(), classed.container.len(), guarded.container.len());
+    for (name, t) in [("classed", &classed), ("guarded", &guarded)] {
+        if let Some(verdict) = dxv(name, &t.container) {
+            verdict.unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+    eprintln!("{c} bytes of DXIL for known classes, {k} guarded, {g} generic");
+    assert!(c < k && k < g, "{c} known, {k} guarded, {g} generic");
 }

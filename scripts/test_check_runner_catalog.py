@@ -101,6 +101,26 @@ class Check(unittest.TestCase):
         self.assertRefused(edited(lambda c: runner(c, "mandy")["configPaths"][0].update(create=True)), "mandy", "configPaths")
         self.assertRefused(edited(lambda c: runner(c, "mandy")["configPaths"][0].update(key="x\n[run]")), "mandy", "configPaths")
 
+    def test_broken_versions_never_name_the_pin_and_caches_to_clear_stay_in_the_runners_folders(self):
+        self.assertRefused(edited(lambda c: runner(c, "larp")["brokenVersions"].append(runner(c, "larp")["releaseTag"])), "larp", "pinned version")
+        self.assertRefused(edited(lambda c: runner(c, "larp").update(brokenVersions=[""])), "larp", "brokenVersions")
+        self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("{runnerDir}/../NVIDIA/DXCache")),
+                           "larp", "clearOnVersionChange")
+        self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("C:/Users")), "larp", "clearOnVersionChange")
+        self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("{runnerDir}/.")), "larp", "clearOnVersionChange")
+        self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("{installDir}/")), "larp", "clearOnVersionChange")
+        for spelling in ("{runnerDir}/CACHES~1", "{runnerDir}/app::$INDEX_ALLOCATION", "{runnerDir}/app.", "{runnerDir}/cache/ x"):
+            self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append(spelling)), "larp", "clearOnVersionChange")
+        self.assertRefused(edited(lambda c: runner(c, "victory-nvidia").update(brokenVersions=["v0.0.1"])), "victory-nvidia", "replaced runner")
+
+    def test_a_source_builds_pin_is_its_commit_not_a_tag_it_also_names(self):
+        def both(catalog, broken):
+            dexnom = runner(catalog, "victory-dexnom")
+            dexnom.update(releaseTag="v9.9.9", brokenVersions=[broken(dexnom)])
+        code, out = run(edited(lambda c: both(c, lambda r: "v9.9.9")))
+        self.assertEqual(code, 0, out)
+        self.assertRefused(edited(lambda c: both(c, lambda r: r["commit"][:7])), "victory-dexnom", "pinned version")
+
     def test_the_launchers_own_ids_are_refused(self):
         self.assertRefused(edited(lambda c: runner(c, "sandbar").update(id="xsemu")), "xsemu", "id")
         self.assertRefused(edited(lambda c: runner(c, "sandbar").update(id="custom-0123456789abcdef0123")), "custom-0123456789abcdef0123", "id")
