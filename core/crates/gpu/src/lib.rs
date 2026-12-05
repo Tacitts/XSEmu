@@ -180,6 +180,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Live,
     },
     Def {
+        id: "gpu.untile_pool_windows",
+        group: "GPU",
+        label: "Untile pooled textures on the GPU",
+        help: "With gpu.untile_on_gpu, a texture whose pages are a page pool's mapped out of order is untiled on the GPU through a page table over windows of the pool: one over the whole pool, or 2 MiB windows opened as its pages are used where a whole window would commit more than 16 MiB the title hasn't. Off, such textures are untiled on the CPU.",
+        kind: Kind::Bool { default: false },
+        apply: Apply::Live,
+    },
+    Def {
         id: "gpu.spill_user_data",
         group: "GPU",
         label: "Spill compute user data past 16 registers",
