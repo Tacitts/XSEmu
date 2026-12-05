@@ -999,8 +999,8 @@ mod resources {
     }
 
     /// The GPU untile fills a placed texture as the CPU untile would: every subresource of textures of 1-, 2-, 4- and
-    /// 16-byte elements and block-compressed ones, from bytes that differ everywhere, on a device of its own that untiles
-    /// on the GPU.
+    /// 16-byte elements and block-compressed ones, from bytes that differ everywhere in an allocation the host holds
+    /// open as a heap, on a device of its own that untiles on the GPU.
     #[test]
     fn the_gpu_untile_fills_every_subresource_as_the_cpu_untile_does() {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -1010,12 +1010,6 @@ mod resources {
         let Some(d) = crate::xs::entry::tests::private_device() else { return };
         // SAFETY: a device of ours.
         let dev = &unsafe { crate::xs::com::downcast::<crate::xs::device::Device>(d.as_raw()) }.unwrap().inner;
-        let mut probe = xsemu_memory::Region::reserve(None, 0x10000, xsemu_telemetry::Owner::TitleGraphics).unwrap();
-        probe.commit(0, 0x10000, xsemu_memory::Protect::ReadWrite).unwrap();
-        if dev.chunks.open(&dev.gpu.device, &dev.bindless, probe.base(), 8).is_err() {
-            skip("this host's D3D12 cannot open title memory as a heap");
-            return;
-        }
         dev.fills.force_gpu.store(true, std::sync::atomic::Ordering::Relaxed);
         #[repr(C)]
         struct Location {
@@ -1054,6 +1048,12 @@ mod resources {
             for (i, b) in tiled.iter_mut().enumerate() {
                 *b = (i ^ (i >> 8) ^ (i >> 16)).wrapping_mul(31) as u8;
             }
+            // Opened as a heap before the texture is placed, as an allocation holding a placed buffer is: write
+            // tracking arms a texture's pages read-only, and the host opens no heap over armed pages.
+            let Ok(_heap) = dev.chunks.open(&dev.gpu.device, &dev.bindless, region.base(), 8) else {
+                skip("this host's D3D12 cannot open title memory as a heap");
+                return;
+            };
             let desc = D3D12_RESOURCE_DESC {
                 Width: width.into(),
                 Height: height,
