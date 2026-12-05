@@ -149,6 +149,13 @@ fn counted(inst: &crate::isa::Inst) -> Option<(u8, u8)> {
         {
             Some((b.srsrc, 4))
         }
+        Fields::Smem(s) if name.starts_with("s_load_dword") && std::env::var_os("XSEMU_CENSUS_SMEM").is_some() => Some((s.sbase, 2)),
+        Fields::Smem(s) if name.starts_with("s_buffer_load_dword") && std::env::var_os("XSEMU_CENSUS_SMEM").is_some() => Some((s.sbase, 4)),
+        Fields::Buf(b)
+            if matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) && std::env::var_os("XSEMU_CENSUS_SMEM").is_some() =>
+        {
+            Some((b.srsrc, 4))
+        }
         Fields::Mimg(m) if ["image_sample", "image_load", "image_store", "image_get_lod"].iter().any(|p| name.starts_with(p)) => {
             Some((m.srsrc, if m.r128 { 4 } else { 8 }))
         }
