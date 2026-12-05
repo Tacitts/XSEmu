@@ -786,6 +786,7 @@ pub fn diag_title_line() -> String {
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut total, mut done, mut kinds, mut refs) = (0u64, 0u64, [0u64; 9], [0u64; 4]);
     let (mut all_refs, mut balance, mut flags) = ([0u64; 5], [0u64; 5], std::collections::BTreeMap::<u32, u64>::new());
+    let mut same = std::collections::HashMap::<(u64, u64, u32, i32, i32, i32), u32>::new();
     for &raw in live.iter().flat_map(|m| m.values()) {
         total += 1;
         // SAFETY: a resource in LIVE is not freed while LIVE is locked: its drop takes the lock to leave it.
@@ -795,6 +796,8 @@ pub fn diag_title_line() -> String {
         let t = com.inner.diag_title.load(Ordering::Relaxed);
         balance[(t.clamp(-2, 2) + 2) as usize] += 1;
         *flags.entry(super::com::diag_flags(raw as *mut std::ffi::c_void)).or_default() += 1;
+        let d = &com.inner.desc;
+        *same.entry((com.inner.address, d.Width, d.Height, d.Format.0, d.Flags.0, d.Dimension.0)).or_default() += 1u32;
         if com.inner.diag_title.load(Ordering::Relaxed) <= -1 {
             done += 1;
             kinds[diag_kind(&com.inner.backing)] += 1;
@@ -808,8 +811,24 @@ pub fn diag_title_line() -> String {
         f.sort_by(|a, b| b.1.cmp(&a.1));
         f.iter().take(4).map(|(k, n)| format!("{k:#x} {n}")).collect()
     };
+    let unique = same.len();
+    let most = same.values().copied().max().unwrap_or(0);
+    let dup_hist = same.values().fold([0u64; 4], |mut h, &c| {
+        h[match c {
+            1 => 0,
+            2..=4 => 1,
+            5..=64 => 2,
+            _ => 3,
+        }] += u64::from(c);
+        h
+    });
+    let addresses = same.keys().map(|k| k.0).collect::<std::collections::HashSet<_>>().len();
     format!(
-        "resources the title let go of but alive: {done} of {total} live ({}); references left 1 {}, 2 {}, 3+ {}; all live by refs 0 {}, 1 {}, 2 {}, 3+ {}, wrapped {}; by title AddRef-Release <=-2 {}, -1 {}, 0 {}, 1 {}, >=2 {}; header flags {}; title calls AddRef {} Release {}",
+        "same address and description: {unique} unique of {total} ({addresses} addresses), most {most}, live in groups of 1 {}, 2-4 {}, 5-64 {}, 65+ {}; resources the title let go of but alive: {done} of {total} live ({}); references left 1 {}, 2 {}, 3+ {}; all live by refs 0 {}, 1 {}, 2 {}, 3+ {}, wrapped {}; by title AddRef-Release <=-2 {}, -1 {}, 0 {}, 1 {}, >=2 {}; header flags {}; title calls AddRef {} Release {}",
+        dup_hist[0],
+        dup_hist[1],
+        dup_hist[2],
+        dup_hist[3],
         by.join(", "),
         refs[1],
         refs[2],
