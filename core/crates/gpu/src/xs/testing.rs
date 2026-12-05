@@ -1172,11 +1172,12 @@ mod resources {
             .map(|_| {
                 let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
                 region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+                let heap = dev.chunks.open(&dev.gpu.device, &dev.bindless, region.base(), 8).unwrap();
                 let mut out = std::ptr::null_mut();
                 // SAFETY: CreatePlacedResourceX's shape, on memory we own, in PIXEL_SHADER_RESOURCE.
                 let texture =
                     take(unsafe { place(d.as_raw(), region.base(), &desc, 0x80, std::ptr::null(), &IID_RESOURCE, &mut out) }, out);
-                (region, texture)
+                (region, heap, texture)
             })
             .collect();
         let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
@@ -1184,7 +1185,7 @@ mod resources {
         // SAFETY: one footprint for one subresource.
         unsafe {
             dev.gpu.device.GetCopyableFootprints(
-                &host_resource(&placed[0].1).GetDesc(),
+                &host_resource(&placed[0].2).GetDesc(),
                 0,
                 1,
                 0,
@@ -1199,7 +1200,7 @@ mod resources {
         run(&d, DIRECT, |l| {
             let copy: unsafe extern "system" fn(*mut c_void, *const Location, u32, u32, u32, *const Location, *const c_void) =
                 call(l.as_raw(), "CopyTextureRegion");
-            for (i, (_, texture)) in placed.iter().enumerate() {
+            for (i, (.., texture)) in placed.iter().enumerate() {
                 transition(l, texture, 0x80, 0x800);
                 let src =
                     Location { resource: texture.as_raw(), kind: 0, pad: 0, footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default() };
