@@ -133,6 +133,7 @@ bool WarmupController::start(bool full, const Game& forGame, QString* error)
             *error = why.isEmpty() ? m_gate.blockedReason(ProcessGate::Action::StartWarmup) : why;
         return false;
     }
+    stopCheck();
     m_game = forGame;
     m_progress = {};
     m_progress.full = full;
@@ -226,8 +227,10 @@ void WarmupController::check(const Game& game)
 
 void WarmupController::stopCheck()
 {
-    if (m_check && m_check->state() != QProcess::NotRunning)
+    if (m_check && m_check->state() != QProcess::NotRunning) {
         m_check->killTree();
+        m_check->waitForFinished(3000); // gone before a warm-up starts: the Core refuses one beside another Core
+    }
 }
 
 void WarmupController::cancel()

@@ -102,7 +102,7 @@ public:
     // after each of its runs and warm-ups, so Play only reads the answer.
     std::optional<qint64> unwarmed(const QString& titleId) const;
     void check(const Game& game);
-    // Ends a check still running, before a game starts.
+    // Ends a check still running and waits for it, before a game or a warm-up starts.
     void stopCheck();
 
     // What Continue does for a game: the pass a warm-up that stopped without finishing was running, so
