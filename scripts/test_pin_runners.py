@@ -144,6 +144,15 @@ class Decide(unittest.TestCase):
         self.assertIsNone(pin_runners.decide(self.pin, release))
         self.assertIn("no usable SHA-256", pin_runners.refusal(self.pin, release))
 
+    def test_a_pre_release_or_a_broken_version_is_never_taken(self):
+        self.assertIsNone(pin_runners.decide(self.pin, dict(RELEASE, prerelease=True)))
+        self.assertIn("pre-release", pin_runners.refusal(self.pin, dict(RELEASE, prerelease=True)))
+        broken = catalog(dict(NV, brokenVersions=["V2026.11.29.01"]), DEXNOM)
+        pin = pin_runners.read_pins(broken)[0]
+        self.assertEqual(pin.broken, ("v2026.11.29.01",))
+        self.assertIsNone(pin_runners.decide(pin, RELEASE))
+        self.assertIn("brokenVersions", pin_runners.refusal(pin, RELEASE))
+
     def test_the_same_or_an_older_release_is_not_taken(self):
         same = dict(RELEASE, tag_name="v2026.11.28.03")
         older = dict(RELEASE, tag_name="v2026.11.27.09")
@@ -220,6 +229,14 @@ class Rewrite(unittest.TestCase):
         entry(newer, "victory-nvidia")["releaseTag"] = "v2099.01.01.01"
         self.assertTrue(narrow(SOURCE, newer))
         self.assertFalse(narrow(newer, SOURCE))
+
+    def test_a_pin_moved_to_a_broken_version_is_not_narrow(self):
+        before = catalog(dict(NV, brokenVersions=["V2099.01.01.01"]), DEXNOM)
+        broken = copy.deepcopy(before)
+        entry(broken, "victory-nvidia")["releaseTag"] = "v2099.01.01.01"
+        self.assertFalse(narrow(before, broken))
+        entry(broken, "victory-nvidia")["releaseTag"] = "v2099.01.01.02"
+        self.assertTrue(narrow(before, broken))
 
     def test_a_file_that_does_not_parse_or_repeats_a_key_is_not_narrow(self):
         self.assertFalse(pin_runners.change_is_pins(text(SOURCE), "{"))

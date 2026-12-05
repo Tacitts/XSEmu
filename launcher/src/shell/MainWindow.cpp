@@ -128,6 +128,7 @@ MainWindow::MainWindow(Services& services, QWidget* parent)
     });
     connect(&m_s.emulator, &EmulatorController::exited, this, [this](const EmulatorController::ExitInfo& info) {
         using K = EmulatorController::ExitInfo::Kind;
+        m_s.warmup.check(info.game); // the run may have recorded pipelines no warm-up has built
         if (info.kind == K::Stopped || info.kind == K::TitleExit) {
             if (m_inGameMode)
                 leaveInGame();
@@ -202,6 +203,7 @@ void MainWindow::play(const Game& game)
     }
     QString error;
     m_inGame->clearExit();
+    m_s.warmup.stopCheck();
     if (!m_s.emulator.start(game, m_inGame->hostWinId(), &error)) {
         EmulatorController::ExitInfo info;
         info.kind = EmulatorController::ExitInfo::Kind::Error;
