@@ -34,6 +34,7 @@ use xsemu_telemetry::ranges::{Span, span};
 use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use super::abi::Iface;
+use super::activity::Placed;
 use super::bindless::AddressIndex;
 use super::com::{Class, Com, ComPtr, E_INVALIDARG, Hresult, S_OK, Unknown};
 use super::descriptors::HostView;
@@ -1019,7 +1020,21 @@ impl Shape {
             shapes.clear_at = (shapes.by_key.len() * 2).max(64);
         }
         shapes.by_key.insert(key, Arc::downgrade(&s));
+        super::activity::placed(Placed::Shapes, 1);
+        super::activity::placed(Placed::ShapeBytes, SHAPE_BYTES);
         s
+    }
+}
+
+/// What a shape's allocation takes: the shape and its two reference counts.
+const SHAPE_BYTES: i64 = (size_of::<Shape>() + 2 * size_of::<usize>()) as i64;
+
+impl Drop for Shape {
+    fn drop(&mut self) {
+        if self.place.is_some() {
+            super::activity::placed(Placed::Shapes, -1);
+            super::activity::placed(Placed::ShapeBytes, -SHAPE_BYTES);
+        }
     }
 }
 
@@ -1089,19 +1104,20 @@ impl<T> OnceBox<T> {
         unsafe { self.0.get_mut().as_mut() }
     }
 
-    fn get_or_init(&self, make: impl FnOnce() -> T) -> &T {
+    /// The box, made now if there was none, and whether this call made it.
+    fn get_or_make(&self, make: impl FnOnce() -> T) -> (&T, bool) {
         if let Some(v) = self.get() {
-            return v;
+            return (v, false);
         }
         let made = Box::into_raw(Box::new(make()));
         match self.0.compare_exchange(std::ptr::null_mut(), made, Ordering::AcqRel, Ordering::Acquire) {
             // SAFETY: ours now, for as long as `self`.
-            Ok(_) => unsafe { &*made },
+            Ok(_) => (unsafe { &*made }, true),
             Err(won) => {
                 // SAFETY: `made` lost the race and was never shared.
                 drop(unsafe { Box::from_raw(made) });
                 // SAFETY: the box that won, which lives as long as `self`.
-                unsafe { &*won }
+                (unsafe { &*won }, false)
             }
         }
     }
@@ -1502,6 +1518,7 @@ impl Resource {
 
     /// A buffer on title memory in one run of one heap, of `width` bytes at `address`, whose shape holds the rest.
     fn shared_on(shape: Arc<Shape>, address: u64, width: u64, state: u32) -> Resource {
+        super::activity::placed(Placed::Buffers, 1);
         Resource {
             address,
             width,
@@ -1608,10 +1625,14 @@ impl Resource {
 
     /// What only some resources need, made now for a placed buffer that had none of it.
     fn more(&self) -> &More {
-        self.more.get_or_init(|| {
+        let (more, made) = self.more.get_or_make(|| {
             let _scope = owner_scope(Owner::GpuObjects);
             More::new(Backing::Shared)
-        })
+        });
+        if made {
+            super::activity::placed(Placed::WithMore, 1);
+        }
+        more
     }
 
     /// The heap offset of a placed buffer's address.
@@ -2034,10 +2055,14 @@ impl Drop for Resource {
                 }
             }
         }
-        if let Some(place) = &self.shape.place
-            && self.extra().is_none_or(|m| m.followed.get().is_none())
-        {
-            place.chunk.unhold(self.address, self.width.max(1), self.heap_offset(place));
+        if let Some(place) = &self.shape.place {
+            if self.extra().is_none_or(|m| m.followed.get().is_none()) {
+                place.chunk.unhold(self.address, self.width.max(1), self.heap_offset(place));
+            }
+            super::activity::placed(Placed::Buffers, -1);
+            if self.extra().is_some() {
+                super::activity::placed(Placed::WithMore, -1);
+            }
         }
     }
 }

@@ -229,6 +229,32 @@ pub fn raw_views(n: i64) {
     }
 }
 
+/// What placed buffers on title memory in one run of one heap hold, while counting is on: the live buffers, those of
+/// them that made what only some resources need, the live shapes they share and those shapes' bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placed {
+    Buffers,
+    WithMore,
+    Shapes,
+    ShapeBytes,
+}
+
+const PLACED_KINDS: usize = Placed::ShapeBytes as usize + 1;
+static PLACED: [AtomicI64; PLACED_KINDS] = [const { AtomicI64::new(0) }; PLACED_KINDS];
+
+/// `kind` went up or down by `n`, while counting is on.
+pub fn placed(kind: Placed, n: i64) {
+    if on() {
+        PLACED[kind as usize].fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+/// The placed buffers' line: what [`placed`] counted since counting started.
+pub fn placed_line(v: &[i64; PLACED_KINDS]) -> String {
+    let [buffers, more, shapes, bytes] = *v;
+    format!("placed buffers: {buffers} live, {more} with more of their own; {shapes} shapes they share, {} KiB", bytes / 1024)
+}
+
 /// The census line: the host descriptors held, by kind, since counting started.
 pub fn descriptors_line(slots: &[i64; SLOT_KINDS], raw: i64) -> String {
     let kinds: Vec<String> = SLOT_NAMES.iter().zip(slots).map(|(name, n)| format!("{n} {name}")).collect();
@@ -316,6 +342,8 @@ pub fn start() {
             (passed_before, passed_ns_before) = (passed, passed_ns);
             let slots = std::array::from_fn(|k| SLOTS[k].load(Ordering::Relaxed));
             eprintln!("xsemu-core: gpu activity: {}", descriptors_line(&slots, RAW.load(Ordering::Relaxed)));
+            let placed = std::array::from_fn(|k| PLACED[k].load(Ordering::Relaxed));
+            eprintln!("xsemu-core: gpu activity: {}", placed_line(&placed));
             if let Some(l) = super::call_times::take_line() {
                 eprintln!("xsemu-core: gpu activity: call times: {l}");
             }
@@ -348,6 +376,11 @@ mod tests {
         assert!(written_before(&mut values, &a, 4));
         assert!(written_before(&mut values, &b, 3), "both held");
         assert!(!written_before(&mut values, &a, 2), "past two held, the earlier ones are forgotten");
+    }
+
+    #[test]
+    fn the_placed_line_gives_buffers_and_their_shapes() {
+        assert_eq!(placed_line(&[1500, 12, 40, 7680]), "placed buffers: 1500 live, 12 with more of their own; 40 shapes they share, 7 KiB");
     }
 
     #[test]
