@@ -1888,3 +1888,45 @@ unsafe extern "system" fn heap_properties(p: This, props: *mut D3D12_HEAP_PROPER
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one buffer placed on title memory in one run of one heap costs the Core in its own objects (`lazy_at`,
+    /// `Backing::Title`): the object, its boxed placement, its states and its entries in the registries descriptors
+    /// read. Hash and tree overhead past the entries themselves isn't counted.
+    #[test]
+    fn a_placed_buffer_costs_what_its_parts_add_up_to() {
+        let parts = [
+            ("Com<Resource>", size_of::<Com<Resource>>()),
+            ("Box<Lazy>", size_of::<Lazy>()),
+            ("States (one subresource)", size_of::<u32>()),
+            ("LIVE entry", size_of::<(u64, usize)>()),
+            ("BY_ADDRESS entry", size_of::<((u64, u64), (u64, usize))>()),
+        ];
+        for (name, bytes) in parts {
+            println!("{name}: {bytes} B");
+        }
+        for (name, bytes) in [
+            ("Resource", size_of::<Resource>()),
+            ("Backing", size_of::<Backing>()),
+            ("Host", size_of::<Host>()),
+            ("Held", size_of::<Held>()),
+            ("States", size_of::<States>()),
+            ("D3D12_RESOURCE_DESC", size_of::<D3D12_RESOURCE_DESC>()),
+        ] {
+            println!("  {name}: {bytes} B");
+        }
+        let total: usize = parts.iter().map(|(_, b)| b).sum();
+        println!("one placed buffer: {total} B");
+        assert_eq!(size_of::<Com<Resource>>(), 616);
+        assert_eq!(size_of::<Resource>(), 568);
+        assert_eq!(size_of::<Backing>(), 96);
+        assert_eq!(size_of::<Host>(), 24);
+        assert_eq!(size_of::<Lazy>(), 80);
+        assert_eq!(size_of::<Held>(), 56);
+        assert_eq!(size_of::<States>(), 32);
+        assert_eq!(total, 748);
+    }
+}
