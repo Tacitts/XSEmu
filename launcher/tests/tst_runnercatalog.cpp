@@ -225,6 +225,8 @@ void TestRunnerCatalog::anEntryThatBreaksARuleIsLeftOutByName()
          QStringLiteral("clearOnVersionChange")},
         {with(releaseRunner(QStringLiteral("clear-install")), QStringLiteral("clearOnVersionChange"), QJsonArray{QStringLiteral("{installDir}/./")}),
          QStringLiteral("clearOnVersionChange")},
+        {with(releaseRunner(QStringLiteral("clear-short")), QStringLiteral("clearOnVersionChange"), QJsonArray{QStringLiteral("{runnerDir}/RUNNER~1.JSO")}),
+         QStringLiteral("clearOnVersionChange")},
         {with(with(releaseRunner(QStringLiteral("broken-retired")), QStringLiteral("brokenVersions"), QJsonArray{QStringLiteral("v0.9.0")}), QStringLiteral("replacedBy"),
               QStringLiteral("good")),
          QStringLiteral("replaced runner")},

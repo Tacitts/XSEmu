@@ -109,6 +109,7 @@ class Check(unittest.TestCase):
         self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("C:/Users")), "larp", "clearOnVersionChange")
         self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("{runnerDir}/.")), "larp", "clearOnVersionChange")
         self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("{installDir}/")), "larp", "clearOnVersionChange")
+        self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("{runnerDir}/CACHES~1")), "larp", "clearOnVersionChange")
         self.assertRefused(edited(lambda c: runner(c, "victory-nvidia").update(brokenVersions=["v0.0.1"])), "victory-nvidia", "replaced runner")
 
     def test_a_source_builds_pin_is_its_commit_not_a_tag_it_also_names(self):

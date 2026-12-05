@@ -407,7 +407,7 @@ QString RunnerSpec::clearCachesOfOtherVersions() const
             return k == target || k.startsWith(target + QLatin1Char('/'));
         };
         // never the runner's folder, its install or the copy kept for rollback, or the launcher's own records
-        if (parts.isEmpty() || holds(dataDir()) || holds(installDir()) || holds(installDir() + QStringLiteral(".old")) || holds(record.fileName()) || holds(marker))
+        if (parts.isEmpty() || folder.contains(QLatin1Char('~')) || holds(dataDir()) || holds(installDir()) || holds(installDir() + QStringLiteral(".old")) || holds(record.fileName()) || holds(marker))
             continue;
         for (int i = 0; i < parts.size() && !throughLink; ++i) {
             path = QDir(path).filePath(parts.at(i));
