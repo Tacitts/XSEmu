@@ -865,6 +865,7 @@ unsafe extern "system" fn register_page_pool(p: This, base: u64, pages: u32, out
         }
         let _scope = owner_scope(Owner::GpuObjects);
         let Some(handle) = this(p).page_pools.register(base, pages) else { return E_INVALIDARG };
+        this(p).fills.forget_pool(handle);
         // SAFETY: the title's out pointer, checked above.
         unsafe { out.write_unaligned(handle) };
         S_OK
@@ -883,7 +884,13 @@ unsafe extern "system" fn register_page_pool2(p: This, base: u64, pages: u32, _f
 
 unsafe extern "system" fn unregister_page_pool(p: This, handle: u64) -> Hresult {
     #[allow(clippy::redundant_closure_call)]
-    let hr: Hresult = (move || -> Hresult { if this(p).page_pools.unregister(handle) { S_OK } else { E_INVALIDARG } })();
+    let hr: Hresult = (move || -> Hresult {
+        if !this(p).page_pools.unregister(handle) {
+            return E_INVALIDARG;
+        }
+        this(p).fills.forget_pool(handle);
+        S_OK
+    })();
     // SAFETY: the title's inputs, read only to describe a failure.
     super::failures::failed(hr, "ID3D12Device::UnregisterPagePoolX", || format!("p = {:?}, handle = {:#x}", p, handle))
 }

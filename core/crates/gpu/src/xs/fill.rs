@@ -9,7 +9,7 @@
 //! `gpu.untile_on_gpu`, a 2D texture whose bytes one host heap over title memory holds is untiled on the GPU instead,
 //! read in place ([`untile_gpu`](super::untile_gpu)); the CPU untile stays for the rest.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +32,7 @@ use super::resource::{Chunk, Resource, console_desc};
 use super::states;
 use super::tiles::{Cover, Tiles};
 use super::untile::{self, Rows};
-use super::untile_gpu::{self, Program, Tables, span};
+use super::untile_gpu::{self, Mapped, PAGE as POOL_PAGE, Paged, PoolSpan, Program, SLOTS, Tables, pool_pages, slots, span};
 use crate::d3d;
 use crate::formats::xg_layout::Surface;
 
@@ -182,6 +182,8 @@ struct Flight {
     /// When it was submitted, and while `gpu.activity` counts, its GPU timestamps: start, after the untile, end.
     submitted: Instant,
     stamps: Option<Stamps>,
+    /// The page tables its paged untiles read.
+    _page_tables: Option<(ID3D12Resource, Charge)>,
 }
 
 /// A fill's three GPU timestamps, resolved into a readback buffer.
@@ -238,14 +240,17 @@ struct Scratch {
     _charge: Charge,
 }
 
-/// Where the GPU untile reads a texture: the heap over its title memory, where the bytes it reads start in it, and
-/// its terms.
+/// Where the GPU untile reads a texture: the heaps over its title memory and where the bytes it reads start in each,
+/// and its terms.
 struct Source {
-    chunk: Arc<Chunk>,
-    into: u64,
-    /// The bytes of the texture the heap holds from `into`, those its subresources to fill sit in.
+    /// One heap and where the texture starts in it; or, paged, the windows of its page pool, in slot order, and
+    /// where each window's first page is.
+    windows: Vec<Window>,
+    /// The bytes of the texture it reads, from its first.
     read: Range<u64>,
     tables: Arc<Tables>,
+    /// Through a page table: where the texture starts in its first page, and the table ([`untile_gpu::slots`]).
+    paged: Option<(u32, Vec<u32>)>,
 }
 
 struct Host {
@@ -294,6 +299,8 @@ pub struct Fills {
     written: Arc<Mutex<BTreeSet<u64>>>,
     /// The GPU untile's terms by texture description, shared by the textures alive with it.
     tables: Mutex<HashMap<[u64; 11], Weak<Tables>>>,
+    /// The title's page pools the GPU untile has read through, by base (`gpu.untile_pool_windows`).
+    pools: Mutex<BTreeMap<u64, Pool>>,
     /// Tests: this device untiles on the GPU whatever `gpu.untile_on_gpu` says, and counts the subresources it did.
     #[cfg(test)]
     pub(super) force_gpu: AtomicBool,
@@ -313,6 +320,7 @@ impl Default for Fills {
             tiles: Arc::default(),
             written,
             tables: Mutex::default(),
+            pools: Mutex::default(),
             #[cfg(test)]
             force_gpu: AtomicBool::new(false),
             #[cfg(test)]
@@ -322,6 +330,24 @@ impl Default for Fills {
 }
 
 impl Fills {
+    /// `RegisterPagePoolX` and `UnregisterPagePoolX`: the windows the GPU untile kept over the pool at `base` close,
+    /// once the fills in flight that read through them are done.
+    pub fn forget_pool(&self, base: u64) {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).remove(&base);
+    }
+
+    /// Tests: keeps the pool of `pages` at `base` as a fill reading through it would.
+    #[cfg(test)]
+    pub(super) fn keep_pool(&self, base: u64, pages: u64) {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).insert(base, Pool::new(base, pages));
+    }
+
+    /// Tests: the pools kept, by base.
+    #[cfg(test)]
+    pub(super) fn pools_kept(&self) -> Vec<u64> {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    }
+
     /// Every page written since this device's last submit: those still in the write watch, taken for every device in
     /// the same step, and those another device took meanwhile.
     fn take_written(&self) -> BTreeSet<u64> {
@@ -594,7 +620,7 @@ impl Host {
                     add(Count::FillCpuOther, footprints.len() as u64);
                     None
                 }
-                Some(_) => gpu_source(d, res, tracked, &surface, &fills.tables)
+                Some(_) => gpu_source(d, res, tracked, &surface, fills)
                     .inspect_err(|why| {
                         add(why.count(), footprints.len() as u64);
                         #[cfg(test)]
@@ -624,6 +650,19 @@ impl Host {
         let recording = Instant::now();
         let scratch = if gpu_total == 0 { None } else { Some(self.scratch(device, gpu_total)?) };
         let stamps = if super::activity::on() { self.spare_stamps.pop().or_else(|| Stamps::new(device).ok()) } else { None };
+        let mut words = Vec::new();
+        let tables_at: Vec<u32> = plans
+            .iter()
+            .map(|(.., source)| match source.as_ref().and_then(|s| s.paged.as_ref()) {
+                Some((_, entries)) => {
+                    let at = (words.len() * 4) as u32;
+                    words.extend_from_slice(entries);
+                    at
+                }
+                None => 0,
+            })
+            .collect();
+        let page_tables = if words.is_empty() { None } else { Some(upload_words(device, &words)?) };
         // SAFETY: a valid device; the list records only resources alive until its flight retires.
         let (allocator, list) = unsafe {
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
@@ -632,7 +671,8 @@ impl Host {
                 s.stamp(&list, 0);
             }
             if let (Some(program), Some(scratch)) = (&program, &scratch) {
-                let dispatches = untile_on_gpu(&list, program, &scratch.buffer, &plans);
+                let dispatches =
+                    untile_on_gpu(&list, program, &scratch.buffer, &plans, page_tables.as_ref().map(|(b, _)| (b, &tables_at[..])));
                 add(Count::FillGpuUntiles, dispatches);
                 #[cfg(test)]
                 fills.gpu_untiled.fetch_add(dispatches, Ordering::Relaxed);
@@ -687,10 +727,11 @@ impl Host {
             _upload: upload,
             scratch,
             _textures: textures,
-            _chunks: sources.clone().map(|s| s.chunk.clone()).collect(),
+            _chunks: sources.clone().flat_map(|s| s.windows.iter().map(|(c, _)| c.clone())).collect(),
             _tables: sources.map(|s| s.tables.clone()).collect(),
             submitted: Instant::now(),
             stamps,
+            _page_tables: page_tables,
         });
         Ok(())
     }
@@ -738,32 +779,68 @@ type Planned<'a> =
     (&'a ComPtr<Resource>, Vec<D3D12_RESOURCE_STATES>, Surface, Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, Rows)>, Option<Source>);
 
 /// Records the GPU untile of every planned texture with a GPU source into `scratch`, at its footprints, leaving
-/// `scratch` in `COPY_SOURCE`; the dispatches recorded.
+/// `scratch` in `COPY_SOURCE`; the page tables, and where each planned texture's is in them; the dispatches recorded.
 ///
 /// # Safety
 ///
 /// `list` is recording, and every resource named lives until it has run.
-unsafe fn untile_on_gpu(list: &ID3D12GraphicsCommandList, program: &Program, scratch: &ID3D12Resource, plans: &[Planned]) -> u64 {
+unsafe fn untile_on_gpu(
+    list: &ID3D12GraphicsCommandList,
+    program: &Program,
+    scratch: &ID3D12Resource,
+    plans: &[Planned],
+    page_tables: Option<(&ID3D12Resource, &[u32])>,
+) -> u64 {
     // SAFETY: the caller's.
     unsafe {
         list.ResourceBarrier(&[d3d::transition(scratch, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
         program.bind(list);
         let linear = scratch.GetGPUVirtualAddress();
         let mut dispatches = 0;
-        for (r, _, surface, footprints, source) in plans {
+        for (k, (r, _, surface, footprints, source)) in plans.iter().enumerate() {
             let Some(s) = source else { continue };
-            let Some(raw) = s.chunk.raw() else { continue };
-            let (tiled, terms) = (raw.GetGPUVirtualAddress() + s.into, s.tables.buffer.GetGPUVirtualAddress());
+            let mut windows = [0u64; SLOTS];
+            for (slot, (chunk, into)) in s.windows.iter().enumerate().take(SLOTS) {
+                let Some(raw) = chunk.raw() else { continue };
+                windows[slot] = raw.GetGPUVirtualAddress() + into;
+            }
+            if windows[0] == 0 {
+                continue;
+            }
+            let first = windows[0];
+            for w in windows.iter_mut().filter(|w| **w == 0) {
+                *w = first;
+            }
+            let terms = s.tables.buffer.GetGPUVirtualAddress();
+            let (pages, paged) = match (&s.paged, page_tables) {
+                (Some((phase, entries)), Some((buffer, at))) => (
+                    buffer.GetGPUVirtualAddress(),
+                    Some(Paged { phase: *phase, at: at.get(k).copied().unwrap_or(0), pages: entries.len() as u32 }),
+                ),
+                (Some(_), None) => continue,
+                (None, _) => (terms, None),
+            };
             let mips = surface.plane().mip_count();
             for (_, f, rows) in footprints {
                 let i = (rows.mip + rows.slice * mips) as usize;
                 let made = s.tables.mips.get(i).and_then(|m| {
-                    untile_gpu::dispatch(m, s.read.clone(), f.Offset, u64::from(f.Footprint.RowPitch), rows.row_bytes as u64, rows.rows)
+                    untile_gpu::dispatch(
+                        m,
+                        s.read.clone(),
+                        paged,
+                        f.Offset,
+                        u64::from(f.Footprint.RowPitch),
+                        rows.row_bytes as u64,
+                        rows.rows,
+                    )
                 });
                 match made {
                     Some(d) => {
-                        program.dispatch(list, tiled, terms, linear, &d);
+                        program.dispatch(list, &windows, terms, pages, linear, &d);
                         dispatches += 1;
+                        if paged.is_some() {
+                            super::activity::add(super::activity::Count::FillPooled, 1);
+                        }
                     }
                     None => {
                         failures::failed(E_INVALIDARG, SITE, || format!("texture at {:#x}: the GPU untile of {rows:?}", r.inner.address));
@@ -774,6 +851,182 @@ unsafe fn untile_on_gpu(list: &ID3D12GraphicsCommandList, program: &Program, scr
         list.ResourceBarrier(&[d3d::transition(scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
         dispatches
     }
+}
+
+/// `words` in a new upload buffer.
+fn upload_words(device: &ID3D12Device, words: &[u32]) -> windows::core::Result<(ID3D12Resource, Charge)> {
+    let bytes = words.len() as u64 * 4;
+    let buffer = d3d::buffer(device, D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+    let mut at: *mut c_void = std::ptr::null_mut();
+    // SAFETY: a new upload buffer of `bytes` bytes, mapped whole and written before any list reads it.
+    unsafe {
+        buffer.Map(0, None, Some(&mut at))?;
+        std::ptr::copy_nonoverlapping(words.as_ptr(), at.cast::<u32>(), words.len());
+        buffer.Unmap(0, None);
+    }
+    Ok((buffer, charge(Owner::GpuStaging, Domain::Ram, bytes)))
+}
+
+/// A heap the GPU untile reads through, and where the bytes it reads start in it.
+type Window = (Arc<Chunk>, u64);
+
+/// A page pool's pages in a block window, 2 MiB.
+const POOL_BLOCK: u32 = 32;
+
+/// The memory a window over a whole pool may commit that the title hasn't: past it, the pool is read through block
+/// windows opened as its pages are used.
+const POOL_COMMIT_LIMIT: u64 = 16 << 20;
+
+/// A page pool the GPU untile reads textures through ([`pooled`]).
+struct Pool {
+    pages: u64,
+    /// Its bytes in its section, when they are one section's in order.
+    span: Option<PoolSpan>,
+    windows: PoolWindows,
+}
+
+/// The windows over a page pool: one over all of it, opened the first time a texture needs it; one over each block of
+/// [`POOL_BLOCK`] pages a texture's pages are in, kept while the pool is registered; or none, when the pool can't be
+/// read through windows.
+enum PoolWindows {
+    Whole(Option<Window>),
+    Blocks(HashMap<u32, Window>),
+    Refused,
+}
+
+impl Pool {
+    /// The pool of `pages` at `base`: its bytes in its section and how it is read, logged once with what a window over
+    /// all of it would commit.
+    fn new(base: u64, pages: u64) -> Pool {
+        let bytes = pages * POOL_PAGE;
+        let span = xsemu_memory::sections::backing(base, bytes).map(|(s, offset)| PoolSpan { section: s.id, offset, pages });
+        let committed = committed(base, bytes);
+        let windows = match span {
+            None => PoolWindows::Refused,
+            Some(_) if bytes > 1 << 32 => PoolWindows::Refused,
+            Some(_) if bytes - committed > POOL_COMMIT_LIMIT => PoolWindows::Blocks(HashMap::new()),
+            Some(_) => PoolWindows::Whole(None),
+        };
+        let how = match (&windows, span) {
+            (PoolWindows::Whole(_), _) => "read through one window over it",
+            (PoolWindows::Blocks(_), _) => "read through 2 MiB windows as its pages are used",
+            (_, None) => "not one section's bytes in order: its textures stay on the CPU",
+            _ => "past 4 GiB: its textures stay on the CPU",
+        };
+        eprintln!(
+            "xsemu-core: d3d12_xs: texture fills: page pool at {base:#x}, {} MiB: {} MiB committed, a window over all of it would commit {} MiB more; {how}",
+            bytes >> 20,
+            committed >> 20,
+            (bytes - committed) >> 20,
+        );
+        Pool { pages, span, windows }
+    }
+}
+
+/// The bytes of `[base, base + bytes)` that are committed.
+fn committed(base: u64, bytes: u64) -> u64 {
+    let end = base + bytes;
+    let (mut at, mut committed) = (base, 0);
+    while at < end {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a query of our own address space.
+        if unsafe { VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+            break;
+        }
+        let next = (info.BaseAddress as u64 + info.RegionSize as u64).clamp(at + 1, end);
+        if info.State == MEM_COMMIT {
+            committed += next - at;
+        }
+        at = next;
+    }
+    committed
+}
+
+/// Where the GPU untile reads the `bytes` of a texture at `address` whose pages a registered page pool's are mapped at,
+/// out of order or with gaps: the windows of the pool its pages are in, in slot order, and its page table. Why not, when
+/// a page is another pool's or no pool's, it needs more windows than a dispatch takes, or a window can't be opened.
+fn pooled(d: &Device, fills: &Fills, address: u64, bytes: u64) -> Result<(Vec<Window>, Vec<u32>), Fallback> {
+    let views: Vec<Mapped> =
+        xsemu_memory::sections::within(address, bytes).iter().map(|v| (v.address, v.len, v.section.id, v.offset)).collect();
+    let &(_, _, section, offset) = views.first().ok_or(Fallback::Pools)?;
+    // A page no view maps reads as zeros, as the CPU untile reads it, but only where there is no memory: memory of
+    // another kind there stays on the CPU.
+    let mut at = address;
+    for &(start, len, ..) in views.iter().chain(std::iter::once(&(address + bytes, 0, 0, 0))) {
+        let mut page = at;
+        while page < start {
+            if readable(page, 1) {
+                return Err(Fallback::Unmapped);
+            }
+            page = (page & !(POOL_PAGE - 1)) + POOL_PAGE;
+        }
+        at = at.max(start + len);
+    }
+    let registered = d.page_pools.list();
+    let mut pools = fills.pools.lock().unwrap_or_else(|e| e.into_inner());
+    pools.retain(|base, p| registered.get(base) == Some(&p.pages));
+    let holds = |s: &PoolSpan| s.section == section && offset >= s.offset && offset < s.offset + s.pages * POOL_PAGE;
+    let base = match pools.iter().find(|(_, p)| p.span.as_ref().is_some_and(holds)) {
+        Some((&base, _)) => base,
+        None => {
+            let fresh: Vec<(u64, u64)> = registered.iter().filter(|(b, _)| !pools.contains_key(b)).map(|(&b, &n)| (b, n)).collect();
+            for (b, n) in fresh {
+                pools.insert(b, Pool::new(b, n));
+            }
+            *pools.iter().find(|(_, p)| p.span.as_ref().is_some_and(holds)).ok_or(Fallback::Pools)?.0
+        }
+    };
+    let pool = pools.get_mut(&base).expect("found above");
+    let span = pool.span.ok_or(Fallback::Pools)?;
+    let pages = pool_pages(address, bytes, &views, &span).ok_or(Fallback::Pools)?;
+    let block = match &pool.windows {
+        PoolWindows::Whole(_) => None,
+        PoolWindows::Blocks(_) => Some(POOL_BLOCK),
+        PoolWindows::Refused => return Err(Fallback::Pools),
+    };
+    let (entries, blocks) = slots(&pages, block).ok_or(Fallback::Windows)?;
+    let open = |at: u64, len: u64| {
+        let opening = Instant::now();
+        let opened = d.chunks.open(&d.gpu.device, &d.bindless, at, len);
+        super::activity::add(super::activity::Count::FillHeapUs, opening.elapsed().as_micros() as u64);
+        super::activity::add(super::activity::Count::FillPoolWindows, 1);
+        match opened {
+            Ok((chunk, into)) if chunk.raw().is_some() => Ok((chunk, into)),
+            _ => Err(Fallback::NoHeap),
+        }
+    };
+    let total = pool.pages * POOL_PAGE;
+    let windows = match &mut pool.windows {
+        PoolWindows::Whole(Some(w)) => vec![w.clone()],
+        PoolWindows::Whole(None) => match open(base, total) {
+            Ok(w) => {
+                pool.windows = PoolWindows::Whole(Some(w.clone()));
+                vec![w]
+            }
+            Err(e) => {
+                pool.windows = PoolWindows::Refused;
+                return Err(e);
+            }
+        },
+        PoolWindows::Blocks(open_blocks) => {
+            let mut windows = Vec::with_capacity(blocks.len());
+            for b in blocks {
+                let w = match open_blocks.get(&b) {
+                    Some(w) => w.clone(),
+                    None => {
+                        let at = u64::from(b) * u64::from(POOL_BLOCK) * POOL_PAGE;
+                        let w = open(base + at, (u64::from(POOL_BLOCK) * POOL_PAGE).min(total - at))?;
+                        open_blocks.insert(b, w.clone());
+                        w
+                    }
+                };
+                windows.push(w);
+            }
+            windows
+        }
+        PoolWindows::Refused => return Err(Fallback::Pools),
+    };
+    Ok((windows, entries))
 }
 
 /// Tests: why textures a forced GPU untile left on the CPU.
@@ -794,6 +1047,10 @@ enum Fallback {
     OutOfOrder,
     /// Its memory is no section's, and the host couldn't open it as a heap with a buffer over it.
     NoHeap,
+    /// Read through pool windows (`gpu.untile_pool_windows`): pages of more than one page pool, or of none, and pages
+    /// in more block windows than a dispatch takes.
+    Pools,
+    Windows,
 }
 
 impl Fallback {
@@ -806,6 +1063,8 @@ impl Fallback {
             Fallback::Sections => Count::FillCpuSections,
             Fallback::OutOfOrder => Count::FillCpuOutOfOrder,
             Fallback::NoHeap => Count::FillCpuNoHeap,
+            Fallback::Pools => Count::FillCpuPools,
+            Fallback::Windows => Count::FillCpuWindows,
         }
     }
 }
@@ -816,13 +1075,7 @@ impl Fallback {
 ///
 /// The heap covers the whole texture, not only the subresources a fill copies: a heap over each fill's bytes was a new
 /// heap at most refills, opened and released again, and that churn stalled the fill queue (run 519).
-fn gpu_source(
-    d: &Device,
-    r: &Resource,
-    tracked: &Tracked,
-    surface: &Surface,
-    shared: &Mutex<HashMap<[u64; 11], Weak<Tables>>>,
-) -> Result<Source, Fallback> {
+fn gpu_source(d: &Device, r: &Resource, tracked: &Tracked, surface: &Surface, fills: &Fills) -> Result<Source, Fallback> {
     if r.desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
         return Err(Fallback::Volume);
     }
@@ -830,7 +1083,7 @@ fn gpu_source(
         .tables
         .get_or_init(|| {
             let key = fields(&r.desc);
-            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shared = fills.tables.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = shared.get(&key).and_then(Weak::upgrade) {
                 return Some(t);
             }
@@ -846,11 +1099,16 @@ fn gpu_source(
     let (address, bytes) = (r.address, surface.size());
     let in_sections = !xsemu_memory::sections::within(address, bytes).is_empty();
     if in_sections && xsemu_memory::sections::backing(address, bytes).is_none() {
-        return Err(match xsemu_memory::sections::views(address, bytes) {
+        let why = match xsemu_memory::sections::views(address, bytes) {
             None => Fallback::Unmapped,
             Some(v) if v.iter().all(|w| w.section.id == v[0].section.id) => Fallback::OutOfOrder,
             Some(_) => Fallback::Sections,
-        });
+        };
+        if !untile_gpu::pool_windows() || matches!(why, Fallback::Sections) {
+            return Err(why);
+        }
+        let (windows, entries) = pooled(d, fills, address, bytes)?;
+        return Ok(Source { windows, read: 0..bytes, tables, paged: Some(((address % POOL_PAGE) as u32, entries)) });
     }
     if !in_sections && tracked.no_heap.load(Ordering::Relaxed) {
         return Err(Fallback::NoHeap);
@@ -865,7 +1123,7 @@ fn gpu_source(
                 super::activity::add(super::activity::Count::FillHeapChanges, 1);
                 *held = Some(chunk.clone());
             }
-            Ok(Source { chunk, into, read: 0..bytes, tables })
+            Ok(Source { windows: vec![(chunk, into)], read: 0..bytes, tables, paged: None })
         }
         _other => {
             #[cfg(test)]
