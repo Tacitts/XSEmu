@@ -34,7 +34,7 @@ use crate::com::from_win32;
 use crate::factory::FileState;
 use crate::queue::QueueState;
 use crate::request::{Plan, Source, Transform};
-use crate::stats;
+use crate::stats::{self, Stage};
 use crate::{bcpack, inflate};
 
 /// Reads started and not yet finished, at most.
@@ -68,8 +68,10 @@ pub struct Job {
     /// Its destination held writable for write tracking from its start until it is finished
     /// (`xsemu_memory::watch`): the OS's kernel writes a file read there.
     pub writing: Option<xsemu_memory::watch::Writing>,
-    /// A destination in physical pages: where `plan.destination` points once the job starts.
+    /// A destination in physical pages: where `plan.destination` points once it is prepared.
     pub view: Option<PageDestination>,
+    /// Its destination is ready for its bytes ([`prepare`]).
+    pub prepared: bool,
 }
 
 /// A destination in physical pages, at the Core's addresses of them. When those aren't one run,
@@ -240,7 +242,7 @@ fn finish(mut job: Job, hresult: i32, started: bool, read: u64, written: u64) {
     let p = job.queue.priority_index();
     let latency = job.enqueued.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
     if stats::stage_times() {
-        stats::COUNTERS.staged(&job.times, Instant::now());
+        stats::COUNTERS.staged(&job.times);
     }
     stats::COUNTERS.moved(p, read, written);
     stats::COUNTERS.finished(p, started, hresult < 0, latency);
@@ -308,39 +310,13 @@ fn begin(engine: &Engine, mut job: Job) -> Result<(), i32> {
         finish(job, hr, true, 0, 0);
         Err(hr)
     };
-    job.times.issued = stats::stamp();
+    job.times.mark(Stage::Queued);
     if job.queue.is_closed() {
         return fail(job, S_OK);
     }
-    if let Some(offset) = job.plan.destination_page_offset {
-        let Some(view) = destination_view(job.plan.destination, offset, job.plan.destination_size) else {
-            stats::COUNTERS.unwritable.fetch_add(1, Ordering::Relaxed);
-            return fail(job, error::ACCESS_VIOLATION);
-        };
-        let mut landing = Vec::new();
-        job.plan.destination = match *view.pieces() {
-            [(at, _)] => at,
-            _ => {
-                if landing.try_reserve_exact(job.plan.destination_size as usize).is_err() {
-                    return fail(job, E_OUTOFMEMORY);
-                }
-                landing.resize(job.plan.destination_size as usize, 0);
-                landing.as_ptr() as u64
-            }
-        };
-        job.view = Some(PageDestination { view, landing });
-    }
-    job.times.mapped = stats::stamp();
-    let plan = job.plan;
-    job.writing = Some(xsemu_memory::watch::writing(plan.destination, u64::from(plan.destination_size)));
-    job.times.tracked = stats::stamp();
-    if !writable(plan.destination, plan.destination_size as usize) {
-        stats::COUNTERS.unwritable.fetch_add(1, Ordering::Relaxed);
-        return fail(job, error::ACCESS_VIOLATION);
-    }
     let port = HANDLE(engine.port as *mut c_void);
+    let plan = job.plan;
     let Source::File { offset } = plan.source else {
-        job.times.started = stats::stamp();
         let started = Box::new(Started { ov: OVERLAPPED::default(), job, staging: Staging::none(), head: 0 });
         let ov = Box::into_raw(started) as *const OVERLAPPED;
         // SAFETY: the engine's port; the packet carries the job back to a completion thread.
@@ -354,21 +330,34 @@ fn begin(engine: &Engine, mut job: Job) -> Result<(), i32> {
     if offset.checked_add(u64::from(plan.source_size)).is_none_or(|end| end > file.size) {
         return fail(job, error::END_OF_FILE);
     }
-    let Some(read) = plan.file_read(offset, file.unit) else { return fail(job, E_OUTOFMEMORY) };
+    // A copy into physical pages may go straight into their run, known once they are mapped.
+    if plan.destination_page_offset.is_some()
+        && plan.transform == Transform::Copy
+        && let Err(hr) = prepare(&mut job)
+    {
+        return fail(job, hr);
+    }
+    let Some(read) = job.plan.file_read(offset, file.unit) else { return fail(job, E_OUTOFMEMORY) };
+    if read.direct
+        && !job.prepared
+        && let Err(hr) = prepare(&mut job)
+    {
+        return fail(job, hr);
+    }
     let staging = if read.direct { Some(Staging::none()) } else { Staging::new(read.len as usize, file.unit.max(16) as usize) };
     let Some(staging) = staging else { return fail(job, E_OUTOFMEMORY) };
     let Some(handle) = file.start_read() else { return fail(job, error::FILE_NOT_OPEN) };
     let mut started = Box::new(Started { ov: OVERLAPPED::default(), job, staging, head: read.head as usize });
     started.ov.Anonymous.Anonymous.Offset = read.start as u32;
     started.ov.Anonymous.Anonymous.OffsetHigh = (read.start >> 32) as u32;
-    let into = if read.direct { plan.destination as *mut u8 } else { started.staging.as_mut_ptr() };
+    let into = if read.direct { started.job.plan.destination as *mut u8 } else { started.staging.as_mut_ptr() };
     let raw = Box::into_raw(started);
     // SAFETY: `into` holds `read.len` writable bytes (the destination, checked above, when the read
     // is its own bytes, or the staging buffer), kept alive by the job until the completion arrives;
     // `raw`'s OVERLAPPED stays put until then.
     let buffer = unsafe { std::slice::from_raw_parts_mut(into, read.len as usize) };
     // SAFETY: the job is ours until the read starts.
-    unsafe { (*raw).job.times.started = stats::stamp() };
+    unsafe { (*raw).job.times.mark(Stage::Checking) };
     let call = stats::stamp();
     // SAFETY: an open overlapped file associated with the port.
     let result = unsafe { ReadFile(handle, Some(buffer), None, Some(&raw mut (*raw).ov)) };
@@ -405,7 +394,7 @@ fn complete(engine: &'static Engine) {
         };
         let file = if key == FILE { started.job.file.clone() } else { None };
         let Started { mut job, staging, head, .. } = *started;
-        job.times.arrived = stats::stamp();
+        job.times.mark(Stage::Reading);
         if let Some(f) = file {
             f.read_done();
         }
@@ -422,6 +411,46 @@ fn complete(engine: &'static Engine) {
     }
 }
 
+/// Makes \`job\`'s destination ready for its bytes: a destination in physical pages given the
+/// Core's addresses (a landing buffer when they aren't one run), committed and held writable for
+/// write tracking, and checked writable. A read straight into the destination needs this before it
+/// starts; every other request does it on a completion thread once its bytes are there, so the
+/// issuing threads only start reads.
+fn prepare(job: &mut Job) -> Result<(), i32> {
+    if let Some(offset) = job.plan.destination_page_offset
+        && job.view.is_none()
+    {
+        let Some(view) = destination_view(job.plan.destination, offset, job.plan.destination_size) else {
+            stats::COUNTERS.unwritable.fetch_add(1, Ordering::Relaxed);
+            return Err(error::ACCESS_VIOLATION);
+        };
+        let mut landing = Vec::new();
+        job.plan.destination = match *view.pieces() {
+            [(at, _)] => at,
+            _ => {
+                let _scope = owner_scope(Owner::Storage);
+                if landing.try_reserve_exact(job.plan.destination_size as usize).is_err() {
+                    return Err(E_OUTOFMEMORY);
+                }
+                landing.resize(job.plan.destination_size as usize, 0);
+                landing.as_ptr() as u64
+            }
+        };
+        job.view = Some(PageDestination { view, landing });
+    }
+    job.times.mark(Stage::Mapping);
+    let plan = job.plan;
+    job.writing = Some(xsemu_memory::watch::writing(plan.destination, u64::from(plan.destination_size)));
+    job.times.mark(Stage::Tracking);
+    if !writable(plan.destination, plan.destination_size as usize) {
+        stats::COUNTERS.unwritable.fetch_add(1, Ordering::Relaxed);
+        return Err(error::ACCESS_VIOLATION);
+    }
+    job.times.mark(Stage::Checking);
+    job.prepared = true;
+    Ok(())
+}
+
 /// What came back for a job: its staging buffer and where its bytes start there, its completion
 /// key, the bytes read and the read's error.
 struct Landed {
@@ -436,7 +465,6 @@ struct Landed {
 /// the tables or won't ([`bcpack::when_ready`]), counted as unpacking until then.
 fn done(mut job: Job, landed: Landed) {
     let Landed { staging, head, key, bytes, failed } = landed;
-    let plan = job.plan;
     if job.queue.is_closed() {
         return finish(job, S_OK, true, 0, 0);
     }
@@ -444,6 +472,13 @@ fn done(mut job: Job, landed: Landed) {
         let hr = if e == ERROR_HANDLE_EOF { error::END_OF_FILE } else { from_win32(e.0) };
         return finish(job, hr, true, u64::from(bytes), 0);
     }
+    job.times.mark(Stage::Waiting);
+    if !job.prepared
+        && let Err(hr) = prepare(&mut job)
+    {
+        return finish(job, hr, true, 0, 0);
+    }
+    let plan = job.plan;
     let read = u64::from(plan.source_size);
     let staged = key == FILE && staging.layout.size() > 0;
     let needed = if staged { head as u64 + read } else { read };
@@ -463,8 +498,7 @@ fn done(mut job: Job, landed: Landed) {
         _ if staged => unsafe { staging.bytes(head, plan.source_size as usize) },
         _ => &[],
     };
-    job.times.decoding = stats::stamp();
-    // SAFETY: the destination's pages are committed and writable (checked before the read).
+    // SAFETY: the destination's pages are committed and writable (\`prepare\` checked them).
     let dst = unsafe { std::slice::from_raw_parts_mut(plan.destination as *mut u8, plan.destination_size as usize) };
     let result = match plan.transform {
         Transform::Zlib => {
@@ -497,6 +531,7 @@ fn done(mut job: Job, landed: Landed) {
         }
         Transform::Copy => Ok(bytes as usize),
     };
+    job.times.mark(Stage::Decoding);
     match result {
         Ok(n) => {
             if let Some(pages) = job.view.as_ref().filter(|p| !p.landing.is_empty()) {
