@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
@@ -281,67 +281,6 @@ enum Want {
 /// Each device's pages written since its last submit. The write watch is the process's, and a submit on any device
 /// drains it, so what one device takes is kept here for every other one.
 static WRITTEN: Mutex<Vec<Weak<Mutex<BTreeSet<u64>>>>> = Mutex::new(Vec::new());
-
-/// `gpu.fill_take_ms`: how often the `gpu.fill-take` thread takes written pages ahead of the submits; 0, never.
-static AHEAD_MS: AtomicU64 = AtomicU64::new(0);
-
-/// Sets `gpu.fill_take_ms`, starting the `gpu.fill-take` thread the first time it isn't 0.
-pub fn set_take_ahead(ms: u64) {
-    AHEAD_MS.store(ms, Ordering::Relaxed);
-    static STARTED: AtomicBool = AtomicBool::new(false);
-    if ms == 0 || STARTED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    let spawned = xsemu_telemetry::thread::spawn("gpu.fill-take", xsemu_telemetry::thread::Role::GpuSubmit, || {
-        let mut seen = BTreeSet::new();
-        loop {
-            let ms = AHEAD_MS.load(Ordering::Relaxed);
-            if ms == 0 {
-                seen.clear();
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                continue;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-            take_ahead(&mut seen);
-        }
-    });
-    if let Err(e) = spawned {
-        eprintln!("xsemu-core: d3d12_xs: no gpu.fill-take thread ({e}); written pages are taken at each submit");
-    }
-}
-
-/// One pass of the `gpu.fill-take` thread: the pages faulted since they were last taken that were already written at
-/// its last pass (`seen`) are taken for every device, as a submit's take would; the newer ones wait a pass, so a page
-/// the title is still writing isn't armed again under it.
-pub(super) fn take_ahead(seen: &mut BTreeSet<u64>) {
-    use super::activity::{Count, add};
-    let _scope = owner_scope(Owner::GpuObjects);
-    let started = Instant::now();
-    let (aged, young): (Vec<u64>, Vec<u64>) = xsemu_memory::watch::written_pages().into_iter().partition(|p| seen.contains(p));
-    *seen = young.into_iter().collect();
-    if aged.is_empty() {
-        return;
-    }
-    let mut runs: Vec<Range<u64>> = Vec::new();
-    for page in aged {
-        match runs.last_mut() {
-            Some(r) if r.end == page => r.end = page + PAGE,
-            _ => runs.push(page..page + PAGE),
-        }
-    }
-    let all = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    let devices: Vec<_> = all.iter().filter_map(Weak::upgrade).collect();
-    if devices.is_empty() {
-        return;
-    }
-    let taken = super::descriptors::take_written_in(&runs);
-    for d in devices {
-        d.lock().unwrap_or_else(|e| e.into_inner()).extend(&taken);
-    }
-    drop(all);
-    add(Count::FillAheadPages, taken.len() as u64);
-    add(Count::FillAheadUs, started.elapsed().as_micros() as u64);
-}
 
 /// The device's textures waiting for their fill, and the queue that fills them.
 pub struct Fills {

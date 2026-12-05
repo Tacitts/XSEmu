@@ -34,7 +34,6 @@ struct Keys {
     sample_hz: Key<i64>,
     compile_threads: Key<i64>,
     untile_on_gpu: Key<bool>,
-    fill_take_ms: Key<i64>,
     untile_pool_windows: Key<bool>,
 }
 
@@ -158,12 +157,10 @@ fn main_loop(
         sample_hz: store.key("telemetry.sample_hz").map_err(invalid)?,
         compile_threads: store.key("gpu.compile_threads").map_err(invalid)?,
         untile_on_gpu: store.key("gpu.untile_on_gpu").map_err(invalid)?,
-        fill_take_ms: store.key("gpu.fill_take_ms").map_err(invalid)?,
         untile_pool_windows: store.key("gpu.untile_pool_windows").map_err(invalid)?,
     };
     xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
     xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
-    xsemu_gpu::xs::set_take_ahead(store.get(keys.fill_take_ms).max(0) as u64);
     xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
 
     sampler::set_busy_cores(store.get(store.key::<bool>("telemetry.busy_cores").map_err(invalid)?));
@@ -482,7 +479,6 @@ fn main_loop(
 
         xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
         xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
-        xsemu_gpu::xs::set_take_ahead(store.get(keys.fill_take_ms).max(0) as u64);
         xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
         let cap = store.get(keys.frame_cap);
         let refresh_ms = presenter.refresh_hz().map(|hz| 1000.0 / hz);

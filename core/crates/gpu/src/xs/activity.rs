@@ -55,11 +55,8 @@ pub enum Count {
     FillGpuUntiles,
     FillCpuUntiles,
     /// Of the submits' time taking written pages, after the take: finding the textures over them (logged as
-    /// milliseconds). Then the `gpu.fill-take` thread's time taking written pages ahead of the submits (logged as
-    /// milliseconds) and the pages it took (`gpu.fill_take_ms`).
+    /// milliseconds).
     FillFindUs,
-    FillAheadUs,
-    FillAheadPages,
     /// Subresources a fill untiled on the CPU while `gpu.untile_on_gpu` is on, by why: a volume, no address terms for
     /// its layout, bytes not all mapped from sections, mapped from more than one, from one out of its order, memory the
     /// host can't open as a heap, and the rest (past the scratch buffer's 32-bit offsets).
@@ -121,14 +118,13 @@ pub enum Count {
 
 const COUNTS: usize = Count::WritesRefused as usize + 1;
 /// The counters kept in microseconds and logged in milliseconds.
-const MICROS: [Count; 12] = [
+const MICROS: [Count; 11] = [
     Count::FillTakeUs,
     Count::FillUntileUs,
     Count::FillUs,
     Count::FillPlanUs,
     Count::FillRecordUs,
     Count::FillFindUs,
-    Count::FillAheadUs,
     Count::FillHeapUs,
     Count::FillFlightUs,
     Count::FillGpuUntileUs,
@@ -164,8 +160,6 @@ const NAMES: [&str; COUNTS] = [
     "subresources untiled on the GPU",
     "subresources untiled on the CPU",
     "ms finding written textures",
-    "ms taking pages ahead",
-    "pages taken ahead",
     "CPU-untiled volumes",
     "CPU-untiled without address terms",
     "CPU-untiled not all in section views",
