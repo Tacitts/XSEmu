@@ -230,7 +230,8 @@ impl StageRecipe {
     }
 
     /// Where the program's V#s are read from ([`translate::buffer_places`]), its image pairs ([`translate::image_pairs`])
-    /// and its T#s' fixed places ([`translate::image_places`]), none where it can't be built, and whether it traces rays.
+    /// its T#s' fixed places ([`translate::image_places`]) and the tables its scalar loads read ([`translate::table_reads`]),
+    /// none where it can't be built, and whether it traces rays.
     fn places(&self) -> &Pending<Found> {
         self.places.get_or_init(|| {
             let native = self.native.clone();
@@ -240,6 +241,7 @@ impl StageRecipe {
                     places: translate::buffer_places(&native).unwrap_or_default(),
                     pairs: translate::image_pairs(&native),
                     images: translate::image_places(&native),
+                    tables: translate::table_reads(&native),
                     rays: translate::traces_rays(&native),
                 }
             })
@@ -255,6 +257,7 @@ pub struct Found {
     pub places: Vec<BufferPlace>,
     pub pairs: Vec<ImagePair>,
     pub images: Vec<(u32, i64)>,
+    pub tables: Vec<(u32, u32)>,
     rays: bool,
 }
 
@@ -423,7 +426,10 @@ impl PipelineState {
             }
             shape.push(read(&s.native.layout, found));
         }
-        Ok(shape.iter().any(|k| !k.buffer_word3.is_empty() || !k.image_classes.is_empty() || k.images_apart).then_some(shape))
+        Ok(shape
+            .iter()
+            .any(|k| !k.buffer_word3.is_empty() || !k.image_classes.is_empty() || !k.table_runs.is_empty() || k.images_apart)
+            .then_some(shape))
     }
 
     /// The build for `shape`, made the first time a bind reads it; past [`VARIANTS`] shapes, the generic build.
@@ -501,9 +507,10 @@ fn built_for(shape: &[Known]) -> String {
     match shape {
         [] => "any buffer, read as it runs".to_string(),
         shape => format!(
-            "{} V# words bound, {} T# classes{}",
+            "{} V# words bound, {} T# classes, {} tables in known runs{}",
             shape.iter().map(|k| k.buffer_word3.len()).sum::<usize>(),
             shape.iter().map(|k| k.image_classes.len()).sum::<usize>(),
+            shape.iter().map(|k| k.table_runs.len()).sum::<usize>(),
             if shape.iter().any(|k| k.images_apart) { ", its images apart" } else { "" }
         ),
     }
@@ -1767,7 +1774,10 @@ mod tests {
     fn a_build_says_what_it_reads_its_buffers_as() {
         assert_eq!(built_for(&[]), "any buffer, read as it runs");
         let none = Known::default();
-        assert_eq!(built_for(&[none.clone(), Known { images_apart: true, ..none }]), "0 V# words bound, 0 T# classes, its images apart");
+        assert_eq!(
+            built_for(&[none.clone(), Known { images_apart: true, ..none }]),
+            "0 V# words bound, 0 T# classes, 0 tables in known runs, its images apart"
+        );
     }
 
     #[test]

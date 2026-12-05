@@ -226,9 +226,10 @@ impl Case {
         self.memory.iter().any(|(at, _)| *at == IMAGE_TABLE)
     }
 
-    /// What a bind reads for `native` from the case's table: each traced V#'s word 3 at its place, and a known run
-    /// (`Bindings::known_runs` entry `k`, in place order) for each V# with a range ([`KnownRun::range`]), every range of
-    /// a case's memory being one run of the dispatch runner's packed pages.
+    /// What a bind reads for `native` from the case's table: each traced V#'s word 3 at its place, a known run
+    /// (`Bindings::known_runs` entry `k`, in place order) for each V# with a range ([`KnownRun::range`]), and one for the
+    /// table where scalar loads read it within its bytes ([`Known::table_runs`]), every range of a case's memory being
+    /// one run of the dispatch runner's packed pages.
     pub fn known(&self, native: &NativeProgram) -> Known {
         self.bound(native).0
     }
@@ -252,6 +253,12 @@ impl Case {
             if let Some(range) = KnownRun::range(words).filter(|_| runs.len() < KNOWN_RUNS as usize) {
                 known.buffer_runs.push((p, runs.len() as u8));
                 runs.push(range);
+            }
+        }
+        for (param, bytes) in crate::translate::table_reads(native) {
+            if param == 0 && bytes as usize <= table.len() && runs.len() < KNOWN_RUNS as usize {
+                known.table_runs.push((param, runs.len() as u8));
+                runs.push((IMAGE_TABLE, u64::from(bytes)));
             }
         }
         (known, runs)

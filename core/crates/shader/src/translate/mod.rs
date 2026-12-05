@@ -230,6 +230,10 @@ pub struct BufferPlace {
 /// volatile table or the resource heap): an access there works the class out as it runs too and reaches nothing
 /// (reads 0, writes nothing) where it isn't the known one.
 ///
+/// `table_runs` names the table root parameters (by index in the layout, as [`table_reads`] gives them) whose table
+/// the binder found in one directory run over every byte the program's scalar loads read from it, each with its entry
+/// of `Bindings::known_runs`: those loads read the entry's views instead of the directory.
+///
 /// `images_apart` says the binder found every pair of [`image_pairs`] at two different descriptors, so an image read
 /// beside a store reads its own view and the write view's copy of it (software filtering for a sample) isn't written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -239,6 +243,7 @@ pub struct Known {
     pub buffer_guarded: Vec<BufferPlace>,
     pub image_classes: Vec<((u32, i64), u8)>,
     pub image_guarded: Vec<(u32, i64)>,
+    pub table_runs: Vec<(u32, u8)>,
     pub images_apart: bool,
 }
 
@@ -283,6 +288,54 @@ pub fn image_places(native: &NativeProgram) -> Vec<(u32, i64)> {
 /// The number class of GFX10 image format `format` as an image access reads it: 0 float, 1 UINT, 2 SINT.
 pub fn image_class(format: u32) -> u8 {
     images::class_of_format(format)
+}
+
+/// The table root parameters (by index in `native`'s layout) that scalar loads (`s_load_dword*`) read from at constant
+/// offsets, each with the bytes from the table's start they reach: the ranges a bind looks for a known run over
+/// ([`Known::table_runs`]).
+pub fn table_reads(native: &NativeProgram) -> Vec<(u32, u32)> {
+    let code = native.code_with_exports(|_| ExportFormat::Abgr32);
+    let Ok(program) = Program::build(&code, native.stage, native.wave) else { return Vec::new() };
+    let sources = crate::ir::sources::Sources::new(&program);
+    let mut reach: Vec<(u32, u32)> = Vec::new();
+    for (_, param, end) in table_loads(&sources, native) {
+        match reach.iter_mut().find(|(p, _)| *p == param) {
+            Some((_, bytes)) => *bytes = (*bytes).max(end),
+            None => reach.push((param, end)),
+        }
+    }
+    reach.sort_unstable();
+    reach
+}
+
+/// Each scalar load (block, instruction) whose base is a table root parameter's address as the program starts, at a
+/// constant offset: that parameter's index in the layout and the end of the bytes it reads.
+fn table_loads(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram) -> Vec<((usize, usize), u32, u32)> {
+    let mut out = Vec::new();
+    for (b, block) in sources.program.blocks.iter().enumerate() {
+        for (i, inst) in block.insts.iter().enumerate() {
+            let Fields::Smem(s) = &inst.fields else { continue };
+            let Some(n) = memory::scalar_load_dwords(inst.op) else { continue };
+            if s.soffset.is_some() || s.offset < 0 {
+                continue;
+            }
+            let entry = |reg: u8| descriptors::entry(sources, b as u32, i, reg);
+            let Some(r) = entry(s.sbase) else { continue };
+            let Some(param) = native.layout.iter().position(|p| p.root == RootType::Table && native.stage.user_sgpr(p.user_data) == r)
+            else {
+                continue;
+            };
+            let high = match native.layout[param].sgprs {
+                2 => entry(s.sbase + 1) == Some(r + 1),
+                _ => descriptors::constant(sources, b as u32, i, s.sbase + 1, 1).is_some(),
+            };
+            if !high {
+                continue;
+            }
+            out.push(((b, i), param as u32, s.offset as u32 + 4 * n));
+        }
+    }
+    out
 }
 
 /// Where the V# of each buffer access (MUBUF, MTBUF) in `native` is read from, where it is read from one place: the
@@ -450,6 +503,14 @@ fn translate_with(
         .into_iter()
         .filter(|(_, place)| !known.buffer_guarded.contains(place))
         .filter_map(|(at, place)| known.buffer_runs.iter().find(|(p, _)| *p == place).map(|&(_, k)| (at, k)))
+        .collect();
+    let known_runs: HashMap<(usize, usize), u8> = known_runs
+        .into_iter()
+        .chain(
+            table_loads(&sources, native)
+                .into_iter()
+                .filter_map(|(at, param, _)| known.table_runs.iter().find(|(p, _)| *p == param).map(|&(_, k)| (at, k))),
+        )
         .collect();
     let guarded: HashSet<(usize, usize)> =
         buffers_at(&sources, native).into_iter().filter(|(_, place)| known.buffer_guarded.contains(place)).map(|(at, _)| at).collect();
@@ -1351,7 +1412,13 @@ impl<'m, 'p> Ctx<'m, 'p> {
                 Ok(())
             }
             Fields::Sopp { .. } => self.sopp(inst.op),
-            Fields::Smem(s) => memory::smem(self, inst.op, s),
+            Fields::Smem(s) => {
+                self.known_run =
+                    self.known_runs.get(&(self.cur, self.index)).copied().filter(|_| memory::scalar_load_dwords(inst.op).is_some());
+                let lowered = memory::smem(self, inst.op, s);
+                self.known_run = None;
+                lowered
+            }
             Fields::Valu(v) if !vector::once(inst.op) => self.per_lane(|cx| vector::lower(cx, inst.op, v)),
             Fields::Valu(v) => vector::lower(self, inst.op, v),
             Fields::Buf(b) if matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) => {
