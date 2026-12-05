@@ -64,12 +64,12 @@ pub const SETTINGS: &[Def] = &[
         group: "Storage",
         label: "Unbuffered reads",
         help: "On: title files are read past the PC's file cache, straight from the drive in whole sectors, as the PC's DirectStorage reads. Off: through the file cache.",
-        kind: Kind::Bool { default: false },
+        kind: Kind::Bool { default: true },
         apply: Apply::Restart,
     },
 ];
 
-static UNBUFFERED: AtomicBool = AtomicBool::new(false);
+static UNBUFFERED: AtomicBool = AtomicBool::new(true);
 
 /// Whether files opened from now on are read past the PC's file cache (setting `storage.unbuffered`).
 pub fn set_unbuffered(on: bool) {
