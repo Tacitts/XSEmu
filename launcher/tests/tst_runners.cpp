@@ -1063,9 +1063,9 @@ void TestRunners::meshShaderFamilies()
     QCOMPARE(rec(Runners::kVendorNvidia, QStringLiteral("NVIDIA GeForce GTX 1650"), 4), QStringLiteral("victory-lite"));
     QCOMPARE(rec(Runners::kVendorAmd, QStringLiteral("AMD Radeon RX 6600"), 6), QStringLiteral("victory-lite"));
     QCOMPARE(rec(Runners::kVendorIntel, QStringLiteral("Intel Arc A770"), 6), QStringLiteral("victory-lite"));
-    QCOMPARE(rec(Runners::kVendorNvidia, QStringLiteral("NVIDIA GeForce GTX 1080"), 4), QStringLiteral("darner"));
-    QCOMPARE(rec(Runners::kVendorAmd, QStringLiteral("AMD Radeon RX 580"), 4), QStringLiteral("victory-dexnom"));
-    QCOMPARE(rec(Runners::kVendorAmd, QStringLiteral("AMD Radeon RX Vega 64"), 4), QStringLiteral("victory-dexnom"));
+    QCOMPARE(rec(Runners::kVendorNvidia, QStringLiteral("NVIDIA GeForce GTX 1080"), 4), QStringLiteral("larp"));
+    QCOMPARE(rec(Runners::kVendorAmd, QStringLiteral("AMD Radeon RX 580"), 4), QStringLiteral("larp-amd"));
+    QCOMPARE(rec(Runners::kVendorAmd, QStringLiteral("AMD Radeon RX Vega 64"), 4), QStringLiteral("larp-amd"));
     QCOMPARE(rec(Runners::kVendorIntel, QStringLiteral("Intel Iris Xe Graphics"), 6), QString());
 }
 
@@ -1542,11 +1542,14 @@ void TestRunners::sandbarUploadHeapDetection()
 void TestRunners::sandbarRecommendation()
 {
     using H = GpuUploadHeaps;
-    auto all = [](const QString&) { return true; };
+    auto everything = [](const QString&) { return true; };
+    auto all = [](const QString& id) { return id != QLatin1String("larp"); };
     const auto vram = [](int gigabytes) { return quint64(gigabytes) * kGb; };
     const QString rtx4080 = QStringLiteral("NVIDIA GeForce RTX 4080");
     const Runners::PcFeatures win11_24h2{26100, H::Unknown};
 
+    // larp is the NVIDIA pick wherever it can be installed; SandBar's rules decide where it cannot
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, rtx4080, vram(16), 32 * kGb, everything, win11_24h2).runnerId, QStringLiteral("larp"));
     const auto picked = Runners::recommend(Runners::kVendorNvidia, rtx4080, vram(16), 32 * kGb, all, win11_24h2);
     QCOMPARE(picked.runnerId, QStringLiteral("sandbar"));
     QVERIFY(picked.reason.contains(QStringLiteral("SandBar continues the TrustNo1 NVIDIA fork")));
@@ -1571,7 +1574,7 @@ void TestRunners::sandbarRecommendation()
     QCOMPARE(gtx.runnerId, QStringLiteral("darner"));
     QVERIFY(!gtx.reason.contains(QStringLiteral("SandBar")));
     // not installable here (on Linux, or not pinned): Darner
-    auto withoutSandbar = [](const QString& id) { return id != QLatin1String("sandbar"); };
+    auto withoutSandbar = [](const QString& id) { return id != QLatin1String("larp") && id != QLatin1String("sandbar"); };
     QCOMPARE(Runners::recommend(Runners::kVendorNvidia, rtx4080, vram(16), 32 * kGb, withoutSandbar, win11_24h2).runnerId, QStringLiteral("darner"));
     // an AMD card never gets it
     QVERIFY(Runners::recommend(Runners::kVendorAmd, QStringLiteral("AMD Radeon RX 7900 XTX"), vram(24), 64 * kGb, all, win11_24h2).runnerId != QLatin1String("sandbar"));
@@ -1687,25 +1690,30 @@ void TestRunners::recommendation()
     const QString core; // nothing fits: no runner is recommended, and the reason says to pick one
     auto none = [](const QString&) { return false; };
     const auto vram = [](int gigabytes) { return quint64(gigabytes) * kGb; };
-    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 7900 XTX"), vram(24), 64 * kGb, all).runnerId, QStringLiteral("victory-7900xtx"));
-    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 7800 XT"), vram(16), 32 * kGb, all).runnerId, QStringLiteral("victory-dexnom"));
-    // larp (AMD) is an AMD pick too, after the AMD forks listed ahead of it
-    auto onlyLarpAmd = [](const QString& id) { return id == QLatin1String("larp-amd"); };
-    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6800 XT"), vram(16), 32 * kGb, onlyLarpAmd).runnerId, QStringLiteral("larp-amd"));
-    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, {}, vram(12), 32 * kGb, onlyLarpAmd).runnerId, core);
-    // and larp an NVIDIA pick, after the NVIDIA forks listed ahead of it
-    auto onlyLarp = [](const QString& id) { return id == QLatin1String("larp"); };
-    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce RTX 3080"), vram(10), 32 * kGb, onlyLarp).runnerId, QStringLiteral("larp"));
-    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6800 XT"), vram(16), 32 * kGb, onlyLarp).runnerId, core);
-    // Darner took VIctory-NVIDIA's place: it is the NVIDIA pick, and VIctory-NVIDIA comes next only
+    // larp (AMD) and larp lead the catalog: each is its vendor's pick, and never the other vendor's
+    const auto amd = Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6800 XT"), vram(16), 32 * kGb, all);
+    QCOMPARE(amd.runnerId, QStringLiteral("larp-amd"));
+    QVERIFY(amd.reason.contains(QStringLiteral("larp (AMD) is larp with fixes for Radeon GPUs")));
+    const auto geforce = Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce RTX 3080"), vram(10), 32 * kGb, all);
+    QCOMPARE(geforce.runnerId, QStringLiteral("larp"));
+    QVERIFY(geforce.reason.contains(QStringLiteral("larp's author lists an NVIDIA GPU as a requirement")));
+    auto onlyLarps = [](const QString& id) { return id == QLatin1String("larp") || id == QLatin1String("larp-amd"); };
+    QCOMPARE(Runners::recommend(Runners::kVendorAmd, {}, vram(16), 32 * kGb, onlyLarps).runnerId, QStringLiteral("larp-amd"));
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, {}, vram(16), 32 * kGb, onlyLarps).runnerId, QStringLiteral("larp"));
+    QCOMPARE(Runners::recommend(Runners::kVendorIntel, QStringLiteral("Arc A770"), vram(16), 32 * kGb, onlyLarps).runnerId, core);
+    // where neither can be installed, the forks after them in catalog order
+    auto withoutLarps = [](const QString& id) { return id != QLatin1String("larp") && id != QLatin1String("larp-amd"); };
+    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 7900 XTX"), vram(24), 64 * kGb, withoutLarps).runnerId, QStringLiteral("victory-7900xtx"));
+    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 7800 XT"), vram(16), 32 * kGb, withoutLarps).runnerId, QStringLiteral("victory-dexnom"));
+    // Darner took VIctory-NVIDIA's place: it is the NVIDIA pick after larp, and VIctory-NVIDIA comes next only
     // where it is still installable (in the launcher: installed already, since it is replaced)
-    const auto nv = Runners::recommend(Runners::kVendorNvidia, QStringLiteral("NVIDIA GPU (sample)"), vram(12), 32 * kGb, all);
+    const auto nv = Runners::recommend(Runners::kVendorNvidia, QStringLiteral("NVIDIA GPU (sample)"), vram(12), 32 * kGb, withoutLarps);
     QCOMPARE(nv.runnerId, QStringLiteral("darner"));
     QVERIFY(nv.reason.contains(QStringLiteral("Darner (formerly the TrustNo1 NVIDIA fork) is tuned for NVIDIA RTX")));
     QVERIFY(nv.reason.contains(QStringLiteral("NVIDIA GPU (sample)")));
-    auto withoutDarner = [](const QString& id) { return id != QLatin1String("darner"); };
+    auto withoutDarner = [](const QString& id) { return id != QLatin1String("larp") && id != QLatin1String("darner"); };
     QCOMPARE(Runners::recommend(Runners::kVendorNvidia, {}, vram(12), 32 * kGb, withoutDarner).runnerId, QStringLiteral("victory-nvidia"));
-    auto withoutVictoryNvidia = [](const QString& id) { return id != QLatin1String("darner") && id != QLatin1String("victory-nvidia"); };
+    auto withoutVictoryNvidia = [](const QString& id) { return id != QLatin1String("larp") && id != QLatin1String("darner") && id != QLatin1String("victory-nvidia"); };
     QCOMPARE(Runners::recommend(Runners::kVendorNvidia, {}, vram(12), 32 * kGb, withoutVictoryNvidia).runnerId, QStringLiteral("kelvaroq"));
     QCOMPARE(Runners::recommend(Runners::kVendorNvidia, {}, vram(12), 32 * kGb, none).runnerId, core);
     QCOMPARE(Runners::recommend(Runners::kVendorIntel, QStringLiteral("Arc A770"), vram(8), 32 * kGb, all).runnerId, core);
@@ -1727,12 +1735,12 @@ void TestRunners::recommendation()
     QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6600"), vram(6), 16 * kGb, all).runnerId, QStringLiteral("victory-lite"));
     // outside the window (more VRAM, less RAM, a card too small to run the title, none reported) the
     // vendor's own fork applies, and a runner that is not installable is not recommended
-    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce RTX 3060"), vram(8), 16 * kGb, all).runnerId, QStringLiteral("darner"));
-    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce GTX 1650"), vram(4), 8 * kGb, all).runnerId, QStringLiteral("darner"));
-    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("UHD Graphics 770"), vram(1), 32 * kGb, all).runnerId, QStringLiteral("darner"));
-    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce GTX 1650"), 0, 16 * kGb, all).runnerId, QStringLiteral("darner"));
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce RTX 3060"), vram(8), 16 * kGb, all).runnerId, QStringLiteral("larp"));
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce GTX 1650"), vram(4), 8 * kGb, all).runnerId, QStringLiteral("larp"));
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("UHD Graphics 770"), vram(1), 32 * kGb, all).runnerId, QStringLiteral("larp"));
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce GTX 1650"), 0, 16 * kGb, all).runnerId, QStringLiteral("larp"));
     auto withoutLite = [](const QString& id) { return id != QLatin1String("victory-lite"); };
-    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6500 XT"), vram(4), 16 * kGb, withoutLite).runnerId, QStringLiteral("victory-dexnom"));
+    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6500 XT"), vram(4), 16 * kGb, withoutLite).runnerId, QStringLiteral("larp-amd"));
 }
 
 void TestRunners::parsers_data()
