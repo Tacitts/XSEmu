@@ -745,7 +745,9 @@ pub static DIAG_DRV: [std::sync::atomic::AtomicI64; 12] = [const { std::sync::at
 
 pub(super) fn diag_drv_before() -> Option<u64> {
     #[cfg(windows)]
-    if (0..4).map(|k| DIAG_DRV[3 * k].load(Ordering::Relaxed)).sum::<i64>() < 6000 {
+    if std::env::var_os("XSEMU_DIAG_DRIVER_CREATES").is_some()
+        && (0..4).map(|k| DIAG_DRV[3 * k].load(Ordering::Relaxed)).sum::<i64>() < 6000
+    {
         return Some(xsemu_telemetry::driver_bytes());
     }
     None
