@@ -2215,6 +2215,8 @@
       ],
       "summary": "Community-runtime fork with FSR and DLSS upscaling, frame generation, Reflex and an in-game settings menu (F10).",
       "badge": "NVIDIA",
+      "recommendFor": "nvidia",
+      "recommendWhy": "larp's author lists an NVIDIA GPU as a requirement",
       "licence": "GPL-3.0-or-later",
       "note": "The author's release package, unchanged, hosted by XSEmu with larp's source beside it. It includes larp's compiled replacement shaders, made from game files, and NVIDIA's DLSS files under NVIDIA's own licence. The first run holds the game at its menu, with a count across the top, until about 58,000 pipelines are made: minutes to an hour depending on the processor. Later runs reuse them, so keep the cache. Its author lists an NVIDIA card with a current driver as a requirement.",
       "windowsOnly": true,

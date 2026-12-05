@@ -422,6 +422,7 @@ void TestRunners::larpLaunchesAsItsRelease()
     const RunnerSpec* l = Runners::find(QStringLiteral("larp"));
     QVERIFY(l);
     QCOMPARE(l->executable, QStringLiteral("bin/larp.exe")); // the release package as its author ships it
+    QCOMPARE(l->recommendFor, RunnerSpec::Vendor::Nvidia);
     const QString exe = QDir::toNativeSeparators(QStringLiteral("/g/Game.exe"));
     const auto lockhart = l->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("lockhart"), 0);
     const auto anaconda = l->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("anaconda"), 0);
@@ -1692,6 +1693,10 @@ void TestRunners::recommendation()
     auto onlyLarpAmd = [](const QString& id) { return id == QLatin1String("larp-amd"); };
     QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6800 XT"), vram(16), 32 * kGb, onlyLarpAmd).runnerId, QStringLiteral("larp-amd"));
     QCOMPARE(Runners::recommend(Runners::kVendorNvidia, {}, vram(12), 32 * kGb, onlyLarpAmd).runnerId, core);
+    // and larp an NVIDIA pick, after the NVIDIA forks listed ahead of it
+    auto onlyLarp = [](const QString& id) { return id == QLatin1String("larp"); };
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, QStringLiteral("GeForce RTX 3080"), vram(10), 32 * kGb, onlyLarp).runnerId, QStringLiteral("larp"));
+    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6800 XT"), vram(16), 32 * kGb, onlyLarp).runnerId, core);
     // Darner took VIctory-NVIDIA's place: it is the NVIDIA pick, and VIctory-NVIDIA comes next only
     // where it is still installable (in the launcher: installed already, since it is replaced)
     const auto nv = Runners::recommend(Runners::kVendorNvidia, QStringLiteral("NVIDIA GPU (sample)"), vram(12), 32 * kGb, all);
