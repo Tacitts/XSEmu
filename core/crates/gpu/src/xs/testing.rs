@@ -2232,6 +2232,132 @@ mod resources {
         }
     }
 
+    /// A placed raw buffer view of title memory makes no resource: it keeps the pages under it in the directory, each
+    /// once however many views name it, past any resource placed there and gone, and they follow their mapping: a
+    /// queue's remap to other bytes or to nothing, and xmem mapping bytes where nothing was when the view was made.
+    #[test]
+    fn a_raw_buffer_view_holds_its_pages_with_no_resource_and_they_follow_their_mapping() {
+        use crate::xs::bindless::Entry;
+        use crate::xs::device::PlacedRaw;
+        use crate::xs::views::UavDesc;
+        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows::Win32::System::Memory::*;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        use xsemu_memory::sections::{self, Section};
+
+        let Some(d) = title_device() else { return };
+        const PIECE: usize = 0x10_0000;
+        const TOTAL: usize = 3 * PIECE;
+        // SAFETY: a pagefile section and a placeholder split in three, all ours.
+        let (section, base) = unsafe {
+            let section = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE | SEC_COMMIT, 0, TOTAL as u32, None).unwrap();
+            let base = VirtualAlloc2(None, None, TOTAL, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS.0, None);
+            assert!(!base.is_null());
+            for i in 0..2 {
+                VirtualFree(base.add(i * PIECE), PIECE, VIRTUAL_FREE_TYPE(MEM_RELEASE.0 | MEM_PRESERVE_PLACEHOLDER.0)).unwrap();
+            }
+            (section, base as u64)
+        };
+        let s = Section { id: base, handle: section.0 as isize, size: TOTAL as u64 };
+        let piece = |i: usize| base + (i * PIECE) as u64;
+        let view = |i: usize, offset: usize| {
+            // SAFETY: the section's bytes from `offset` over placeholder piece `i`, ours.
+            let v = unsafe {
+                MapViewOfFile3(
+                    section,
+                    None,
+                    Some(piece(i) as *const c_void),
+                    offset as u64,
+                    PIECE,
+                    MEM_REPLACE_PLACEHOLDER,
+                    PAGE_READWRITE.0,
+                    None,
+                )
+            };
+            assert_eq!(v.Value as u64, piece(i));
+            assert!(sections::insert(piece(i), PIECE as u64, s, offset as u64));
+        };
+        let unview = |i: usize| {
+            sections::remove(piece(i), PIECE as u64);
+            let at = MEMORY_MAPPED_VIEW_ADDRESS { Value: piece(i) as *mut c_void };
+            // SAFETY: our view, put back as a placeholder.
+            unsafe { UnmapViewOfFile2(GetCurrentProcess(), at, MEM_PRESERVE_PLACEHOLDER).unwrap() };
+        };
+        view(0, 0);
+        view(1, PIECE);
+        let (_heap, slot) = descriptor_heap(&d, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1);
+        let place_raw: unsafe extern "system" fn(*mut c_void, *const D3D12_RESOURCE_DESC, *const PlacedRaw<UavDesc>, u64) =
+            call(d.as_raw(), "CreatePlacedRawUnorderedAccessViewX");
+        let raw_view = |address: u64, width: u64| {
+            let v = PlacedRaw { view: UavDesc { format: 39, dimension: 1, view: [0, 0, 64, 0, 0, 0, 1, 0] }, address };
+            // SAFETY: the method's shape, into the heap's descriptor.
+            unsafe { place_raw(d.as_raw(), &buffer_uav(width), &v, slot) };
+        };
+        // SAFETY: the title device is ours.
+        let dev = &unsafe { crate::xs::com::downcast::<crate::xs::device::Device>(d.as_raw()) }.unwrap().inner;
+        let directory = super::bindless_of(&d);
+        let into = |at: u64| dev.chunks.open(&dev.gpu.device, &dev.bindless, at, PIECE as u64).unwrap().1;
+        let follow = |at: u64, len: u64| {
+            let _remapping = crate::xs::resource::remapping();
+            dev.chunks.follow_raw(&dev.gpu.device, &dev.bindless, at, at + len);
+        };
+        let refused = crate::xs::failures::count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL);
+        raw_view(base + 0x100, 2 * PIECE as u64 - 0x200);
+        if crate::xs::failures::count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL) > refused {
+            skip("this host's D3D12 cannot open a section as a heap");
+        } else {
+            assert!(crate::xs::resource::buffer_at(base + 0x100).is_none(), "no resource behind the view");
+            for i in 0..2 {
+                assert_eq!(u64::from(directory.lookup(piece(i)).offset), into(piece(i)), "piece {i}'s pages are in the directory");
+            }
+            raw_view(base + PIECE as u64, 0x100);
+
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                u64,
+                *const D3D12_RESOURCE_DESC,
+                u32,
+                *const c_void,
+                *const Guid,
+                *mut *mut c_void,
+            ) -> Hresult = call(d.as_raw(), "CreatePlacedResourceX");
+            let mut out = std::ptr::null_mut();
+            // SAFETY: CreatePlacedResourceX's shape, over the second piece.
+            let placed =
+                take(unsafe { f(d.as_raw(), piece(1), &buffer(PIECE as u64), 0x400, std::ptr::null(), &IID_RESOURCE, &mut out) }, out);
+            drop(placed);
+            assert_eq!(u64::from(directory.lookup(piece(1)).offset), into(piece(1)), "a resource placed there and gone leaves them");
+
+            unview(0);
+            view(0, 2 * PIECE);
+            follow(piece(0), PIECE as u64);
+            assert_eq!(u64::from(directory.lookup(piece(0)).offset), into(piece(0)), "a remap points them at the bytes mapped there now");
+            unview(1);
+            follow(piece(1), PIECE as u64);
+            assert_eq!(directory.lookup(piece(1)), Entry::UNMAPPED, "and at nothing where nothing is: each view held a page once");
+
+            raw_view(piece(2), PIECE as u64);
+            assert_eq!(directory.lookup(piece(2)), Entry::UNMAPPED, "a page with nothing mapped is out");
+            view(2, PIECE);
+            dev.chunks.follow_raw_changes(&dev.gpu.device, &dev.bindless);
+            assert_eq!(u64::from(directory.lookup(piece(2)).offset), into(piece(2)), "until bytes are mapped there");
+            crate::xs::entry::tests::assert_no_debug_errors();
+        }
+        for i in 0..3 {
+            if sections::views(piece(i), PIECE as u64).is_some() {
+                unview(i);
+            }
+        }
+        follow(base, TOTAL as u64);
+        // SAFETY: our section and placeholder pieces, which nothing uses any more.
+        unsafe {
+            CloseHandle(section).unwrap();
+            for i in 0..3 {
+                let _ = VirtualFree(piece(i) as *mut c_void, 0, MEM_RELEASE);
+            }
+        }
+    }
+
     #[test]
     fn a_buffer_placed_across_views_of_one_section_is_that_memory() {
         use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -5717,6 +5843,55 @@ mod compute {
         // SAFETY: a mapped readback buffer of 256 bytes the GPU is done with.
         let got = unsafe { std::slice::from_raw_parts(map(&back).cast::<u32>(), 64) };
         assert!(got.iter().all(|&v| v == 0x5566_7788), "{:#x?}", &got[..4]);
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
+    /// A UAV clear of a placed raw buffer view, which has no resource, writes its values to the title memory the view
+    /// names through the buffer over the memory's open chunk, and no further. On a device of its own, so its raw pages
+    /// are the only ones.
+    #[test]
+    fn a_uav_clear_of_a_raw_buffer_view_writes_the_title_memory_it_names() {
+        use crate::xs::device::{Device, PlacedRaw};
+        use crate::xs::failures::count;
+        use crate::xs::views::UavDesc;
+        let Some(d) = crate::xs::entry::tests::private_device() else { return };
+        let mut region = xsemu_memory::Region::reserve(None, 0x10000, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+        region.commit(0, 0x10000, xsemu_memory::Protect::ReadWrite).unwrap();
+        let memory = region.base();
+        // SAFETY: our committed region of 64 KiB.
+        let words = unsafe { std::slice::from_raw_parts_mut(memory as *mut u32, 0x4000) };
+        words.fill(0xabab_abab);
+        let (_heap, first) = descriptor_heap(&d, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1);
+        let place_raw: unsafe extern "system" fn(*mut c_void, *const D3D12_RESOURCE_DESC, *const PlacedRaw<UavDesc>, u64) =
+            call(d.as_raw(), "CreatePlacedRawUnorderedAccessViewX");
+        let view = PlacedRaw { view: UavDesc { format: 39, dimension: 1, view: [0, 0, 64, 0, 0, 0, 1, 0] }, address: memory };
+        let refused = count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL);
+        // SAFETY: the method's shape, into the heap's descriptor.
+        unsafe { place_raw(d.as_raw(), &buffer_uav(0x10000), &view, first) };
+        if count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL) > refused {
+            skip("this host's D3D12 cannot open title memory as a heap");
+            return;
+        }
+        // SAFETY: the title device is ours.
+        let device = unsafe { crate::xs::com::downcast::<Device>(d.as_raw()) }.unwrap();
+        assert!(crate::xs::resource::buffer_at(memory).is_none(), "no resource behind the view");
+        assert_eq!(device.inner.chunks.raw_census(), (1, 1), "one raw page, held by no resource");
+        run(&d, DIRECT, |l| {
+            let raw = l.as_raw();
+            let clear: unsafe extern "system" fn(
+                *mut c_void,
+                u64,
+                u64,
+                *mut c_void,
+                *const [u32; 4],
+                u32,
+                *const windows::Win32::Foundation::RECT,
+            ) = call(raw, "ClearUnorderedAccessViewUint");
+            // SAFETY: the method's shape; the view's CPU handle is its slot, as a console heap's is.
+            unsafe { clear(raw, first, first, std::ptr::null_mut(), &[0x5566_7788, 0, 0, 0], 0, std::ptr::null()) };
+        });
+        assert!(words[..64].iter().all(|&v| v == 0x5566_7788), "{:#x?}", &words[..4]);
+        assert_eq!(words[64], 0xabab_abab, "and no further");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 

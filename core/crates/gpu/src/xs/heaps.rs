@@ -680,9 +680,15 @@ impl Bindless {
     /// The views a UAV clear of the console slot at `address` takes, from the descriptor `read` gives: a descriptor of
     /// the clear's own from the pool, its GPU view, apart from the slot's pair so no sync rewrites or reuses it before
     /// the clear runs. The caller holds [`ClearViews::pair`] until the GPU is done with the list (its allocator's
-    /// reset) and gives it back with [`Bindless::free_clears`]. `None` when the address is in no shader-visible heap,
+    /// reset) and gives it back with [`Bindless::free_clears`]. A buffer view of title memory no buffer holds (a raw
+    /// view's) clears through `memory`'s target there. `None` when the address is in no shader-visible heap,
     /// `read` gives nothing, the slot names nothing the host can write, or the pool is full (named).
-    pub fn clear_views(&self, address: u64, read: impl FnOnce() -> Option<[u32; 8]>) -> Option<ClearViews> {
+    pub fn clear_views(
+        &self,
+        address: u64,
+        read: impl FnOnce() -> Option<[u32; 8]>,
+        memory: impl Fn(u64) -> Option<(super::translate::Target, ID3D12Resource, Option<ID3D12Resource>)>,
+    ) -> Option<ClearViews> {
         if self.resolve(address) == UNRESOLVED {
             return None;
         }
@@ -690,7 +696,9 @@ impl Bindless {
         let found = RefCell::new(None);
         let twins = translate::slot(&words, |a, buffer| {
             super::activity::add(super::activity::Count::Lookups, 1);
-            let (target, host, write) = super::activity::timed(super::activity::Count::LookupNs, || super::resource::target_at(a, buffer))?;
+            let (target, host, write) = super::activity::timed(super::activity::Count::LookupNs, || {
+                super::resource::target_at(a, buffer).or_else(|| buffer.then(|| memory(a)).flatten())
+            })?;
             *found.borrow_mut() = Some((host, write));
             Some(target)
         });
