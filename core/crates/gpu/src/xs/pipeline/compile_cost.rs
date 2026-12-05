@@ -15,7 +15,7 @@
 //! though each bind read it there (`gpu.specialize_buffers`); unset, for any. With it, `XSEMU_COMPILE_RUNS` also takes
 //! each of the first `KNOWN_RUNS` places as in a known run. `XSEMU_COMPILE_CLASS` (0, 1 or 2) takes each T# at a fixed
 //! place as of that number class, and `XSEMU_COMPILE_GUARDED` checks every known word and class as the program runs, as a
-//! bind from a volatile table does. `XSEMU_COMPILE_APART` translates each as though its binds
+//! bind from a volatile table does; `XSEMU_COMPILE_TABLES` takes each table its scalar loads read as in a known run. `XSEMU_COMPILE_APART` translates each as though its binds
 //! found every image pair apart (`Known::images_apart`). Run it on a PC with the GPU in question:
 //! `XSEMU_TEST_HARDWARE=1 XSEMU_COMPILE_LIST=list.txt cargo test --release -p xsemu-gpu compile_cost -- --ignored --nocapture`.
 //!
@@ -64,20 +64,18 @@ fn known(native: &xsemu_shader::container::NativeProgram) -> Known {
     let images = class.map(|_| translate::image_places(native)).unwrap_or_default();
     let image_classes = class.map(|c| images.iter().map(|&p| (p, c)).collect()).unwrap_or_default();
     let image_guarded = if guarded { images } else { Vec::new() };
-    let Some(word3) = word3 else { return Known { images_apart, image_classes, image_guarded, ..Known::default() } };
+    let tables = if std::env::var_os("XSEMU_COMPILE_TABLES").is_some() { translate::table_reads(native) } else { Vec::new() };
+    let table_runs: Vec<(u32, u8)> =
+        tables.iter().take(KNOWN_RUNS as usize).enumerate().map(|(k, &(param, ..))| (param, k as u8)).collect();
+    let known = Known { images_apart, image_classes, image_guarded, ..Known::default() };
+    let Some(word3) = word3 else { return Known { table_runs, ..known } };
     let places = translate::buffer_places(native).unwrap_or_default();
     let runs = std::env::var_os("XSEMU_COMPILE_RUNS").is_some() && !guarded;
+    let free = KNOWN_RUNS as usize - table_runs.len();
     let buffer_runs =
-        if runs { places.iter().take(KNOWN_RUNS as usize).enumerate().map(|(k, &p)| (p, k as u8)).collect() } else { Vec::new() };
+        if runs { places.iter().take(free).enumerate().map(|(k, &p)| (p, (table_runs.len() + k) as u8)).collect() } else { Vec::new() };
     let buffer_guarded = if guarded { places.clone() } else { Vec::new() };
-    Known {
-        buffer_word3: places.into_iter().map(|p| (p, word3)).collect(),
-        buffer_runs,
-        buffer_guarded,
-        image_classes,
-        image_guarded,
-        images_apart,
-    }
+    Known { buffer_word3: places.into_iter().map(|p| (p, word3)).collect(), buffer_runs, buffer_guarded, table_runs, ..known }
 }
 
 /// A compile's milliseconds, and each stage's name and DXIL bytes.
