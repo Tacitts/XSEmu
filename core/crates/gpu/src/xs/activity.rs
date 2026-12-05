@@ -273,6 +273,8 @@ pub fn start() {
     let spawned = spawn("gpu.activity", Role::Telemetry, move || {
         let mut before = [0; COUNTS];
         let (mut faults_before, mut fault_ns_before, mut digests_before, mut take_ns_before) = (0, 0, 0, 0);
+        let (mut opened_before, mut wait_ns_before, mut locks_before, mut logged_before) = (0, 0, 0, 0);
+        let (mut passed_before, mut passed_ns_before) = (0, 0);
         loop {
             std::thread::sleep(PERIOD);
             let now = totals();
@@ -285,8 +287,14 @@ pub fn start() {
             let fault_ns = w.fault_ns.load(Ordering::Relaxed);
             let digests = w.digests.load(Ordering::Relaxed);
             let take_ns = w.take_ns.load(Ordering::Relaxed);
+            let opened = w.opened.load(Ordering::Relaxed);
+            let wait_ns = w.fault_wait_ns.load(Ordering::Relaxed);
+            let locks = w.fault_locks.load(Ordering::Relaxed);
+            let logged = w.opened_logged.load(Ordering::Relaxed);
+            let passed = w.passed.load(Ordering::Relaxed);
+            let passed_ns = w.passed_ns.load(Ordering::Relaxed);
             eprintln!(
-                "xsemu-core: gpu activity: write tracking: {} pages watched, {} armed, {} written, {} compared, {} logged; faults {} ({:.0} ms); taking {:.0} ms, {} pages read to compare",
+                "xsemu-core: gpu activity: write tracking: {} pages watched, {} armed, {} written, {} compared, {} logged; faults {} ({:.0} ms, {:.0} ms of it waiting, {} pages opened ({} with a write record), {} through the tracker's lock), {} others passed on ({:.0} ms); taking {:.0} ms, {} pages read to compare",
                 w.watched.load(Ordering::Relaxed),
                 w.armed.load(Ordering::Relaxed),
                 w.written.load(Ordering::Relaxed),
@@ -294,10 +302,18 @@ pub fn start() {
                 w.logged.load(Ordering::Relaxed),
                 faults - faults_before,
                 (fault_ns - fault_ns_before) as f64 / 1e6,
+                (wait_ns - wait_ns_before) as f64 / 1e6,
+                opened - opened_before,
+                logged - logged_before,
+                locks - locks_before,
+                passed - passed_before,
+                (passed_ns - passed_ns_before) as f64 / 1e6,
                 (take_ns - take_ns_before) as f64 / 1e6,
                 digests - digests_before,
             );
             (faults_before, fault_ns_before, digests_before, take_ns_before) = (faults, fault_ns, digests, take_ns);
+            (opened_before, wait_ns_before, locks_before, logged_before) = (opened, wait_ns, locks, logged);
+            (passed_before, passed_ns_before) = (passed, passed_ns);
             let slots = std::array::from_fn(|k| SLOTS[k].load(Ordering::Relaxed));
             eprintln!("xsemu-core: gpu activity: {}", descriptors_line(&slots, RAW.load(Ordering::Relaxed)));
             if let Some(l) = super::call_times::take_line() {

@@ -253,8 +253,10 @@ fn main_loop(
             xsemu_storage::set_mode(xsemu_storage::Mode::from_choice(store.get(dstorage)));
             xsemu_storage::set_fence_signal(xsemu_gpu::xs::signal_fence);
             xsemu_storage::stats::set_stage_times(store.get(store.key::<bool>("storage.stage_times").map_err(invalid)?));
+            xsemu_storage::set_unbuffered(store.get(store.key::<bool>("storage.unbuffered").map_err(invalid)?));
             let output: Key<u32> = store.key("audio.output").map_err(invalid)?;
             xsemu_audio::output::set_mode(xsemu_audio::output::Mode::from_choice(store.get(output)));
+            xsemu_audio::output::mix::set_mix_times(store.get(store.key::<bool>("audio.mix_times").map_err(invalid)?));
             let bcpack: Key<u32> = store.key("storage.bcpack_tables").map_err(invalid)?;
             xsemu_storage::tables_file::start(store.get(bcpack) == 0);
             Work::Title(
@@ -646,7 +648,11 @@ fn stop_notes() {
     let memory = xsemu_telemetry::sampler::try_latest()
         .map(|s| s.memory_lines().into_iter().chain([s.sampler_line()]).collect::<Vec<_>>())
         .unwrap_or_default();
-    let modules = xsemu_storage::status().into_iter().chain(xsemu_audio::status()).chain(xsemu_gpu::xs::pipeline_stats::status());
+    let modules = xsemu_storage::status()
+        .into_iter()
+        .chain(xsemu_audio::status())
+        .chain(xsemu_gpu::xs::pipeline_stats::status())
+        .chain(xsemu_memory::watch::status());
     for line in memory.into_iter().chain(modules).chain(xsemu_telemetry::sampler::busy_cores()) {
         eprintln!("xsemu-core: {line}");
     }

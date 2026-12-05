@@ -519,7 +519,7 @@ impl Recorder {
         let static_tables = pso.static_tables();
         let volatile = super::compile::specializes_volatile() && !pso.volatile_changed.load(Ordering::Relaxed);
         let (places, pairs) = (&found.places[..], &found.pairs[..]);
-        if places.is_empty() && pairs.is_empty() && found.images.is_empty() {
+        if places.is_empty() && pairs.is_empty() && found.images.is_empty() && found.tables.is_empty() {
             return Known::default();
         }
         let r = self.lock();
@@ -535,8 +535,10 @@ impl Recorder {
             Some(runs.len() as u8 - 1)
         };
         let mut checks = words.borrow_mut();
+        let table_runs = binder::table_runs(layout, args, &found.tables, &run);
         let mut known =
             binder::known(layout, args, static_tables, places, |at| bindless.heap_word(at), run, volatile.then_some(&mut *checks));
+        known.table_runs = table_runs;
         (known.image_classes, known.image_guarded) = binder::classes(
             layout,
             args,

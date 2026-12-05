@@ -23,7 +23,7 @@ with `XSEMU_COVERAGE_UNBUILT=1` and `--nocapture` to list the trapped methods by
 | `ID3D12Heap` | 11 | 9 | 2 |
 | `ID3D12DescriptorHeap` | 12 | 12 | 0 |
 | `ID3D12RootSignature` | 9 | 8 | 1 |
-| `ID3D12PipelineState` | 14 | 9 | 5 |
+| `ID3D12PipelineState` | 14 | 14 | 0 |
 | `ID3D12QueryHeap` | 8 | 8 | 0 |
 | `ID3D12CommandSignature` | 8 | 8 | 0 |
 | `ID3D10Blob` | 5 | 5 | 0 |

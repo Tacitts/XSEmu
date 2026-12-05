@@ -250,6 +250,11 @@ fn part(rest: &str) -> Option<Access> {
 }
 
 /// The dwords a scalar load reads.
+/// The dwords an `s_load_dword*` (not an `s_buffer_load`) reads.
+pub(super) fn scalar_load_dwords(op: Op) -> Option<u32> {
+    dwords(op).filter(|_| op.format() == crate::isa::Format::Smem && !op.name().starts_with("s_buffer_"))
+}
+
 fn dwords(op: Op) -> Option<u32> {
     match access(op) {
         Some(Access::Load(n)) => Some(n),
