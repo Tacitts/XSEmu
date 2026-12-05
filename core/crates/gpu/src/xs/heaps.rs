@@ -143,13 +143,14 @@ impl State {
 
 /// A known run a recorded draw's or dispatch's `b1` holds ([`KnownRun`]): where its entry sits in upload memory, the
 /// range it covers and what the entry holds now; for a guarded V#, where it is and the words its entry was found for,
-/// which its `Bindings::known_words` entry holds (`Bindings::KNOWN_WORDS_DWORD` less `KNOWN_RUNS_DWORD` above `at`).
+/// which its `Bindings::known_words` entry holds (`Bindings::KNOWN_WORDS_DWORD` less `KNOWN_RUNS_DWORD` above `at`),
+/// and the pipeline built for it.
 pub struct KnownCheck {
     pub at: usize,
     pub base: u64,
     pub bytes: u64,
     pub run: KnownRun,
-    pub guard: Option<super::binder::Guarded>,
+    pub guard: Option<(super::binder::Guarded, super::com::ComPtr<super::pipeline::PipelineState>)>,
 }
 
 /// The device's bindless heap and directory.
@@ -1069,7 +1070,8 @@ impl Bindless {
     /// At a list's submit, after the sync: rewrites each of its known runs whose range the directory now holds
     /// otherwise, with the run covering it now or, where none does, the null pair, named under `gpu.log_failures`. A
     /// guarded V# is read again first, and one the title has changed since takes the range and run of its words now,
-    /// which its `known_words` entry is rewritten to.
+    /// which its `known_words` entry is rewritten to; where none covers it, that work reaches nothing through it and its
+    /// pipeline reads volatile V#s as it runs from then on (`PipelineState::volatile_changed`), as for a changed word 3.
     pub fn recheck(&self, checks: &mut [KnownCheck]) {
         if checks.is_empty() {
             return;
@@ -1077,7 +1079,7 @@ impl Bindless {
         let null = KnownRun { srv: NULL_PAIR, uav: NULL_PAIR + self.uav_offset, delta: 0, reserved: 0 };
         let s = self.lock();
         for c in checks {
-            if let Some(guard) = &mut c.guard {
+            if let Some((guard, _)) = &mut c.guard {
                 // SAFETY: each dword is inside a registered heap, whose memory lives while it is registered.
                 let word = |i: u64| {
                     s.tables.holds(guard.at + 4 * i, 4).then(|| unsafe { std::ptr::read_unaligned((guard.at + 4 * i) as *const u32) })
@@ -1095,7 +1097,14 @@ impl Bindless {
             if now == c.run {
                 continue;
             }
-            if now == null {
+            if let (true, Some((_, pipeline))) = (now == null, &c.guard) {
+                pipeline.inner.volatile_changed.store(true, Ordering::Relaxed);
+                super::failures::failed(
+                    super::com::E_NOTIMPL,
+                    "ExecuteCommandLists (a guarded V# of a recorded draw or dispatch is in no one run now: that work reaches nothing through it, and its pipeline reads volatile V#s as it runs from now on)",
+                    || format!("{:#x}+{:#x}", c.base, c.bytes),
+                );
+            } else if now == null {
                 super::failures::failed(
                     super::com::E_NOTIMPL,
                     "ExecuteCommandLists (a known run of a recorded draw or dispatch is no longer one run: its V# reads null)",

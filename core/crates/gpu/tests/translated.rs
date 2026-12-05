@@ -242,7 +242,9 @@ fn guarded_words_compute_what_the_reference_does_and_stale_ones_reach_nothing() 
 
 /// A guarded V# reads through its known run while it holds the words the run was found for (`Bindings::known_words`):
 /// built for the table's words, the program computes what the reference does; with the table's V#s changed after the
-/// bind (ranges emptied, word 3 another), it reaches nothing through them, vector and scalar loads alike.
+/// bind (ranges emptied, word 3 another), it reaches nothing through them, vector and scalar loads alike; with their
+/// ranges changed to others in one run and the runs and words found again for them, as a submit does
+/// (`Bindless::recheck`), it computes what the reference does for the new ranges.
 #[test]
 fn guarded_runs_compute_what_the_reference_does_and_reach_nothing_once_their_vsharps_change() {
     let warp = match xsemu_gpu::dispatch::warp() {
@@ -282,6 +284,19 @@ fn guarded_runs_compute_what_the_reference_does_and_reach_nothing_once_their_vsh
         }
         let got = run_with(warp, &translated, &stale, &runs, &words).unwrap();
         stale.check(&got.dump, &got.ranges, &got.targets).unwrap_or_else(|e| panic!("{}, words changed: {e}", case.name));
+
+        let mut moved = case.clone();
+        let mut moved_words = words.clone();
+        for &(place, k) in &known.buffer_runs {
+            let at = place.offset as usize;
+            let records = moved_words[usize::from(k)][2] / 2;
+            moved.memory[table].1[at + 8..at + 12].copy_from_slice(&records.to_le_bytes());
+            moved_words[usize::from(k)][2] = records;
+        }
+        let moved_runs = moved.known_runs();
+        assert_eq!(moved_runs.len(), runs.len(), "{}", case.name);
+        let got = run_with(warp, &translated, &moved, &moved_runs, &moved_words).unwrap();
+        moved.check(&got.dump, &got.ranges, &got.targets).unwrap_or_else(|e| panic!("{}, runs found again: {e}", case.name));
     }
 }
 

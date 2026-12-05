@@ -632,7 +632,7 @@ impl Recorder {
         let no_room = |e: windows::core::Error| (e.code().0, "no upload memory for the root constants".to_string());
         let [b0] = allocator.inner.constants([&b0]).map_err(no_room)?;
         let (b1, cpu) = allocator.inner.bindings(&bindings.dwords()).map_err(no_room)?;
-        known.extend(checks(cpu, runs));
+        known.extend(checks(cpu, runs, &pipeline));
         let bindless = &self.device.inner.bindless;
         let l = segment.list();
         // SAFETY: a recording host list; every object it is given lives until the GPU is done with it (the device's,
@@ -744,7 +744,7 @@ impl Recorder {
             .inner
             .bindings(&bindings.dwords())
             .map_err(|e| (e.code().0, "no upload memory for the root constants".to_string()))?;
-        known.extend(checks(cpu, runs));
+        known.extend(checks(cpu, runs, &pipeline));
         let bindless = &self.device.inner.bindless;
         let l = segment.list();
         let expanded = pipeline.inner.expanded;
@@ -777,14 +777,14 @@ impl Recorder {
 /// A known run a bind found: its entry, the range it covers and, for a guarded V#, where it is and the words read.
 type HeldRun = (KnownRun, u64, u64, Option<binder::Guarded>);
 
-/// The submit checks of the known runs `runs` a `b1` at CPU address `cpu` holds.
-fn checks(cpu: usize, runs: Vec<HeldRun>) -> impl Iterator<Item = KnownCheck> {
+/// The submit checks of the known runs `runs` a `b1` at CPU address `cpu` holds, for a draw or dispatch of `pipeline`.
+fn checks(cpu: usize, runs: Vec<HeldRun>, pipeline: &ComPtr<PipelineState>) -> impl Iterator<Item = KnownCheck> {
     runs.into_iter().enumerate().map(move |(k, (run, base, bytes, guard))| KnownCheck {
         at: cpu + 4 * (Bindings::KNOWN_RUNS_DWORD as usize + 4 * k),
         base,
         bytes,
         run,
-        guard,
+        guard: guard.map(|g| (g, pipeline.clone())),
     })
 }
 
