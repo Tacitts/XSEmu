@@ -472,8 +472,13 @@ unsafe extern "system" fn release<T: Class>(this: *mut c_void) -> u32 {
     let left = unsafe { header(this) }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
     if left == 0 {
         // SAFETY: as above; nothing else reaches the object now.
-        let private = (unsafe { header(this) }.flags.load(Ordering::Acquire) & FLAG_PRIVATE_DATA != 0)
-            .then(|| PRIVATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|all| all.remove(&(this as usize))));
+        let private = (unsafe { header(this) }.flags.load(Ordering::Acquire) & FLAG_PRIVATE_DATA != 0).then(|| {
+            let mut all = PRIVATE.lock().unwrap_or_else(|e| e.into_inner());
+            let all = all.as_mut()?;
+            let gone = all.remove(&(this as usize));
+            private_census(all, gone.as_ref().map_or(0, |p| -private_bytes(p)));
+            gone
+        });
         drop(private);
         // SAFETY: the last reference is gone; the object was made by `Box` in `ComPtr::new`.
         drop(unsafe { Box::from_raw(this.cast::<Com<T>>()) });
@@ -534,6 +539,25 @@ unsafe extern "system" fn get_private_data(this: *mut c_void, guid: *const Guid,
     })
 }
 
+/// What one object's private data takes: its list and the bytes it holds.
+fn private_bytes(p: &PrivateData) -> i64 {
+    let held: usize = p.iter().map(|(_, v)| if let Private::Bytes(b) = v { b.capacity() } else { 0 }).sum();
+    (p.capacity() * size_of::<(Guid, Private)>() + held) as i64
+}
+
+/// The objects holding private data now, and what it took less what it takes now, for \`gpu.activity\`; the table's
+/// bytes go up and down with its room.
+fn private_census(all: &HashMap<usize, PrivateData>, change: i64) {
+    use super::activity::{Placed, placed, placed_now};
+    if !super::activity::on() {
+        return;
+    }
+    static TABLE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let table = (all.capacity() * 8 / 7 * (size_of::<(usize, PrivateData)>() + 1)) as i64;
+    placed_now(Placed::PrivateObjects, all.len() as i64);
+    placed(Placed::PrivateBytes, change + table - TABLE.swap(table, Ordering::Relaxed));
+}
+
 fn store(this: *mut c_void, guid: Guid, value: Option<Private>) {
     let _scope = owner_scope(Owner::GpuObjects);
     // SAFETY: `this` is ours.
@@ -542,16 +566,20 @@ fn store(this: *mut c_void, guid: Guid, value: Option<Private>) {
     let all = guard.get_or_insert_with(HashMap::new);
     let key = this as usize;
     let mut private = all.remove(&key).unwrap_or_default();
+    let before = private_bytes(&private);
     let old = private.iter().position(|(g, _)| *g == guid).map(|i| private.swap_remove(i));
     if let Some(v) = value {
+        private.reserve_exact(1);
         private.push((guid, v));
     }
+    let after = private_bytes(&private);
     if private.is_empty() {
         h.flags.fetch_and(!FLAG_PRIVATE_DATA, Ordering::Release);
     } else {
         all.insert(key, private);
         h.flags.fetch_or(FLAG_PRIVATE_DATA, Ordering::Release);
     }
+    private_census(all, after - before);
     drop(guard);
     drop(old);
 }
@@ -615,7 +643,8 @@ unsafe extern "system" fn set_name(this: *mut c_void, name: *const u16) -> Hresu
             let len = (0..).take_while(|&i| *name.add(i) != 0).count();
             std::slice::from_raw_parts(name, len + 1)
         };
-        let bytes = name.iter().flat_map(|c| c.to_le_bytes()).collect();
+        let mut bytes = Vec::with_capacity(name.len() * 2);
+        bytes.extend(name.iter().flat_map(|c| c.to_le_bytes()));
         store(this, DEBUG_OBJECT_NAME_W, Some(Private::Bytes(bytes)));
         // SAFETY: `this` is ours; the class hook gets the name without its NUL.
         (unsafe { info(this) }.named)(this, &name[..name.len() - 1]);

@@ -305,7 +305,8 @@ pub fn raw_views(n: i64) {
 /// objects' bytes, those of them that made what only some resources need and its bytes, the live shapes they share and
 /// their bytes; and what every resource holds in the registries: the bytes of the table of live objects, the entries of
 /// the index by address (each at least the bytes of its key and value, more with its tree's nodes), and the directory
-/// pages placed resources hold with the bytes of their table.
+/// pages placed resources hold with the bytes of their table; the buffers made behind placed raw views and their table's
+/// bytes, and the objects of any class holding private data or names with what that takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placed {
     Buffers,
@@ -318,12 +319,16 @@ pub enum Placed {
     IndexEntries,
     HeldPages,
     HeldBytes,
+    RawViewBuffers,
+    RawViewBytes,
+    PrivateObjects,
+    PrivateBytes,
 }
 
 /// The bytes of one entry of the resources' index by address: its key (address, serial) and value (end, object).
 const PLACED_INDEX_ENTRY: i64 = 32;
 
-const PLACED_KINDS: usize = Placed::HeldBytes as usize + 1;
+const PLACED_KINDS: usize = Placed::PrivateBytes as usize + 1;
 static PLACED: [AtomicI64; PLACED_KINDS] = [const { AtomicI64::new(0) }; PLACED_KINDS];
 
 /// \`kind\` went up or down by \`n\`, while counting is on.
@@ -343,17 +348,35 @@ pub fn placed_now(kind: Placed, n: i64) {
 /// The placed buffers' line: what [\`placed\`] counted since counting started, \`entry\` the bytes of one entry of the index
 /// by address.
 pub fn placed_line(v: &[i64; PLACED_KINDS], entry: i64) -> String {
-    let [buffers, buffer_bytes, more, more_bytes, shapes, shape_bytes, live, entries, held, held_bytes] = *v;
+    let [
+        buffers,
+        buffer_bytes,
+        more,
+        more_bytes,
+        shapes,
+        shape_bytes,
+        live,
+        entries,
+        held,
+        held_bytes,
+        raw,
+        raw_bytes,
+        private,
+        private_bytes,
+    ] = *v;
     let kib = |b: i64| b / 1024;
     format!(
         "placed buffers: {buffers} live ({} KiB), {more} with more of their own ({} KiB); {shapes} shapes they share ({} KiB); \
-         registries: live objects {} KiB, {entries} by address (at least {} KiB), {held} directory pages held ({} KiB)",
+         registries: live objects {} KiB, {entries} by address (at least {} KiB), {held} directory pages held ({} KiB); \
+         {raw} raw-view buffers ({} KiB); private data on {private} objects ({} KiB)",
         kib(buffer_bytes),
         kib(more_bytes),
         kib(shape_bytes),
         kib(live),
         kib(entries * entry),
-        kib(held_bytes)
+        kib(held_bytes),
+        kib(raw_bytes),
+        kib(private_bytes)
     )
 }
 
@@ -482,11 +505,12 @@ mod tests {
 
     #[test]
     fn the_placed_line_gives_buffers_their_shapes_and_registries() {
-        let line = placed_line(&[1500, 96_000, 12, 768, 40, 7680, 18_432, 2000, 30, 4096], 32);
+        let line = placed_line(&[1500, 96_000, 12, 768, 40, 7680, 18_432, 2000, 30, 4096, 700, 30_720, 3, 2048], 32);
         assert_eq!(
             line,
             "placed buffers: 1500 live (93 KiB), 12 with more of their own (0 KiB); 40 shapes they share (7 KiB); \
-             registries: live objects 18 KiB, 2000 by address (at least 62 KiB), 30 directory pages held (4 KiB)"
+             registries: live objects 18 KiB, 2000 by address (at least 62 KiB), 30 directory pages held (4 KiB); \
+             700 raw-view buffers (30 KiB); private data on 3 objects (2 KiB)"
         );
     }
 
