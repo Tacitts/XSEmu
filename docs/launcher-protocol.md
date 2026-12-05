@@ -38,8 +38,8 @@ XSEmu.exe warm-up [--full | --check] [--progress-json] [--settings <file.toml>] 
   stderr. Commands arrive on stdin as JSON lines. The XSEmu Core builds the pipelines the game folder's title bound in earlier runs
   (its pipeline record), with the game's Core settings file as `--settings`; with no game folder it reports an empty,
   complete warm-up. With `--check` it builds nothing and prints one line, `warmup_check` with `pipelines` (the
-  recorded pipelines) and `unwarmed` (those no warm-up has tried with this Core build on this PC's GPU and
-  driver; a pipeline the GPU or the Core refuses counts as tried, since the next run refuses it too), then exits 0.
+  recorded pipelines) and `unwarmed` (those no warm-up has tried with this Core build and ray-tracing setting on this PC's
+  GPU and driver; a pipeline the GPU or the Core refuses counts as tried, since the next run refuses it too), then exits 0.
   It makes no device.
 
 ## Framing

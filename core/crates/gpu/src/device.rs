@@ -92,12 +92,12 @@ impl GpuProbe for Gpu {
     }
 }
 
-/// [`Gpu::driver_identity`] of the adapter [`Gpu::new`] tries first, without making a device: for a caller that only
-/// asks what a pipeline built here is good for.
-pub fn first_driver_identity(warp: bool) -> Result<Vec<u8>> {
+/// [`Gpu::driver_identity`] of the adapter [`Gpu::new`] would take, found as it finds it but asking D3D12 only whether
+/// each could make a device: for a caller that only asks what a pipeline built here is good for.
+pub fn driver_identity(warp: bool) -> Result<Vec<u8>> {
     // SAFETY: plain factory creation.
     let factory: IDXGIFactory6 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
-    let adapter = match candidates(&factory, warp)?.into_iter().next() {
+    let adapter = match candidates(&factory, warp)?.into_iter().find(|(a, _)| could_create_device(a)) {
         Some((a, _)) => a,
         // SAFETY: WARP is always present.
         None => unsafe { factory.EnumWarpAdapter()? },
@@ -132,6 +132,11 @@ fn identity(adapter: &IDXGIAdapter1) -> Vec<u8> {
         .flat_map(|v| v.to_le_bytes())
         .chain(version.unwrap_or(0).to_le_bytes())
         .collect()
+}
+
+fn could_create_device(adapter: &IDXGIAdapter1) -> bool {
+    // SAFETY: a valid adapter; with no out pointer D3D12 only says whether it would make the device.
+    unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, std::ptr::null_mut::<Option<ID3D12Device>>()) }.is_ok()
 }
 
 fn create_device(adapter: &IDXGIAdapter1) -> Result<ID3D12Device> {

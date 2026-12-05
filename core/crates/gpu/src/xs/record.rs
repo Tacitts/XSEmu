@@ -18,8 +18,8 @@
 //!                    record held when the run opened it), u8 0 compute (program digest, threads) or 1 graphics (state, u8 serialized, stages and their
 //!                    program digests), then the shape: each program's known words
 //!        3 sampler:  the S#'s 4 words and its sampler heap index
-//!        4 warmed:   a pipeline's digest (its frame's payload past its place) and the digest of the Core build, adapter and
-//!                    driver a warm-up tried it for (built, kept or refused alike)
+//!        4 warmed:   a pipeline's digest (its frame's payload past its place) and the digest of the Core build, ray-tracing
+//!                    setting, adapter and driver a warm-up tried it for (built, kept or refused alike)
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -637,7 +637,7 @@ pub fn pipeline(order: u64, pipeline: &Pipeline) {
     }
 }
 
-/// The digest of what a warmed mark is good for (a Core build, an adapter and its driver), as warmed frames name them.
+/// The digest of what a warmed mark is good for (a Core build, its ray-tracing setting, an adapter and its driver), as warmed frames name them.
 pub fn host(identity: &[u8]) -> Digest {
     md5(identity)
 }
