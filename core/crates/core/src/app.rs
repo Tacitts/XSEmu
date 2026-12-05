@@ -642,6 +642,7 @@ fn crash_notes() {
 }
 
 fn stop_notes() {
+    xsemu_gpu::xs::record::finish(Duration::from_secs(5));
     let memory = xsemu_telemetry::sampler::try_latest()
         .map(|s| s.memory_lines().into_iter().chain([s.sampler_line()]).collect::<Vec<_>>())
         .unwrap_or_default();
