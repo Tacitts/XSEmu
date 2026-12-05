@@ -20,7 +20,10 @@
 //! order; as it ends, `DLL_THREAD_DETACH` in reverse order, then its title TLS is freed. Threads
 //! already running when the title gets its TLS (the PC runtime's thread pool workers, which complete
 //! the title's asynchronous calls on the title's callbacks) get their title array and blocks then,
-//! with no start-up calls: those came before the title ran.
+//! with no start-up calls: those came before the title ran. The process confines itself to low
+//! integrity before the title runs, and from then on it can't open the threads it made before, so
+//! those are adopted as it confines itself ([`adopt_threads`]), and every thread that starts after
+//! is prepared as it starts.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -178,19 +181,45 @@ pub fn assign_tls(images: &[Image]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Threads running before the title that [`adopt_threads`] gave their title TLS, and those it
+/// couldn't reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Adopted {
+    pub threads: usize,
+    pub unreachable: usize,
+}
+
+/// Gives every thread already running its title TLS, and every thread that starts from now on its
+/// own as it starts. Called as the process confines itself, before it drops to low integrity: then
+/// it can no longer open the threads it made before (the PC runtime's thread pool workers among
+/// them), and one that never got its TLS faults on the title's first thread-local read in a
+/// callback it runs.
+pub fn adopt_threads() -> std::io::Result<Adopted> {
+    hook();
+    let slot = slot()?;
+    let _loader = LoaderLock.enter();
+    LIVE.store(true, Ordering::Release);
+    let blocks = blocks();
+    let mut threads = threads();
+    adopt_running_threads(slot, &blocks, &mut threads)
+}
+
 /// Gives every thread already running its title array, with a block for every image so far. Title
 /// code runs on threads the Core never started: the PC runtime completes the title's asynchronous
 /// calls on the process's thread pool, whose workers may have started before the title (for the
 /// GPU driver, the PC runtime, the audio output), and a thread that started before the title got no
 /// start call. Each one's slot is written in its TEB under the loader lock, which a thread holds to
 /// start or end, through `WriteProcessMemory` so a thread past its end is skipped, not faulted on.
-fn adopt_running_threads(slot: u32, blocks: &[Block], threads: &mut Vec<Arc<ThreadTls>>) -> std::io::Result<()> {
+fn adopt_running_threads(slot: u32, blocks: &[Block], threads: &mut Vec<Arc<ThreadTls>>) -> std::io::Result<Adopted> {
     use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
-    for (thread, teb) in running_threads() {
+    let (running, unreachable) = running_threads();
+    let mut adopted = Adopted { threads: 0, unreachable };
+    for (thread, teb) in running {
         if threads.iter().any(|t| t.thread == thread) {
             continue;
         }
         let tls = ThreadTls::new(thread)?;
+        tls.owed.store(true, Ordering::Relaxed);
         for b in blocks {
             if let Err(e) = tls.fill(b) {
                 tls.release();
@@ -205,15 +234,17 @@ fn adopt_running_threads(slot: u32, blocks: &[Block], threads: &mut Vec<Arc<Thre
         };
         if written.is_ok() {
             threads.push(tls);
+            adopted.threads += 1;
         } else {
             tls.release();
         }
     }
-    Ok(())
+    Ok(adopted)
 }
 
-/// The id and TEB of every thread of this process but the calling one.
-fn running_threads() -> Vec<(u32, usize)> {
+/// The id and TEB of every thread of this process but the calling one, and how many it couldn't
+/// open.
+fn running_threads() -> (Vec<(u32, usize)>, usize) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -233,34 +264,37 @@ fn running_threads() -> Vec<(u32, usize)> {
     // SAFETY: ntdll's NtQueryInformationThread, which every process has, with its signature.
     let Some(query) = (unsafe { GetModuleHandleW(w!("ntdll.dll")).ok().and_then(|m| GetProcAddress(m, s!("NtQueryInformationThread"))) })
     else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     // SAFETY: as above.
     let query = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Query>(query) };
     // SAFETY: plain queries of this process's own threads; every handle is closed.
     unsafe {
         let (me, process) = (GetCurrentThreadId(), GetCurrentProcessId());
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else { return Vec::new() };
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else { return (Vec::new(), 0) };
         let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
-        let mut found = Vec::new();
+        let (mut found, mut unreachable) = (Vec::new(), 0);
         let mut more = Thread32First(snapshot, &mut entry).is_ok();
         while more {
-            if entry.th32OwnerProcessID == process
-                && entry.th32ThreadID != me
-                && let Ok(handle) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, entry.th32ThreadID)
-            {
-                let mut info = BasicInformation::default();
-                let status = query(handle.0, 0, (&raw mut info).cast(), size_of::<BasicInformation>() as u32, std::ptr::null_mut());
-                const STILL_ACTIVE: i32 = 0x103;
-                if status >= 0 && info.teb != 0 && info.exit_status == STILL_ACTIVE {
-                    found.push((entry.th32ThreadID, info.teb));
+            if entry.th32OwnerProcessID == process && entry.th32ThreadID != me {
+                match OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, entry.th32ThreadID) {
+                    Ok(handle) => {
+                        let mut info = BasicInformation::default();
+                        let size = size_of::<BasicInformation>() as u32;
+                        let status = query(handle.0, 0, (&raw mut info).cast(), size, std::ptr::null_mut());
+                        const STILL_ACTIVE: i32 = 0x103;
+                        if status >= 0 && info.teb != 0 && info.exit_status == STILL_ACTIVE {
+                            found.push((entry.th32ThreadID, info.teb));
+                        }
+                        let _ = CloseHandle(handle);
+                    }
+                    Err(_) => unreachable += 1,
                 }
-                let _ = CloseHandle(handle);
             }
             more = Thread32Next(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
-        found
+        (found, unreachable)
     }
 }
 
@@ -326,6 +360,9 @@ struct ThreadTls {
     thread: u32,
     array: usize,
     blocks: Mutex<Vec<(u32, usize, Charge)>>,
+    /// An adopted thread, which got no thread attach calls: a module calling title code on it
+    /// ([`ready_thread`]) makes them first.
+    owed: AtomicBool,
     _array: Charge,
 }
 
@@ -342,6 +379,7 @@ impl ThreadTls {
             thread,
             array: array as usize,
             blocks: Mutex::default(),
+            owed: AtomicBool::new(false),
             _array: charge(Owner::TitleHeap, Domain::Ram, len as u64),
         }))
     }
@@ -413,11 +451,18 @@ pub fn prepare_thread() -> std::io::Result<()> {
 
 /// Readies the calling thread for title code when it isn't yet: a thread that started before the
 /// title ran, which a module calls title code on (a callback). It gets what a thread starting now
-/// gets: its title TLS, then each started image's thread attach calls.
+/// gets: its title TLS, unless it was adopted with it, then each started image's thread attach calls.
 pub fn ready_thread() {
-    if !prepared() {
+    if !prepared() || owed() {
         on_thread(DLL_THREAD_ATTACH);
     }
+}
+
+/// The calling thread was adopted and hasn't had its thread attach calls yet; they're made now.
+fn owed() -> bool {
+    // SAFETY: reads the calling thread's own id.
+    let thread = unsafe { GetCurrentThreadId() };
+    threads().iter().any(|t| t.thread == thread && t.owed.swap(false, Ordering::AcqRel))
 }
 
 /// The calling thread has its title TLS.
