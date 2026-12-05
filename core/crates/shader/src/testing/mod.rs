@@ -1276,7 +1276,8 @@ fn float_atomic_cases() -> Vec<Case> {
 /// Typed loads: every buffer format through a V#, 16 bytes a lane with the last lane's element past the range for the
 /// wider formats; then DST_SEL picking channels and constants, an instruction's format over the V#'s, elements of one
 /// and two bytes at their own alignment, a structured buffer by index, and records of 16-bit channels 2 bytes into a
-/// dword (strides of 6 and 10).
+/// dword (strides of 6 and 10); then V#s loaded from a table, read by vector loads and by scalar buffer loads (one past
+/// its range, one across its end, one through a V# with a stride).
 fn format_cases() -> Vec<Case> {
     use Operand::*;
     let (s, v) = (Sgpr, Vgpr);
@@ -1370,8 +1371,14 @@ fn format_cases() -> Vec<Case> {
     a.buffer("buffer_load_format_xy", 17, 0, 20, Null, 0, true, false);
     a.buffer("buffer_load_format_xyzw", 19, 1, 24, Null, 0, false, true);
     a.buffer("buffer_load_dword", 23, 1, 12, Null, 8, false, true);
+    a.smem("s_buffer_load_dwordx4", 40, 12, 0x10, None);
+    a.sopk("s_movk_i32", s(48), 0x3F0);
+    a.smem("s_buffer_load_dwordx2", 44, 24, 4, Some(s(48)));
+    a.smem("s_buffer_load_dword", 46, 16, 8, None);
+    a.smem("s_buffer_load_dword", 47, 8, 0x400, None);
+    a.inst(op("s_waitcnt"), Fields::Sopp { simm16: 0 });
     let code = a.finish();
-    let dump: Vec<Operand> = (8..24).map(v).collect();
+    let dump: Vec<Operand> = (8..24).map(v).chain((40..48).map(s)).collect();
     let mut memory = memory.clone();
     memory.push((IMAGE_TABLE, table));
     for wave in [Wave::W32, Wave::W64] {
