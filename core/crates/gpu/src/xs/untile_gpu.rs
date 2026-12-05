@@ -22,6 +22,19 @@ pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+static POOL_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+/// Sets `gpu.untile_pool_windows`: whether a texture whose pages a page pool's are mapped at out of order is untiled
+/// on the GPU through a page table over windows of the pool.
+pub fn set_pool_windows(on: bool) {
+    POOL_WINDOWS.store(on, Ordering::Relaxed);
+}
+
+/// Whether fills read textures through windows of their page pool (`gpu.untile_pool_windows`).
+pub fn pool_windows() -> bool {
+    POOL_WINDOWS.load(Ordering::Relaxed)
+}
+
 /// One subresource's address terms in the packed words, and its mip's facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mip {
@@ -105,18 +118,104 @@ pub fn span(surface: &Surface, slice: u32, mip: u32) -> Option<std::ops::Range<u
 const VOLUME: u32 = 4;
 
 /// The program's constants, in `PROGRAM`'s `cbuffer` order.
-pub const CONSTANTS: usize = 12;
+pub const CONSTANTS: usize = 15;
+
+/// The title's page, the unit a page table maps.
+pub const PAGE: u64 = 0x1_0000;
+
+/// A page table's entry for a page no view maps: it reads as zeros.
+pub const UNMAPPED: u32 = u32::MAX;
+
+/// The windows one dispatch reads a paged texture through, `t0` and `t3`..`t9`.
+pub const SLOTS: usize = 8;
+
+/// A texture read through a page table ([`pool_pages`], [`slots`]): where the texture's first byte sits in its first
+/// page, the table's byte offset in its buffer, and its entries.
+#[derive(Clone, Copy, Debug)]
+pub struct Paged {
+    pub phase: u32,
+    pub at: u32,
+    pub pages: u32,
+}
+
+/// A view of a section at a title address: its address, length, section and the section offset of its first byte.
+pub type Mapped = (u64, u64, u64, u64);
+
+/// A page pool's bytes in its section: the section and the offset of its first page, and its pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolSpan {
+    pub section: u64,
+    pub offset: u64,
+    pub pages: u64,
+}
+
+/// For each page of `[address, address + bytes)`, from the one holding `address`, the page of `pool` that `views`
+/// (in address order, gaps unmapped) map there, or [`UNMAPPED`]; none when a page mapped there isn't one of the pool's,
+/// or isn't on its page grid.
+pub fn pool_pages(address: u64, bytes: u64, views: &[Mapped], pool: &PoolSpan) -> Option<Vec<u32>> {
+    let first = address & !(PAGE - 1);
+    let count = (address.checked_add(bytes)? - first).div_ceil(PAGE);
+    let mut out = vec![UNMAPPED; usize::try_from(count).ok()?];
+    let pool_end = pool.offset.checked_add(pool.pages.checked_mul(PAGE)?)?;
+    for &(at, len, section, offset) in views {
+        if section != pool.section || !(at.wrapping_sub(offset)).is_multiple_of(PAGE) || at < address || len == 0 {
+            return None;
+        }
+        let mut page = at & !(PAGE - 1);
+        while page < at + len {
+            let from = offset.checked_sub(at - page)?;
+            if from < pool.offset || from >= pool_end {
+                return None;
+            }
+            *out.get_mut(usize::try_from((page - first) / PAGE).ok()?)? = u32::try_from((from - pool.offset) / PAGE).ok()?;
+            page += PAGE;
+        }
+    }
+    Some(out)
+}
+
+/// A paged texture's table for the windows it is read through: a window over the whole pool (`block` none), or a window
+/// over each block of `block` pages the texture's pages are in, at most [`SLOTS`]. The entries (the window's slot in
+/// the top byte, the page in the window below it) and the blocks in slot order; none past [`SLOTS`] blocks or 2^16
+/// pages a window.
+pub fn slots(pages: &[u32], block: Option<u32>) -> Option<(Vec<u32>, Vec<u32>)> {
+    let mut blocks = Vec::new();
+    let mut entries = Vec::with_capacity(pages.len());
+    for &p in pages {
+        if p == UNMAPPED {
+            entries.push(UNMAPPED);
+            continue;
+        }
+        let (b, inside) = match block {
+            None => (0, p),
+            Some(n) => (p / n, p % n),
+        };
+        let slot = match blocks.iter().position(|&x| x == b) {
+            Some(i) => i,
+            None => {
+                blocks.push(b);
+                blocks.len() - 1
+            }
+        };
+        if slot >= SLOTS || inside >= 1 << 16 {
+            return None;
+        }
+        entries.push((slot as u32) << 24 | inside);
+    }
+    Some((entries, blocks))
+}
 
 /// The program's threads in a group along a row, as `PROGRAM` declares; each writes one dword.
 pub const GROUP: u32 = 64;
 
 /// One subresource's dispatch: `mip`'s terms, untiled into rows from byte `out` of the linear buffer, `pitch` bytes
 /// apart, the first `row_bytes` of `rows` rows; `read` is the bytes of the texture the program is given, from its
-/// first, outside which nothing is read. Its constants and its groups, or none when a value doesn't fit or there is
-/// nothing to write.
+/// first, outside which nothing is read; `paged`, its page table when it's read through one. Its constants and its
+/// groups, or none when a value doesn't fit or there is nothing to write.
 pub fn dispatch(
     mip: &Mip,
     read: std::ops::Range<u64>,
+    paged: Option<Paged>,
     out: u64,
     pitch: u64,
     row_bytes: u64,
@@ -143,30 +242,70 @@ pub fn dispatch(
         u32::try_from(pitch).ok()?,
         u32::try_from(read.start).ok()?,
         u32::try_from(read.end).ok()?,
+        paged.map_or(0, |p| p.phase),
+        paged.map_or(0, |p| p.at),
+        paged.map_or(0, |p| p.pages),
     ];
+    if paged.is_some_and(|p| p.pages == 0 || p.phase >= PAGE as u32) {
+        return None;
+    }
     Some((constants, [row_bytes.div_ceil(4).div_ceil(GROUP), height]))
 }
 
 /// The untile program: thread `(x, y)` writes dword `x` of row `y`. The tiled bytes at `t0`, the packed terms at
-/// `t1`, the linear rows at `u0`, the constants of [`dispatch`] at `b0`. `t0` starts at byte `from` of the texture
-/// and holds its bytes up to `end`: a read outside them reads zero, and every load is clamped inside them (both sides of
-/// HLSL's `?:` run), so a bad term can't reach memory outside them.
+/// `t1`, the linear rows at `u0`, the constants of [`dispatch`] at `b0`. Unpaged, `t0` starts at byte `from` of the
+/// texture and holds its bytes up to `end`: a read outside them reads zero, and every load is clamped inside them (both
+/// sides of HLSL's `?:` run), so a bad term can't reach memory outside them. Paged, the table at `t2` maps each page of
+/// the texture to a page of one of the windows at `t0` and `t3`..`t9`; an unmapped page or a read outside `from..end`
+/// reads zero, and only an entry's own window is read, at an offset the table's builder checked.
 pub const PROGRAM: &str = r"
 ByteAddressBuffer tiled : register(t0);
 ByteAddressBuffer terms : register(t1);
+ByteAddressBuffer pages : register(t2);
+ByteAddressBuffer w1 : register(t3);
+ByteAddressBuffer w2 : register(t4);
+ByteAddressBuffer w3 : register(t5);
+ByteAddressBuffer w4 : register(t6);
+ByteAddressBuffer w5 : register(t7);
+ByteAddressBuffer w6 : register(t8);
+ByteAddressBuffer w7 : register(t9);
 RWByteAddressBuffer untiled : register(u0);
 cbuffer Mip : register(b0) {
     uint base; uint low; uint element; uint run; uint columns_at; uint rows_at;
     uint row_bytes; uint height; uint out_at; uint pitch; uint from; uint end;
+    uint phase; uint pages_at; uint page_count;
 };
 uint place(uint x, uint row) {
     uint q = x / run;
     uint column = terms.Load(columns_at + q * 4);
     return base + ((column & ~low) + (row & ~low)) + ((column ^ row) & low) + (x - q * run) * element;
 }
+uint window_load(uint slot, uint at) {
+    [forcecase] switch (slot) {
+    case 1: return w1.Load(at);
+    case 2: return w2.Load(at);
+    case 3: return w3.Load(at);
+    case 4: return w4.Load(at);
+    case 5: return w5.Load(at);
+    case 6: return w6.Load(at);
+    case 7: return w7.Load(at);
+    default: return tiled.Load(at);
+    }
+}
 uint word_at(uint a) {
-    uint word = tiled.Load(clamp(a, from, end - 4) - from);
-    return a >= from && a + 4 <= end ? word : 0;
+    bool inside = a >= from && a + 4 <= end;
+    if (page_count == 0) {
+        uint word = tiled.Load(clamp(a, from, end - 4) - from);
+        return inside ? word : 0;
+    }
+    uint t = a + phase;
+    uint e = pages.Load(pages_at + min(t >> 16, page_count - 1) * 4);
+    bool mapped = inside && e != 0xffffffff;
+    uint word = 0;
+    [branch] if (mapped) {
+        word = window_load(e >> 24, ((e & 0xffff) << 16) | (t & 0xffff));
+    }
+    return word;
 }
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -200,7 +339,7 @@ mod host {
     use xsemu_telemetry::alloc::owner_scope;
     use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
-    use super::{CONSTANTS, Mip, PROGRAM, pack};
+    use super::{CONSTANTS, Mip, PROGRAM, SLOTS, pack};
     use crate::formats::xg_layout::Surface;
 
     /// A texture description's packed terms in an upload buffer the program reads in place, made once per description.
@@ -238,7 +377,7 @@ mod host {
     }
 
     /// The untile program and its root signature: root SRVs at `t0` and `t1`, a root UAV at `u0`, the constants at
-    /// `b0`.
+    /// `b0`, then root SRVs at `t2` (a page table) and `t3`..`t9` (more windows).
     #[derive(Clone)]
     pub struct Program {
         root: ID3D12RootSignature,
@@ -265,6 +404,14 @@ mod host {
                     },
                     ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
                 },
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 2),
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 3),
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 4),
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 5),
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 6),
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 7),
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 8),
+                view(D3D12_ROOT_PARAMETER_TYPE_SRV, 9),
             ];
             let desc = D3D12_ROOT_SIGNATURE_DESC { NumParameters: params.len() as u32, pParameters: params.as_ptr(), ..Default::default() };
             let root = crate::d3d::root_signature(device, &desc).map_err(|e| format!("the untile root signature: {e}"))?;
@@ -288,23 +435,30 @@ mod host {
             }
         }
 
-        /// Records one subresource's dispatch: the texture's tiled bytes from GPU address `tiled`, the terms from
-        /// `terms`, the rows into `linear` (in `UNORDERED_ACCESS`), with [`super::dispatch`]'s constants and groups.
+        /// Records one subresource's dispatch: the texture's tiled bytes from GPU address `windows[0]` (and, paged,
+        /// the other windows from the rest, with the page table at `pages`), the terms from `terms`, the rows into
+        /// `linear` (in `UNORDERED_ACCESS`), with [`super::dispatch`]'s constants and groups. A slot no window takes
+        /// names `windows[0]`, and `pages` is any buffer when the dispatch isn't paged: the program reads neither then.
         pub fn dispatch(
             &self,
             list: &ID3D12GraphicsCommandList,
-            tiled: u64,
+            windows: &[u64; SLOTS],
             terms: u64,
+            pages: u64,
             linear: u64,
             (constants, [x, y]): &([u32; CONSTANTS], [u32; 2]),
         ) {
             // SAFETY: a recording list with the program bound; the addresses are of buffers alive until it has run,
-            // and the program reads no further than the constants say.
+            // and the program reads no further than the constants and the page table say.
             unsafe {
-                list.SetComputeRootShaderResourceView(0, tiled);
+                list.SetComputeRootShaderResourceView(0, windows[0]);
                 list.SetComputeRootShaderResourceView(1, terms);
                 list.SetComputeRootUnorderedAccessView(2, linear);
                 list.SetComputeRoot32BitConstants(3, CONSTANTS as u32, constants.as_ptr().cast(), 0);
+                list.SetComputeRootShaderResourceView(4, pages);
+                for (i, &w) in windows.iter().enumerate().skip(1) {
+                    list.SetComputeRootShaderResourceView(4 + i as u32, w);
+                }
                 list.Dispatch(*x, *y, 1);
             }
         }
@@ -324,8 +478,15 @@ mod tests {
     }
 
     /// What `PROGRAM` writes for one dispatch, thread by thread, as its HLSL reads.
-    fn run(constants: &[u32; CONSTANTS], [gx, gy]: [u32; 2], terms: &[u32], tiled: &[u8], linear: &mut [u8]) {
-        let [base, low, element, run, columns_at, rows_at, row_bytes, height, out_at, pitch, from, end] = *constants;
+    fn run(constants: &[u32; CONSTANTS], groups: [u32; 2], terms: &[u32], tiled: &[u8], linear: &mut [u8]) {
+        run_paged(constants, groups, terms, &[tiled], &[], linear);
+    }
+
+    /// [`run`] through a page table: `windows` are `t0` and `t3`.., `pages` the table's buffer.
+    fn run_paged(constants: &[u32; CONSTANTS], [gx, gy]: [u32; 2], terms: &[u32], windows: &[&[u8]], pages: &[u32], linear: &mut [u8]) {
+        let [base, low, element, run, columns_at, rows_at, row_bytes, height, out_at, pitch, from, end, phase, pages_at, page_count] =
+            *constants;
+        let tiled = windows[0];
         let load = |words: &[u8], a: u32| u32::from_le_bytes(words[a as usize..a as usize + 4].try_into().unwrap());
         let term = |a: u32| terms[a as usize / 4];
         let place = |x: u32, row: u32| {
@@ -336,8 +497,17 @@ mod tests {
                 .wrapping_add((x - q * run) * element)
         };
         let word_at = |a: u32| {
-            let word = load(tiled, a.clamp(from, end - 4) - from);
-            if a >= from && a.checked_add(4).is_some_and(|e| e <= end) { word } else { 0 }
+            let inside = a >= from && a.checked_add(4).is_some_and(|e| e <= end);
+            if page_count == 0 {
+                let word = load(tiled, a.clamp(from, end - 4) - from);
+                return if inside { word } else { 0 };
+            }
+            let t = a + phase;
+            let e = pages[(pages_at / 4 + (t >> 16).min(page_count - 1)) as usize];
+            if !inside || e == UNMAPPED {
+                return 0;
+            }
+            load(windows[(e >> 24) as usize], ((e & 0xffff) << 16) | (t & 0xffff))
         };
         for y in 0..gy {
             for tx in 0..gx * GROUP {
@@ -389,11 +559,11 @@ mod tests {
         for (i, &(mip, slice, out, pitch, row_bytes, rows)) in subresources.iter().enumerate() {
             let r = Rows { mip, slice, offset: out as usize, pitch: pitch as usize, rows, row_bytes: row_bytes as usize, depth: 1 };
             assert!(untile::untile(s, &tiled, &r, &mut cpu), "{r:?}");
-            let d = dispatch(&packed.mips[i], 0..s.size(), out, pitch, row_bytes, rows).expect("a dispatch");
+            let d = dispatch(&packed.mips[i], 0..s.size(), None, out, pitch, row_bytes, rows).expect("a dispatch");
             run(&d.0, d.1, &packed.words, &tiled, &mut gpu);
             let own = span(s, slice, mip).unwrap();
             let mut alone = vec![0u8; offset as usize];
-            let d = dispatch(&packed.mips[i], own.clone(), out, pitch, row_bytes, rows).expect("a dispatch of its own bytes");
+            let d = dispatch(&packed.mips[i], own.clone(), None, out, pitch, row_bytes, rows).expect("a dispatch of its own bytes");
             run(&d.0, d.1, &packed.words, &tiled[own.start as usize..own.end as usize], &mut alone);
             for y in 0..rows as usize {
                 let at = out as usize + y * pitch as usize;
@@ -413,6 +583,99 @@ mod tests {
         matches_the_cpu_untile(&surface(3, 1024, 1024, 1, 0, 2));
         matches_the_cpu_untile(&surface(3, 130, 70, 1, 0, 49));
         matches_the_cpu_untile(&surface(3, 2048, 2048, 1, 0, 98));
+    }
+
+    /// A texture whose pages a pool's pages are mapped at out of order, one page unmapped, untiles through its page
+    /// table as the CPU untile does from its bytes (the unmapped page's as zeros): through one window over the pool,
+    /// and through a window over each block of the pool its pages are in.
+    fn shuffled_through_a_pool(s: &Surface, phase: u64, block: bool) {
+        let packed = pack(s).unwrap();
+        let size = s.size();
+        let tiled: Vec<u8> = (0..size).map(|i| (i ^ (i >> 8) ^ (i >> 16)).wrapping_mul(31) as u8).collect();
+        let address = 0x7_0000_0000 + phase;
+        let first = address & !(PAGE - 1);
+        let count = (address + size - first).div_ceil(PAGE);
+        let in_pool = 3 * count;
+        let (section, pool_offset) = (7, 5 * PAGE);
+        let unmapped = (count > 2).then_some(count / 2);
+        let mut pool = vec![0u8; (in_pool * PAGE) as usize];
+        let (mut views, mut want_tiled) = (Vec::new(), tiled.clone());
+        for k in 0..count {
+            let page = first + k * PAGE;
+            let (lo, hi) = (page.max(address), (page + PAGE).min(address + size));
+            let mine = (lo - address) as usize..(hi - address) as usize;
+            if Some(k) == unmapped {
+                want_tiled[mine].fill(0);
+                continue;
+            }
+            let at = (count - 1 - k) * 3 * PAGE + PAGE + (lo - page);
+            pool[at as usize..(at + hi - lo) as usize].copy_from_slice(&tiled[mine]);
+            views.push((lo, hi - lo, section, pool_offset + at));
+        }
+        let span = PoolSpan { section, offset: pool_offset, pages: in_pool };
+        let pages = pool_pages(address, size, &views, &span).expect("pages of the pool");
+        assert_eq!(pages.len() as u64, count);
+        let n = block.then(|| in_pool.div_ceil(SLOTS as u64) as u32);
+        let (entries, blocks) = slots(&pages, n).expect("windows enough");
+        let windows: Vec<&[u8]> = match n {
+            None => vec![&pool],
+            Some(n) => blocks
+                .iter()
+                .map(|&b| &pool[(u64::from(b * n) * PAGE) as usize..(u64::from((b + 1) * n) * PAGE).min(pool.len() as u64) as usize])
+                .collect(),
+        };
+        let paged = Paged { phase: (address - first) as u32, at: 0, pages: entries.len() as u32 };
+        let plane = s.plane();
+        let element = u64::from(plane.element_bytes());
+        let mut offset = 0u64;
+        let mut subresources = Vec::new();
+        for slice in 0..plane.array_size() {
+            for mip in 0..plane.mip_count() {
+                let (w, h, _, _) = plane.mip_extent(mip).unwrap();
+                let row_bytes = u64::from(w) * element;
+                let pitch = row_bytes.next_multiple_of(256);
+                subresources.push((mip, slice, offset, pitch, row_bytes, h));
+                offset = (offset + pitch * u64::from(h)).next_multiple_of(512);
+            }
+        }
+        let (mut cpu, mut gpu) = (vec![0u8; offset as usize], vec![0u8; offset as usize]);
+        for (i, &(mip, slice, out, pitch, row_bytes, rows)) in subresources.iter().enumerate() {
+            let r = Rows { mip, slice, offset: out as usize, pitch: pitch as usize, rows, row_bytes: row_bytes as usize, depth: 1 };
+            assert!(untile::untile(s, &want_tiled, &r, &mut cpu), "{r:?}");
+            let d = dispatch(&packed.mips[i], 0..size, Some(paged), out, pitch, row_bytes, rows).expect("a paged dispatch");
+            run_paged(&d.0, d.1, &packed.words, &windows, &entries, &mut gpu);
+            for y in 0..rows as usize {
+                let row = out as usize + y * pitch as usize..out as usize + y * pitch as usize + row_bytes as usize;
+                assert_eq!(gpu[row.clone()], cpu[row], "phase {phase:#x}, blocks {block}, mip {mip}, slice {slice}, row {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_texture_shuffled_through_a_pool_untiles_as_the_cpu_does() {
+        for block in [false, true] {
+            shuffled_through_a_pool(&surface(3, 512, 512, 1, 0, 28), 0, block);
+            shuffled_through_a_pool(&surface(3, 1024, 512, 2, 0, 71), 0, block);
+            shuffled_through_a_pool(&surface(3, 300, 200, 1, 0, 61), 0x1000, block);
+            shuffled_through_a_pool(&surface(3, 256, 256, 3, 3, 2), 0x3000, block);
+        }
+    }
+
+    #[test]
+    fn a_page_table_takes_only_one_pools_pages_on_its_grid() {
+        let pool = PoolSpan { section: 3, offset: 0x10_0000, pages: 4 };
+        let at = 0x5_0000_0000;
+        let pages = pool_pages(at, 3 * PAGE, &[(at, PAGE, 3, 0x13_0000), (at + 2 * PAGE, PAGE, 3, 0x10_0000)], &pool);
+        assert_eq!(pages, Some(vec![3, UNMAPPED, 0]), "in any order, gaps unmapped");
+        assert_eq!(pool_pages(at, PAGE, &[(at, PAGE, 4, 0x10_0000)], &pool), None, "another section");
+        assert_eq!(pool_pages(at, PAGE, &[(at, PAGE, 3, 0x14_0000)], &pool), None, "past the pool");
+        assert_eq!(pool_pages(at, PAGE, &[(at, PAGE, 3, 0x0f_0000)], &pool), None, "before the pool");
+        assert_eq!(pool_pages(at, PAGE, &[(at, PAGE, 3, 0x10_1000)], &pool), None, "off its page grid");
+        assert_eq!(slots(&[0, 5, UNMAPPED, 9], None), Some((vec![0, 5, UNMAPPED, 9], vec![0])));
+        assert_eq!(slots(&[9, 1, 2, 17], Some(8)), Some((vec![1, 1 << 24 | 1, 1 << 24 | 2, 2 << 24 | 1], vec![1, 0, 2])));
+        let spread: Vec<u32> = (0..9).map(|b| b * 8).collect();
+        assert_eq!(slots(&spread, Some(8)), None, "past the windows a dispatch takes");
+        assert_eq!(slots(&[1 << 16], None), None, "past a window's 32-bit offsets");
     }
 
     #[test]
@@ -438,16 +701,20 @@ mod tests {
     #[test]
     fn a_dispatch_reads_and_writes_only_inside_its_bounds() {
         let mip = Mip { base: 0, low: 0xff, element: 4, run: 4, columns_at: 0, rows_at: 64, width: 16, height: 8 };
-        let (c, groups) = dispatch(&mip, 0..4096, 512, 256, 64, 8).unwrap();
+        let (c, groups) = dispatch(&mip, 0..4096, None, 512, 256, 64, 8).unwrap();
         assert_eq!(groups, [1, 8]);
         assert_eq!(c[6], 64, "row bytes");
-        assert_eq!(c[10..], [0, 4096], "the bytes it reads");
-        assert_eq!(dispatch(&mip, 0..4096, 512, 256, 1024, 100).unwrap().0[6..8], [64, 8], "clamped to the terms");
-        assert!(dispatch(&mip, 0..4096, 0, 32, 64, 8).is_none(), "a pitch shorter than a row");
-        assert!(dispatch(&mip, 0..4096, u64::from(u32::MAX), 256, 64, 8).is_none(), "rows past 32-bit offsets");
-        assert!(dispatch(&mip, 0..1 << 32, 0, 256, 64, 8).is_none(), "a texture past 32-bit offsets");
-        assert!(dispatch(&mip, 0..4096, 0, 256, 2, 8).is_none(), "less than an element");
-        assert!(dispatch(&mip, 256..258, 0, 256, 64, 8).is_none(), "less than a dword to read");
-        assert!(dispatch(&mip, 258..4096, 0, 256, 64, 8).is_none(), "bytes from off a dword");
+        assert_eq!(c[10..], [0, 4096, 0, 0, 0], "the bytes it reads, not paged");
+        let paged = Paged { phase: 0x1000, at: 64, pages: 2 };
+        assert_eq!(dispatch(&mip, 0..4096, Some(paged), 512, 256, 64, 8).unwrap().0[12..], [0x1000, 64, 2], "paged");
+        assert!(dispatch(&mip, 0..4096, Some(Paged { pages: 0, ..paged }), 512, 256, 64, 8).is_none(), "an empty table");
+        assert!(dispatch(&mip, 0..4096, Some(Paged { phase: 0x1_0000, ..paged }), 512, 256, 64, 8).is_none(), "a phase past a page");
+        assert_eq!(dispatch(&mip, 0..4096, None, 512, 256, 1024, 100).unwrap().0[6..8], [64, 8], "clamped to the terms");
+        assert!(dispatch(&mip, 0..4096, None, 0, 32, 64, 8).is_none(), "a pitch shorter than a row");
+        assert!(dispatch(&mip, 0..4096, None, u64::from(u32::MAX), 256, 64, 8).is_none(), "rows past 32-bit offsets");
+        assert!(dispatch(&mip, 0..1 << 32, None, 0, 256, 64, 8).is_none(), "a texture past 32-bit offsets");
+        assert!(dispatch(&mip, 0..4096, None, 0, 256, 2, 8).is_none(), "less than an element");
+        assert!(dispatch(&mip, 256..258, None, 0, 256, 64, 8).is_none(), "less than a dword to read");
+        assert!(dispatch(&mip, 258..4096, None, 0, 256, 64, 8).is_none(), "bytes from off a dword");
     }
 }
