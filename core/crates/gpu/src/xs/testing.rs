@@ -1140,8 +1140,75 @@ mod resources {
             drop(texture);
         }
         run(&d, DIRECT, |_| {});
-        crate::xs::untile_gpu::set_verify(0);
         assert!(crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed) > verified, "gpu.untile_verify read untiles back");
+
+        // Two textures filled by one submit: gpu.untile_verify checks each of them.
+        let verified = crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed);
+        let size = 0x10000;
+        let desc = D3D12_RESOURCE_DESC {
+            Width: 64,
+            Height: 64,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT(28),
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+            ..target(1)
+        };
+        let place: unsafe extern "system" fn(
+            *mut c_void,
+            u64,
+            *const D3D12_RESOURCE_DESC,
+            u32,
+            *const c_void,
+            *const Guid,
+            *mut *mut c_void,
+        ) -> Hresult = call(d.as_raw(), "CreatePlacedResourceX");
+        let placed: Vec<_> = (0..2)
+            .map(|_| {
+                let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+                region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+                let mut out = std::ptr::null_mut();
+                // SAFETY: CreatePlacedResourceX's shape, on memory we own, in PIXEL_SHADER_RESOURCE.
+                let texture =
+                    take(unsafe { place(d.as_raw(), region.base(), &desc, 0x80, std::ptr::null(), &IID_RESOURCE, &mut out) }, out);
+                (region, texture)
+            })
+            .collect();
+        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut total = 0u64;
+        // SAFETY: one footprint for one subresource.
+        unsafe {
+            dev.gpu.device.GetCopyableFootprints(
+                &host_resource(&placed[0].1).GetDesc(),
+                0,
+                1,
+                0,
+                Some(&mut footprint),
+                None,
+                None,
+                Some(&mut total),
+            )
+        };
+        let stride = total.next_multiple_of(512);
+        let back = resources::committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(stride * 2), 0x400);
+        run(&d, DIRECT, |l| {
+            let copy: unsafe extern "system" fn(*mut c_void, *const Location, u32, u32, u32, *const Location, *const c_void) =
+                call(l.as_raw(), "CopyTextureRegion");
+            for (i, (_, texture)) in placed.iter().enumerate() {
+                transition(l, texture, 0x80, 0x800);
+                let src =
+                    Location { resource: texture.as_raw(), kind: 0, pad: 0, footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default() };
+                let into = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: stride * i as u64, ..footprint };
+                let dst = Location { resource: back.as_raw(), kind: 1, pad: 0, footprint: into };
+                // SAFETY: CopyTextureRegion's shape.
+                unsafe { copy(l.as_raw(), &dst, 0, 0, 0, &src, std::ptr::null()) };
+                transition(l, texture, 0x800, 0x80);
+            }
+        });
+        run(&d, DIRECT, |_| {});
+        drop(placed);
+        crate::xs::untile_gpu::set_verify(0);
+        assert_eq!(crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed) - verified, 2, "both textures of one fill checked");
         assert_eq!(crate::xs::fill::MISMATCHED.load(std::sync::atomic::Ordering::Relaxed), 0, "and each matched the CPU untile");
         crate::xs::entry::tests::assert_no_debug_errors();
     }

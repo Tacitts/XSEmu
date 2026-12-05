@@ -184,14 +184,15 @@ struct Flight {
     stamps: Option<Stamps>,
     /// The page tables its paged untiles read.
     _page_tables: Option<(ID3D12Resource, Charge)>,
-    /// Under `gpu.untile_verify`, one GPU untile read back to compare with the CPU's.
-    verify: Option<Verify>,
+    /// Under `gpu.untile_verify`, the GPU untiles read back to compare with the CPU's.
+    verify: Vec<Verify>,
 }
 
 /// A texture the GPU untiled, read back from the scratch buffer, and what the CPU untile made of the same bytes
 /// (`gpu.untile_verify`).
 struct Verify {
     back: ID3D12Resource,
+    _charge: Charge,
     /// The scratch buffer's bytes read back: where they start, and how many.
     base: u64,
     len: u64,
@@ -218,13 +219,19 @@ const LOGGED_MISMATCHES: u32 = 8;
 static UNTILES_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Verify {
-    /// For `gpu.untile_verify`, one in every `every` textures the GPU untiles: a readback buffer for its rows in the
-    /// scratch buffer and the CPU untile of its bytes as they are now.
-    fn pick(device: &ID3D12Device, plans: &[Planned], every: u32) -> Option<Verify> {
-        let pick = plans
+    /// For `gpu.untile_verify`, one in every `every` textures the GPU untiles, across fills: each one's readback buffer
+    /// for its rows in the scratch buffer and the CPU untile of its bytes as they are now.
+    fn pick(device: &ID3D12Device, plans: &[Planned], every: u32) -> Vec<Verify> {
+        plans
             .iter()
-            .find(|(.., source)| source.is_some() && UNTILES_SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(u64::from(every)))?;
-        let (r, _, surface, footprints, source) = pick;
+            .filter(|(.., source)| source.is_some() && UNTILES_SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(u64::from(every)))
+            .filter_map(|plan| Verify::new(device, plan))
+            .collect()
+    }
+
+    /// A readback buffer for the rows the GPU untiles of `plan`'s texture, and the CPU untile of its bytes.
+    fn new(device: &ID3D12Device, plan: &Planned) -> Option<Verify> {
+        let (r, _, surface, footprints, source) = plan;
         let base = footprints.iter().map(|(_, f, _)| f.Offset).min()?;
         let end = footprints
             .iter()
@@ -244,6 +251,7 @@ impl Verify {
         let back = d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, len, D3D12_RESOURCE_STATE_COPY_DEST).ok()?;
         Some(Verify {
             back,
+            _charge: charge(Owner::GpuStaging, Domain::Ram, len),
             base,
             len,
             want,
@@ -655,7 +663,7 @@ impl Host {
         for f in done {
             add(Count::FillFlights, 1);
             add(Count::FillFlightUs, f.submitted.elapsed().as_micros() as u64);
-            if let Some(v) = &f.verify {
+            for v in &f.verify {
                 v.check();
             }
             if let Some(stamps) = f.stamps {
@@ -772,7 +780,7 @@ impl Host {
             .collect();
         let page_tables = if words.is_empty() { None } else { Some(upload_words(device, &words)?) };
         let every = untile_gpu::verify_every();
-        let verify = if every != 0 && scratch.is_some() { Verify::pick(device, &plans, every) } else { None };
+        let verify = if every != 0 && scratch.is_some() { Verify::pick(device, &plans, every) } else { Vec::new() };
         // SAFETY: a valid device; the list records only resources alive until its flight retires.
         let (allocator, list) = unsafe {
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
@@ -786,7 +794,7 @@ impl Host {
                 add(Count::FillGpuUntiles, dispatches);
                 #[cfg(test)]
                 fills.gpu_untiled.fetch_add(dispatches, Ordering::Relaxed);
-                if let Some(v) = &verify {
+                for v in &verify {
                     list.CopyBufferRegion(&v.back, 0, &scratch.buffer, v.base, v.len);
                 }
             }
