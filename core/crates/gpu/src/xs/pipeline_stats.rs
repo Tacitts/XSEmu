@@ -63,6 +63,8 @@ pub struct Stats {
     pub late_refused: AtomicU64,
     /// Draws and dispatches skipped because their pipeline was still compiling (`gpu.skip_compiling`).
     pub skipped: AtomicU64,
+    /// Builds a bind asked for, each pipeline's first for each shape it binds.
+    pub asked: AtomicU64,
     /// Builds for the V# words a bind read (`gpu.specialize_buffers`), and binds of a shape past a pipeline's last,
     /// which took its build that reads each V# as it runs.
     pub shapes: AtomicU64,
@@ -83,6 +85,7 @@ pub static STATS: Stats = Stats {
     waits: Timed::new(),
     late_refused: AtomicU64::new(0),
     skipped: AtomicU64::new(0),
+    asked: AtomicU64::new(0),
     shapes: AtomicU64::new(0),
     past_shapes: AtomicU64::new(0),
     rays_off: AtomicU64::new(0),
@@ -148,6 +151,21 @@ fn slow_compile(took: Duration, programs: &str) -> Option<String> {
         .then(|| format!("xsemu-core: d3d12_xs: a driver compile took {:.1} s: {programs}", took.as_secs_f64()))
 }
 
+/// How far the binds have got, for a line at each grab: pipelines bound, the builds they asked for and the draws and
+/// dispatches skipped while compiling, so far.
+pub fn progress() -> String {
+    let s = &STATS;
+    let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+    format!(
+        "pipelines: {} bound, {} builds asked, {} driver compiles, {} draws and dispatches skipped while compiling; compiles {}",
+        get(&s.bound),
+        get(&s.asked),
+        get(&s.compiles.count),
+        get(&s.skipped),
+        compiles()
+    )
+}
+
 /// The stop notes' lines.
 pub fn status() -> Vec<String> {
     let s = &STATS;
@@ -168,7 +186,8 @@ pub fn status() -> Vec<String> {
             s.rays_skipped.load(Ordering::Relaxed)
         ),
         format!(
-            "pipelines: builds for the V# words bound {}; binds past a pipeline's last shape {}",
+            "pipelines: builds asked {}; for the V# words bound {}; binds past a pipeline's last shape {}",
+            s.asked.load(Ordering::Relaxed),
             s.shapes.load(Ordering::Relaxed),
             s.past_shapes.load(Ordering::Relaxed)
         ),
