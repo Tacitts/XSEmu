@@ -179,11 +179,13 @@ impl Device {
             }
         };
         let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
-        // Another view backed the address meanwhile: `r` is dropped once the views are let go.
-        if self.raw_backed(address, &key, buffer, &views) {
+        // Another view backed the address meanwhile, or kept a texture made after `r` there: `r` is dropped once the
+        // views are let go, as lookups take the latest made.
+        if self.raw_backed(address, &key, buffer, &views) || views.superseded(address, buffer, r.inner.serial) {
             return;
         }
-        if register(&r) && views.keep(address, key, buffer, r) {
+        let order = r.inner.serial;
+        if register(&r) && views.keep(address, key, buffer, order, r) {
             // Loose tables mirrored before view the retired texture: they are mirrored again.
             self.bindless.resource_released();
         }
