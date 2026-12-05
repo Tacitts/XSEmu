@@ -1017,6 +1017,8 @@ mod resources {
             return;
         }
         dev.fills.force_gpu.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::xs::untile_gpu::set_verify(1);
+        let verified = crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed);
         #[repr(C)]
         struct Location {
             resource: *mut c_void,
@@ -1137,6 +1139,10 @@ mod resources {
             }
             drop(texture);
         }
+        run(&d, DIRECT, |_| {});
+        crate::xs::untile_gpu::set_verify(0);
+        assert!(crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed) > verified, "gpu.untile_verify read untiles back");
+        assert_eq!(crate::xs::fill::MISMATCHED.load(std::sync::atomic::Ordering::Relaxed), 0, "and each matched the CPU untile");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
