@@ -70,6 +70,17 @@ pub enum Count {
     FillCpuOutOfOrder,
     FillCpuNoHeap,
     FillCpuOther,
+    /// The microseconds fills spent finding or opening the heap the GPU untile reads a texture through, and the times a
+    /// texture's heap was a different one from its last fill's (its first, or a new one: each a heap opened unless
+    /// another texture's covered it). Then fills the GPU finished, the microseconds from each one's submit to the submit
+    /// that found it done, and, from GPU timestamps, the microseconds its untile and its copies ran (logged as
+    /// milliseconds).
+    FillHeapUs,
+    FillHeapChanges,
+    FillFlights,
+    FillFlightUs,
+    FillGpuUntileUs,
+    FillGpuCopyUs,
     /// Presses and releases a `--input-script` gave the title.
     ScriptedInput,
     /// The microseconds submits spent bringing the mirrors of shader-visible heaps up to date (logged as
@@ -103,7 +114,7 @@ pub enum Count {
 
 const COUNTS: usize = Count::WritesRefused as usize + 1;
 /// The counters kept in microseconds and logged in milliseconds.
-const MICROS: [Count; 8] = [
+const MICROS: [Count; 12] = [
     Count::FillTakeUs,
     Count::FillUntileUs,
     Count::FillUs,
@@ -111,6 +122,10 @@ const MICROS: [Count; 8] = [
     Count::FillRecordUs,
     Count::FillFindUs,
     Count::FillAheadUs,
+    Count::FillHeapUs,
+    Count::FillFlightUs,
+    Count::FillGpuUntileUs,
+    Count::FillGpuCopyUs,
     Count::SyncUs,
 ];
 /// The counters kept in nanoseconds and logged in milliseconds.
@@ -151,6 +166,12 @@ const NAMES: [&str; COUNTS] = [
     "CPU-untiled out of section order",
     "CPU-untiled with no heap",
     "CPU-untiled for other reasons",
+    "ms finding heaps for fills",
+    "fill heaps changed",
+    "fills done",
+    "ms fills spent in flight",
+    "GPU ms untiling",
+    "GPU ms copying fills",
     "scripted inputs",
     "ms syncing descriptors",
     "slots remirrored for their resource",

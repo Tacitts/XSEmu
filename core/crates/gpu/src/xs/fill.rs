@@ -179,6 +179,54 @@ struct Flight {
     /// The heaps the GPU untile reads and the terms it reads them by.
     _chunks: Vec<Arc<Chunk>>,
     _tables: Vec<Arc<Tables>>,
+    /// When it was submitted, and while `gpu.activity` counts, its GPU timestamps: start, after the untile, end.
+    submitted: Instant,
+    stamps: Option<Stamps>,
+}
+
+/// A fill's three GPU timestamps, resolved into a readback buffer.
+struct Stamps {
+    _heap: ID3D12QueryHeap,
+    back: ID3D12Resource,
+}
+
+impl Stamps {
+    fn new(device: &ID3D12Device) -> windows::core::Result<Stamps> {
+        let desc = D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 3, NodeMask: 0 };
+        let mut heap: Option<ID3D12QueryHeap> = None;
+        // SAFETY: a valid description and out pointer.
+        unsafe { device.CreateQueryHeap(&desc, &mut heap)? };
+        let heap = heap.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        Ok(Stamps { _heap: heap, back: d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, 24, D3D12_RESOURCE_STATE_COPY_DEST)? })
+    }
+
+    /// Records timestamp `i`.
+    ///
+    /// # Safety
+    ///
+    /// `list` is recording.
+    unsafe fn stamp(&self, list: &ID3D12GraphicsCommandList, i: u32) {
+        // SAFETY: the caller's; the heap holds three.
+        unsafe { list.EndQuery(&self._heap, D3D12_QUERY_TYPE_TIMESTAMP, i) };
+        if i == 2 {
+            // SAFETY: as above; the readback buffer holds three.
+            unsafe { list.ResolveQueryData(&self._heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, &self.back, 0) };
+        }
+    }
+
+    /// The GPU microseconds untiling and copying, once the fill is done.
+    fn read(&self, frequency: u64) -> Option<(u64, u64)> {
+        let mut at: *mut c_void = std::ptr::null_mut();
+        let range = D3D12_RANGE { Begin: 0, End: 24 };
+        // SAFETY: a readback buffer of three timestamps the GPU is done with.
+        unsafe { self.back.Map(0, Some(&range), Some(&mut at)).ok()? };
+        // SAFETY: as above, mapped.
+        let t: [u64; 3] = unsafe { std::ptr::read_unaligned(at.cast()) };
+        // SAFETY: mapped above.
+        unsafe { self.back.Unmap(0, Some(&D3D12_RANGE::default())) };
+        let us = |a: u64, b: u64| b.saturating_sub(a).saturating_mul(1_000_000) / frequency.max(1);
+        Some((us(t[0], t[1]), us(t[1], t[2])))
+    }
 }
 
 /// A buffer in VRAM the GPU untile writes rows into, copied from into the textures.
@@ -208,6 +256,8 @@ struct Host {
     program: Option<Option<Program>>,
     /// The largest scratch buffer no fill in flight uses.
     spare: Option<Scratch>,
+    /// Timestamp heaps no fill in flight uses.
+    spare_stamps: Vec<Stamps>,
 }
 
 /// Which subresources of a texture a fill writes.
@@ -509,17 +559,31 @@ impl Host {
                 tiles: tiles.clone(),
                 program: None,
                 spare: None,
+                spare_stamps: Vec::new(),
             })
         }
     }
 
     fn retire(&mut self) {
+        use super::activity::{Count, add};
         // SAFETY: a valid fence.
         let done = unsafe { self.fence.GetCompletedValue() };
         let (done, flying): (Vec<Flight>, Vec<Flight>) = std::mem::take(&mut self.flights).into_iter().partition(|f| f.value <= done);
         self.flights = flying;
-        for s in done.into_iter().filter_map(|f| f.scratch) {
-            if self.spare.as_ref().is_none_or(|k| k.bytes < s.bytes) {
+        for f in done {
+            add(Count::FillFlights, 1);
+            add(Count::FillFlightUs, f.submitted.elapsed().as_micros() as u64);
+            if let Some(stamps) = f.stamps {
+                // SAFETY: a valid queue.
+                if let Some((untile, copy)) = stamps.read(unsafe { self.queue.GetTimestampFrequency() }.unwrap_or(0)) {
+                    add(Count::FillGpuUntileUs, untile);
+                    add(Count::FillGpuCopyUs, copy);
+                }
+                self.spare_stamps.push(stamps);
+            }
+            if let Some(s) = f.scratch
+                && self.spare.as_ref().is_none_or(|k| k.bytes < s.bytes)
+            {
                 self.spare = Some(s);
             }
         }
@@ -585,9 +649,9 @@ impl Host {
                     add(Count::FillCpuOther, footprints.len() as u64);
                     None
                 }
-                Some(_) => gpu_source(d, res, tracked, &surface, &footprints, &fills.tables)
-                    .inspect_err(|why| add(why.count(), footprints.len() as u64))
-                    .ok(),
+                Some(_) => {
+                    gpu_source(d, res, tracked, &surface, &fills.tables).inspect_err(|why| add(why.count(), footprints.len() as u64)).ok()
+                }
             };
             let total = if source.is_some() { &mut gpu_total } else { &mut cpu_total };
             for (_, f, rows) in &mut footprints {
@@ -610,15 +674,22 @@ impl Host {
         let upload = if cpu_total == 0 { None } else { Some(self.untile_on_cpu(device, &plans, cpu_total)?) };
         let recording = Instant::now();
         let scratch = if gpu_total == 0 { None } else { Some(self.scratch(device, gpu_total)?) };
+        let stamps = if super::activity::on() { self.spare_stamps.pop().or_else(|| Stamps::new(device).ok()) } else { None };
         // SAFETY: a valid device; the list records only resources alive until its flight retires.
         let (allocator, list) = unsafe {
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
             let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+            if let Some(s) = &stamps {
+                s.stamp(&list, 0);
+            }
             if let (Some(program), Some(scratch)) = (&program, &scratch) {
                 let dispatches = untile_on_gpu(&list, program, &scratch.buffer, &plans);
                 add(Count::FillGpuUntiles, dispatches);
                 #[cfg(test)]
                 fills.gpu_untiled.fetch_add(dispatches, Ordering::Relaxed);
+            }
+            if let Some(s) = &stamps {
+                s.stamp(&list, 1);
             }
             for (r, states, _, footprints, source) in &plans {
                 let host = r.inner.host();
@@ -647,6 +718,9 @@ impl Host {
                     list.ResourceBarrier(&back);
                 }
             }
+            if let Some(s) = &stamps {
+                s.stamp(&list, 2);
+            }
             list.Close()?;
             self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
             self.value += 1;
@@ -666,6 +740,8 @@ impl Host {
             _textures: textures,
             _chunks: sources.clone().map(|s| s.chunk.clone()).collect(),
             _tables: sources.map(|s| s.tables.clone()).collect(),
+            submitted: Instant::now(),
+            stamps,
         });
         Ok(())
     }
@@ -781,16 +857,17 @@ impl Fallback {
     }
 }
 
-/// Where the GPU untile reads `r`, a texture laid out as `surface`, to fill `footprints`: the host heap over the bytes
-/// of the texture those subresources sit in, when one run of one heap with a buffer over it holds them all (a section's
-/// in order, or an allocation's), and the terms of its description, made once and shared. Why not, when it stays on the
-/// CPU.
+/// Where the GPU untile reads `r`, a texture laid out as `surface`: the host heap over all its bytes, when one run of one
+/// heap with a buffer over it holds them (a section's in order, or an allocation's), kept open while the texture lives so
+/// its refills find it, and the terms of its description, made once and shared. Why not, when it stays on the CPU.
+///
+/// The heap covers the whole texture, not only the subresources a fill copies: a heap over each fill's bytes was a new
+/// heap at most refills, opened and released again, and that churn stalled the fill queue (run 519).
 fn gpu_source(
     d: &Device,
     r: &Resource,
     tracked: &Tracked,
     surface: &Surface,
-    footprints: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, Rows)],
     shared: &Mutex<HashMap<[u64; 11], Weak<Tables>>>,
 ) -> Result<Source, Fallback> {
     if r.desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
@@ -813,11 +890,7 @@ fn gpu_source(
         })
         .clone()
         .ok_or(Fallback::NoTerms)?;
-    let spans: Vec<Range<u64>> = footprints.iter().filter_map(|(_, _, rows)| span(surface, rows.slice, rows.mip)).collect();
-    let (Some(from), Some(end)) = (spans.iter().map(|s| s.start).min(), spans.iter().map(|s| s.end).max()) else {
-        return Err(Fallback::NoTerms);
-    };
-    let (address, bytes) = (r.address + from, end - from);
+    let (address, bytes) = (r.address, surface.size());
     let in_sections = !xsemu_memory::sections::within(address, bytes).is_empty();
     if in_sections && xsemu_memory::sections::backing(address, bytes).is_none() {
         return Err(match xsemu_memory::sections::views(address, bytes) {
@@ -829,10 +902,17 @@ fn gpu_source(
     if !in_sections && tracked.no_heap.load(Ordering::Relaxed) {
         return Err(Fallback::NoHeap);
     }
-    match d.chunks.open(&d.gpu.device, &d.bindless, address, bytes) {
+    let opening = Instant::now();
+    let opened = d.chunks.open(&d.gpu.device, &d.bindless, address, bytes);
+    super::activity::add(super::activity::Count::FillHeapUs, opening.elapsed().as_micros() as u64);
+    match opened {
         Ok((chunk, into)) if chunk.raw().is_some() => {
-            *tracked.chunk.lock().unwrap_or_else(|e| e.into_inner()) = Some(chunk.clone());
-            Ok(Source { chunk, into, read: from..end, tables })
+            let mut held = tracked.chunk.lock().unwrap_or_else(|e| e.into_inner());
+            if !held.as_ref().is_some_and(|h| Arc::ptr_eq(h, &chunk)) {
+                super::activity::add(super::activity::Count::FillHeapChanges, 1);
+                *held = Some(chunk.clone());
+            }
+            Ok(Source { chunk, into, read: 0..bytes, tables })
         }
         _ => {
             if !in_sections {
