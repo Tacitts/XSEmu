@@ -999,8 +999,8 @@ mod resources {
     }
 
     /// The GPU untile fills a placed texture as the CPU untile would: every subresource of textures of 1-, 2-, 4- and
-    /// 16-byte elements and block-compressed ones, from bytes that differ everywhere, on a device of its own that untiles
-    /// on the GPU.
+    /// 16-byte elements and block-compressed ones, from bytes that differ everywhere in an allocation the host holds
+    /// open as a heap, on a device of its own that untiles on the GPU.
     #[test]
     fn the_gpu_untile_fills_every_subresource_as_the_cpu_untile_does() {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -1010,12 +1010,6 @@ mod resources {
         let Some(d) = crate::xs::entry::tests::private_device() else { return };
         // SAFETY: a device of ours.
         let dev = &unsafe { crate::xs::com::downcast::<crate::xs::device::Device>(d.as_raw()) }.unwrap().inner;
-        let mut probe = xsemu_memory::Region::reserve(None, 0x10000, xsemu_telemetry::Owner::TitleGraphics).unwrap();
-        probe.commit(0, 0x10000, xsemu_memory::Protect::ReadWrite).unwrap();
-        if dev.chunks.open(&dev.gpu.device, &dev.bindless, probe.base(), 8).is_err() {
-            skip("this host's D3D12 cannot open title memory as a heap");
-            return;
-        }
         dev.fills.force_gpu.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::xs::untile_gpu::set_verify(1);
         let verified = crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed);
@@ -1056,6 +1050,12 @@ mod resources {
             for (i, b) in tiled.iter_mut().enumerate() {
                 *b = (i ^ (i >> 8) ^ (i >> 16)).wrapping_mul(31) as u8;
             }
+            // Opened as a heap before the texture is placed, as an allocation holding a placed buffer is: write
+            // tracking arms a texture's pages read-only, and the host opens no heap over armed pages.
+            let Ok(_heap) = dev.chunks.open(&dev.gpu.device, &dev.bindless, region.base(), 8) else {
+                skip("this host's D3D12 cannot open title memory as a heap");
+                return;
+            };
             let desc = D3D12_RESOURCE_DESC {
                 Width: width.into(),
                 Height: height,
@@ -1116,7 +1116,12 @@ mod resources {
                 transition(l, &texture, 0x800, 0x80);
             });
             let untiled = dev.fills.gpu_untiled.load(std::sync::atomic::Ordering::Relaxed) - before;
-            assert_eq!(untiled, u64::from(count), "format {format}: every subresource untiled on the GPU");
+            assert_eq!(
+                untiled,
+                u64::from(count),
+                "format {format}: every subresource untiled on the GPU; left on the CPU: {:?}",
+                crate::xs::fill::CPU_WHY.lock().unwrap()
+            );
             // SAFETY: a mapped readback buffer the GPU is done with.
             let got = unsafe { std::slice::from_raw_parts(map(&back), total as usize) };
             let mut want = vec![0u8; total as usize];
@@ -1140,8 +1145,76 @@ mod resources {
             drop(texture);
         }
         run(&d, DIRECT, |_| {});
-        crate::xs::untile_gpu::set_verify(0);
         assert!(crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed) > verified, "gpu.untile_verify read untiles back");
+
+        // Two textures filled by one submit: gpu.untile_verify checks each of them.
+        let verified = crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed);
+        let size = 0x10000;
+        let desc = D3D12_RESOURCE_DESC {
+            Width: 64,
+            Height: 64,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT(28),
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+            ..target(1)
+        };
+        let place: unsafe extern "system" fn(
+            *mut c_void,
+            u64,
+            *const D3D12_RESOURCE_DESC,
+            u32,
+            *const c_void,
+            *const Guid,
+            *mut *mut c_void,
+        ) -> Hresult = call(d.as_raw(), "CreatePlacedResourceX");
+        let placed: Vec<_> = (0..2)
+            .map(|_| {
+                let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+                region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+                let heap = dev.chunks.open(&dev.gpu.device, &dev.bindless, region.base(), 8).unwrap();
+                let mut out = std::ptr::null_mut();
+                // SAFETY: CreatePlacedResourceX's shape, on memory we own, in PIXEL_SHADER_RESOURCE.
+                let texture =
+                    take(unsafe { place(d.as_raw(), region.base(), &desc, 0x80, std::ptr::null(), &IID_RESOURCE, &mut out) }, out);
+                (region, heap, texture)
+            })
+            .collect();
+        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut total = 0u64;
+        // SAFETY: one footprint for one subresource.
+        unsafe {
+            dev.gpu.device.GetCopyableFootprints(
+                &host_resource(&placed[0].2).GetDesc(),
+                0,
+                1,
+                0,
+                Some(&mut footprint),
+                None,
+                None,
+                Some(&mut total),
+            )
+        };
+        let stride = total.next_multiple_of(512);
+        let back = resources::committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(stride * 2), 0x400);
+        run(&d, DIRECT, |l| {
+            let copy: unsafe extern "system" fn(*mut c_void, *const Location, u32, u32, u32, *const Location, *const c_void) =
+                call(l.as_raw(), "CopyTextureRegion");
+            for (i, (.., texture)) in placed.iter().enumerate() {
+                transition(l, texture, 0x80, 0x800);
+                let src =
+                    Location { resource: texture.as_raw(), kind: 0, pad: 0, footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default() };
+                let into = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: stride * i as u64, ..footprint };
+                let dst = Location { resource: back.as_raw(), kind: 1, pad: 0, footprint: into };
+                // SAFETY: CopyTextureRegion's shape.
+                unsafe { copy(l.as_raw(), &dst, 0, 0, 0, &src, std::ptr::null()) };
+                transition(l, texture, 0x800, 0x80);
+            }
+        });
+        run(&d, DIRECT, |_| {});
+        drop(placed);
+        crate::xs::untile_gpu::set_verify(0);
+        assert_eq!(crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed) - verified, 2, "both textures of one fill checked");
         assert_eq!(crate::xs::fill::MISMATCHED.load(std::sync::atomic::Ordering::Relaxed), 0, "and each matched the CPU untile");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
@@ -6678,8 +6751,13 @@ mod page_pools {
             assert_eq!(handle, POOL);
             assert_eq!(register2(d.as_raw(), POOL + 16 * PAGE, 4, 1, &mut handle), S_OK);
             assert_eq!(handle, POOL + 16 * PAGE);
+            device(&d).fills.keep_pool(POOL, 4);
+            device(&d).fills.keep_pool(POOL + 16 * PAGE, 4);
             assert_eq!(unregister(d.as_raw(), POOL), S_OK);
+            assert_eq!(device(&d).fills.pools_kept(), [POOL + 16 * PAGE], "the GPU untile's windows over a pool go with it");
             assert_eq!(unregister(d.as_raw(), POOL), E_INVALIDARG);
+            assert_eq!(register(d.as_raw(), POOL + 16 * PAGE, 8, &mut handle), S_OK);
+            assert!(device(&d).fills.pools_kept().is_empty(), "and with a pool registered again over it");
             assert_eq!(unregister(d.as_raw(), POOL + 16 * PAGE), S_OK);
         }
     }

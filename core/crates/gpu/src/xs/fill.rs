@@ -184,14 +184,15 @@ struct Flight {
     stamps: Option<Stamps>,
     /// The page tables its paged untiles read.
     _page_tables: Option<(ID3D12Resource, Charge)>,
-    /// Under `gpu.untile_verify`, one GPU untile read back to compare with the CPU's.
-    verify: Option<Verify>,
+    /// Under `gpu.untile_verify`, the GPU untiles read back to compare with the CPU's.
+    verify: Vec<Verify>,
 }
 
 /// A texture the GPU untiled, read back from the scratch buffer, and what the CPU untile made of the same bytes
 /// (`gpu.untile_verify`).
 struct Verify {
     back: ID3D12Resource,
+    _charge: Charge,
     /// The scratch buffer's bytes read back: where they start, and how many.
     base: u64,
     len: u64,
@@ -218,13 +219,19 @@ const LOGGED_MISMATCHES: u32 = 8;
 static UNTILES_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Verify {
-    /// For `gpu.untile_verify`, one in every `every` textures the GPU untiles: a readback buffer for its rows in the
-    /// scratch buffer and the CPU untile of its bytes as they are now.
-    fn pick(device: &ID3D12Device, plans: &[Planned], every: u32) -> Option<Verify> {
-        let pick = plans
+    /// For `gpu.untile_verify`, one in every `every` textures the GPU untiles, across fills: each one's readback buffer
+    /// for its rows in the scratch buffer and the CPU untile of its bytes as they are now.
+    fn pick(device: &ID3D12Device, plans: &[Planned], every: u32) -> Vec<Verify> {
+        plans
             .iter()
-            .find(|(.., source)| source.is_some() && UNTILES_SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(u64::from(every)))?;
-        let (r, _, surface, footprints, source) = pick;
+            .filter(|(.., source)| source.is_some() && UNTILES_SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(u64::from(every)))
+            .filter_map(|plan| Verify::new(device, plan))
+            .collect()
+    }
+
+    /// A readback buffer for the rows the GPU untiles of `plan`'s texture, and the CPU untile of its bytes.
+    fn new(device: &ID3D12Device, plan: &Planned) -> Option<Verify> {
+        let (r, _, surface, footprints, source) = plan;
         let base = footprints.iter().map(|(_, f, _)| f.Offset).min()?;
         let end = footprints
             .iter()
@@ -244,6 +251,7 @@ impl Verify {
         let back = d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, len, D3D12_RESOURCE_STATE_COPY_DEST).ok()?;
         Some(Verify {
             back,
+            _charge: charge(Owner::GpuStaging, Domain::Ram, len),
             base,
             len,
             want,
@@ -305,6 +313,7 @@ impl Verify {
 struct Stamps {
     _heap: ID3D12QueryHeap,
     back: ID3D12Resource,
+    _charge: Charge,
 }
 
 impl Stamps {
@@ -314,7 +323,8 @@ impl Stamps {
         // SAFETY: a valid description and out pointer.
         unsafe { device.CreateQueryHeap(&desc, &mut heap)? };
         let heap = heap.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-        Ok(Stamps { _heap: heap, back: d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, 24, D3D12_RESOURCE_STATE_COPY_DEST)? })
+        let back = d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, 24, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        Ok(Stamps { _heap: heap, back, _charge: charge(Owner::GpuStaging, Domain::Ram, 24) })
     }
 
     /// Records timestamp `i`.
@@ -443,6 +453,24 @@ impl Default for Fills {
 }
 
 impl Fills {
+    /// `RegisterPagePoolX` and `UnregisterPagePoolX`: the windows the GPU untile kept over the pool at `base` close,
+    /// once the fills in flight that read through them are done.
+    pub fn forget_pool(&self, base: u64) {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).remove(&base);
+    }
+
+    /// Tests: keeps the pool of `pages` at `base` as a fill reading through it would.
+    #[cfg(test)]
+    pub(super) fn keep_pool(&self, base: u64, pages: u64) {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).insert(base, Pool::new(base, pages));
+    }
+
+    /// Tests: the pools kept, by base.
+    #[cfg(test)]
+    pub(super) fn pools_kept(&self) -> Vec<u64> {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    }
+
     /// Every page written since this device's last submit: those still in the write watch, taken for every device in
     /// the same step, and those another device took meanwhile.
     fn take_written(&self) -> BTreeSet<u64> {
@@ -635,7 +663,7 @@ impl Host {
         for f in done {
             add(Count::FillFlights, 1);
             add(Count::FillFlightUs, f.submitted.elapsed().as_micros() as u64);
-            if let Some(v) = &f.verify {
+            for v in &f.verify {
                 v.check();
             }
             if let Some(stamps) = f.stamps {
@@ -696,6 +724,10 @@ impl Host {
         #[cfg(not(test))]
         let on = untile_gpu::on();
         let program = if on { self.program(device) } else { None };
+        #[cfg(test)]
+        if on && program.is_none() {
+            CPU_WHY.lock().unwrap_or_else(|e| e.into_inner()).push("no untile program".into());
+        }
         let mut plans = Vec::new();
         let (mut cpu_total, mut gpu_total) = (0u64, 0u64);
         for (r, want) in textures {
@@ -714,7 +746,13 @@ impl Host {
                     add(Count::FillCpuOther, footprints.len() as u64);
                     None
                 }
-                Some(_) => gpu_source(d, res, tracked, &surface, fills).inspect_err(|why| add(why.count(), footprints.len() as u64)).ok(),
+                Some(_) => gpu_source(d, res, tracked, &surface, fills)
+                    .inspect_err(|why| {
+                        add(why.count(), footprints.len() as u64);
+                        #[cfg(test)]
+                        CPU_WHY.lock().unwrap_or_else(|e| e.into_inner()).push(format!("texture at {:#x}: {why:?}", res.address));
+                    })
+                    .ok(),
             };
             let total = if source.is_some() { &mut gpu_total } else { &mut cpu_total };
             for (_, f, rows) in &mut footprints {
@@ -752,7 +790,7 @@ impl Host {
             .collect();
         let page_tables = if words.is_empty() { None } else { Some(upload_words(device, &words)?) };
         let every = untile_gpu::verify_every();
-        let verify = if every != 0 && scratch.is_some() { Verify::pick(device, &plans, every) } else { None };
+        let verify = if every != 0 && scratch.is_some() { Verify::pick(device, &plans, every) } else { Vec::new() };
         // SAFETY: a valid device; the list records only resources alive until its flight retires.
         let (allocator, list) = unsafe {
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
@@ -766,7 +804,7 @@ impl Host {
                 add(Count::FillGpuUntiles, dispatches);
                 #[cfg(test)]
                 fills.gpu_untiled.fetch_add(dispatches, Ordering::Relaxed);
-                if let Some(v) = &verify {
+                for v in &verify {
                     list.CopyBufferRegion(&v.back, 0, &scratch.buffer, v.base, v.len);
                 }
             }
@@ -1123,6 +1161,10 @@ fn pooled(d: &Device, fills: &Fills, address: u64, bytes: u64) -> Result<(Vec<Wi
     Ok((windows, entries))
 }
 
+/// Tests: why textures a forced GPU untile left on the CPU.
+#[cfg(test)]
+pub(super) static CPU_WHY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// Why a texture a fill copies stays on the CPU untile, counted by subresource.
 #[derive(Clone, Copy, Debug)]
 enum Fallback {
@@ -1215,7 +1257,12 @@ fn gpu_source(d: &Device, r: &Resource, tracked: &Tracked, surface: &Surface, fi
             }
             Ok(Source { windows: vec![(chunk, into)], read: 0..bytes, tables, paged: None })
         }
-        _ => {
+        _other => {
+            #[cfg(test)]
+            CPU_WHY.lock().unwrap_or_else(|e| e.into_inner()).push(match &_other {
+                Err(e) => format!("texture at {address:#x}: no heap: {e}"),
+                Ok(_) => format!("texture at {address:#x}: a heap with no buffer over it"),
+            });
             if !in_sections {
                 tracked.no_heap.store(true, Ordering::Relaxed);
             }
