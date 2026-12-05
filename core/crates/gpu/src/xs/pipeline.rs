@@ -390,13 +390,9 @@ impl PipelineState {
                 named_when_built(built, &self.name);
             }
             if !compile::is_lazy()
-                && let (Some(order), Some(recipe)) = (record::order(), self.recipe.clone())
+                && let Some(recipe) = &self.recipe
             {
-                // built at creation: recorded at its first bind all the same, off the title's thread
-                drop(Pending::make(Need::Bound, move || {
-                    let _scope = owner_scope(Owner::GpuObjects);
-                    note(Some(order), &recipe, &[]);
-                }));
+                note(recipe, &[]);
             }
         }
         if !self.device.inner.raytracing && self.traces_rays() {
@@ -455,10 +451,9 @@ impl PipelineState {
     fn build_later(&self, shape: Shape) -> Pending<Result<Built, Refusal>> {
         let device = self.device.clone();
         let recipe = self.recipe.clone().expect("only the tests' pipelines have no recipe, and they are built");
-        let order = record::order();
+        note(&recipe, &shape);
         let pending = Pending::make(Need::Bound, move || {
             let _scope = owner_scope(Owner::GpuObjects);
-            note(order, &recipe, &shape);
             let built = build(&device, &recipe, false, &shape);
             if let Err((compile::RAYS_OFF, _)) = &built {
                 rays_off();
@@ -478,9 +473,15 @@ impl PipelineState {
     }
 }
 
-/// Records `recipe` built for `shape` in the pipeline record at `order`, the place its first bind took.
-fn note(order: Option<u64>, recipe: &Recipe, shape: &[Known]) {
-    let Some(order) = order else { return };
+/// Records `recipe` built for `shape` in the pipeline record, where one is open, at the place of the bind that asks for
+/// the build: written on the record's own thread, so a build still queued when the title stops is recorded all the same.
+fn note(recipe: &Recipe, shape: &[Known]) {
+    let Some(order) = record::order() else { return };
+    let (recipe, shape) = (recipe.clone(), shape.to_vec());
+    record::later(move || write_note(order, &recipe, &shape));
+}
+
+fn write_note(order: u64, recipe: &Recipe, shape: &[Known]) {
     let of = match recipe {
         Recipe::Compute { program, threads } => {
             let Some(program) = program.recorded() else { return };

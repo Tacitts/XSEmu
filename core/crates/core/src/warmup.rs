@@ -206,7 +206,13 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     };
     let Some(id) = package.folder_id() else { return nothing("the package names no title id to keep a record under") };
     let record_scope = owner_scope(Owner::GpuObjects);
-    let record = match Record::read(&xsemu_gpu::xs::record::path(&sandbox, id)) {
+    let path = xsemu_gpu::xs::record::path(&sandbox, id);
+    // a static sampler first placed here (its pipeline's run stopped before building it) is recorded, so the next run
+    // places it where its translation here did
+    if let Err(e) = xsemu_gpu::xs::record::open(Some(path.clone())) {
+        eprintln!("xsemu-core: warm-up: the pipeline record can't be added to: {e}; samplers placed here aren't recorded");
+    }
+    let record = match Record::read(&path) {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
     };
