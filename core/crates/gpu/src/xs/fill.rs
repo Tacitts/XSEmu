@@ -184,6 +184,175 @@ struct Flight {
     stamps: Option<Stamps>,
     /// The page tables its paged untiles read.
     _page_tables: Option<(ID3D12Resource, Charge)>,
+    /// Under `gpu.untile_verify`, the GPU untiles read back to compare with the CPU's.
+    verify: Vec<Verify>,
+}
+
+/// A texture the GPU untiled, read back from the scratch buffer, and what the CPU untile made of the same bytes
+/// (`gpu.untile_verify`).
+struct Verify {
+    back: ID3D12Resource,
+    _charge: Charge,
+    /// The scratch buffer's bytes read back: where they start, and how many.
+    base: u64,
+    len: u64,
+    want: Vec<u8>,
+    /// The title's bytes the CPU untiled `want` from.
+    tiled: Vec<u8>,
+    /// Each subresource: its index and rows, offsets from `base`.
+    subresources: Vec<(u32, Rows)>,
+    /// The texture, for the log: its address, description and whether it was read through a page table.
+    address: u64,
+    desc: D3D12_RESOURCE_DESC,
+    paged: bool,
+}
+
+/// What [`Verify::changed`] found of a texture's title bytes read again.
+#[derive(Clone, Copy, Default)]
+struct Changed {
+    bytes: usize,
+    pages: usize,
+    unreadable: usize,
+}
+
+/// Tests: subresources `gpu.untile_verify` found matching and differing.
+#[cfg(test)]
+pub(super) static VERIFIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(super) static MISMATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Mismatches logged so far, of [`LOGGED_MISMATCHES`] at most.
+static MISMATCHES_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const LOGGED_MISMATCHES: u32 = 8;
+
+/// GPU untiles counted for `gpu.untile_verify`'s one in N.
+static UNTILES_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Verify {
+    /// For `gpu.untile_verify`, one in every `every` textures the GPU untiles, across fills: each one's readback buffer
+    /// for its rows in the scratch buffer and the CPU untile of its bytes as they are now.
+    fn pick(device: &ID3D12Device, plans: &[Planned], every: u32) -> Vec<Verify> {
+        plans
+            .iter()
+            .filter(|(.., source)| source.is_some() && UNTILES_SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(u64::from(every)))
+            .filter_map(|plan| Verify::new(device, plan))
+            .collect()
+    }
+
+    /// A readback buffer for the rows the GPU untiles of `plan`'s texture, and the CPU untile of its bytes.
+    fn new(device: &ID3D12Device, plan: &Planned) -> Option<Verify> {
+        let (r, _, surface, footprints, source) = plan;
+        let base = footprints.iter().map(|(_, f, _)| f.Offset).min()?;
+        let end = footprints
+            .iter()
+            .map(|(_, f, rows)| f.Offset + u64::from(f.Footprint.RowPitch) * u64::from(rows.rows.saturating_sub(1)) + rows.row_bytes as u64)
+            .max()?;
+        let len = end - base;
+        let tiled = readable_spans(r.inner.address, surface.size(), std::iter::once(0..surface.size()).collect());
+        let mut want = vec![0u8; len as usize];
+        let mut subresources = Vec::new();
+        for (i, f, rows) in footprints {
+            let rows = Rows { offset: (f.Offset - base) as usize, ..*rows };
+            if !untile::untile(surface, &tiled, &rows, &mut want) {
+                return None;
+            }
+            subresources.push((*i, rows));
+        }
+        let back = d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, len, D3D12_RESOURCE_STATE_COPY_DEST).ok()?;
+        Some(Verify {
+            back,
+            _charge: charge(Owner::GpuStaging, Domain::Ram, 2 * len + tiled.len() as u64),
+            base,
+            len,
+            want,
+            tiled,
+            subresources,
+            address: r.inner.address,
+            desc: r.inner.desc,
+            paged: source.as_ref().is_some_and(|s| s.paged.is_some()),
+        })
+    }
+
+    /// The title's bytes under the texture read again, 4 KiB at a time: how many differ from those the CPU untiled and
+    /// in how many pages, and the pages that can't be read any more.
+    fn changed(&self) -> Changed {
+        let mut changed = Changed::default();
+        let mut now = [0u8; 0x1000];
+        for (i, was) in self.tiled.chunks(0x1000).enumerate() {
+            let now = &mut now[..was.len()];
+            let at = self.address + i as u64 * 0x1000;
+            // SAFETY: copies `now.len()` bytes of this process into `now`; the call fails instead of faulting where a
+            // page can't be read.
+            if unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const c_void, now.as_mut_ptr().cast(), now.len(), None) }.is_err() {
+                changed.unreadable += 1;
+                continue;
+            }
+            let n = now.iter().zip(was).filter(|(a, b)| a != b).count();
+            changed.bytes += n;
+            changed.pages += usize::from(n != 0);
+        }
+        changed
+    }
+
+    /// Compares the rows read back with the CPU's once the fill is done: the subresources that match and those that
+    /// don't, the first few of those logged.
+    fn check(&self) {
+        use super::activity::{Count, add};
+        let mut at: *mut c_void = std::ptr::null_mut();
+        let range = D3D12_RANGE { Begin: 0, End: self.len as usize };
+        // SAFETY: a readback buffer of `len` bytes the GPU is done with.
+        if unsafe { self.back.Map(0, Some(&range), Some(&mut at)) }.is_err() {
+            return;
+        }
+        // SAFETY: mapped above, `len` bytes.
+        let got = unsafe { std::slice::from_raw_parts(at.cast::<u8>(), self.len as usize) };
+        let mut changed = None;
+        for (i, rows) in &self.subresources {
+            let differs = (0..rows.rows as usize).find_map(|y| {
+                let row = rows.offset + y * rows.pitch..rows.offset + y * rows.pitch + rows.row_bytes;
+                let x = got.get(row.clone())?.iter().zip(&self.want[row]).position(|(a, b)| a != b)?;
+                Some((y, x))
+            });
+            #[cfg(test)]
+            if differs.is_none() { &VERIFIED } else { &MISMATCHED }.fetch_add(1, Ordering::Relaxed);
+            match differs {
+                None => add(Count::FillVerified, 1),
+                Some((y, x)) => {
+                    add(Count::FillVerifyMismatches, 1);
+                    let Changed { bytes, pages, unreadable } = *changed.get_or_insert_with(|| self.changed());
+                    if bytes == 0 && unreadable == 0 {
+                        add(Count::FillVerifyUnchanged, 1);
+                    }
+                    if MISMATCHES_LOGGED.fetch_add(1, Ordering::Relaxed) < LOGGED_MISMATCHES {
+                        let d = &self.desc;
+                        eprintln!(
+                            "xsemu-core: d3d12_xs: texture fills: the GPU untile differs from the CPU's: texture at {:#x}, format {}, {}x{}, {} slices, {} mips, {}, subresource {i} (mip {}, slice {}), first at row {y}, byte {x}; {}",
+                            self.address,
+                            d.Format.0,
+                            d.Width,
+                            d.Height,
+                            d.DepthOrArraySize,
+                            d.MipLevels,
+                            if self.paged { "through its pool's windows" } else { "read in place" },
+                            rows.mip,
+                            rows.slice,
+                            match (bytes, unreadable) {
+                                (0, 0) => "its title bytes, read again after the fill, hadn't changed since the CPU's read".to_string(),
+                                (0, _) => format!(
+                                    "its title bytes, read again after the fill, hadn't changed where they could be, but {unreadable} of its pages couldn't be read"
+                                ),
+                                _ => format!(
+                                    "{bytes} of its title bytes, in {pages} pages, changed after the CPU's read ({unreadable} pages couldn't be read again)"
+                                ),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        // SAFETY: mapped above.
+        unsafe { self.back.Unmap(0, Some(&D3D12_RANGE::default())) };
+    }
 }
 
 /// A fill's three GPU timestamps, resolved into a readback buffer.
@@ -540,6 +709,9 @@ impl Host {
         for f in done {
             add(Count::FillFlights, 1);
             add(Count::FillFlightUs, f.submitted.elapsed().as_micros() as u64);
+            for v in &f.verify {
+                v.check();
+            }
             if let Some(stamps) = f.stamps {
                 // SAFETY: a valid queue.
                 if let Some((untile, copy)) = stamps.read(unsafe { self.queue.GetTimestampFrequency() }.unwrap_or(0)) {
@@ -663,6 +835,8 @@ impl Host {
             })
             .collect();
         let page_tables = if words.is_empty() { None } else { Some(upload_words(device, &words)?) };
+        let every = untile_gpu::verify_every();
+        let verify = if every != 0 && scratch.is_some() { Verify::pick(device, &plans, every) } else { Vec::new() };
         // SAFETY: a valid device; the list records only resources alive until its flight retires.
         let (allocator, list) = unsafe {
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
@@ -676,6 +850,9 @@ impl Host {
                 add(Count::FillGpuUntiles, dispatches);
                 #[cfg(test)]
                 fills.gpu_untiled.fetch_add(dispatches, Ordering::Relaxed);
+                for v in &verify {
+                    list.CopyBufferRegion(&v.back, 0, &scratch.buffer, v.base, v.len);
+                }
             }
             if let Some(s) = &stamps {
                 s.stamp(&list, 1);
@@ -732,6 +909,7 @@ impl Host {
             submitted: Instant::now(),
             stamps,
             _page_tables: page_tables,
+            verify,
         });
         Ok(())
     }

@@ -176,7 +176,15 @@ pub const SETTINGS: &[Def] = &[
         group: "GPU",
         label: "Untile textures on the GPU",
         help: "A texture filled from title memory is untiled by a compute program reading the title's bytes in place, where one host heap holds them all and it is a 2D colour texture, instead of read and untiled on the title's thread. Volumes and the rest stay on the CPU.",
-        kind: Kind::Bool { default: false },
+        kind: Kind::Bool { default: true },
+        apply: Apply::Live,
+    },
+    Def {
+        id: "gpu.untile_verify",
+        group: "GPU",
+        label: "Check GPU untiles",
+        help: "Diagnostics: one in every this many textures the GPU untiles is read back and compared with the CPU untile of the same bytes, counted in gpu.activity, the first few that differ logged with their format, size and subresource. 0 checks none.",
+        kind: Kind::Int { min: 0, max: 4096, default: 0, unit: "textures" },
         apply: Apply::Live,
     },
     Def {
@@ -184,7 +192,7 @@ pub const SETTINGS: &[Def] = &[
         group: "GPU",
         label: "Untile pooled textures on the GPU",
         help: "With gpu.untile_on_gpu, a texture whose pages are a page pool's mapped out of order is untiled on the GPU through a page table over windows of the pool: one over the whole pool, or 2 MiB windows opened as its pages are used where a whole window would commit more than 16 MiB the title hasn't. Off, such textures are untiled on the CPU.",
-        kind: Kind::Bool { default: false },
+        kind: Kind::Bool { default: true },
         apply: Apply::Live,
     },
     Def {

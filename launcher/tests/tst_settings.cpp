@@ -158,6 +158,8 @@ void TestSettings::runCommandLine()
     QVERIFY(!on.contains(QStringLiteral("XCL_STORE")));
     QVERIFY(!on.contains(QStringLiteral("XCL_FULL_DUMP")));
     QCOMPARE(WarmupController::warmupArguments(true), (QStringList{QStringLiteral("warm-up"), QStringLiteral("--full"), QStringLiteral("--progress-json")}));
+    QCOMPARE(WarmupController::checkArguments(QStringLiteral("D:/Games/T")),
+             (QStringList{QStringLiteral("warm-up"), QStringLiteral("--check"), QStringLiteral("--progress-json"), QDir::toNativeSeparators(QStringLiteral("D:/Games/T"))}));
     QCOMPARE(WarmupController::warmupArguments(false, QStringLiteral("D:/Games/T"), QStringLiteral("D:/xcl/T/core-settings.toml")),
              (QStringList{QStringLiteral("warm-up"), QStringLiteral("--progress-json"), QStringLiteral("--settings"),
                           QDir::toNativeSeparators(QStringLiteral("D:/xcl/T/core-settings.toml")), QDir::toNativeSeparators(QStringLiteral("D:/Games/T"))}));

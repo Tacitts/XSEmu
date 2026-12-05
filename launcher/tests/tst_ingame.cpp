@@ -60,6 +60,7 @@ private slots:
     void crashScreen();
     void xsemuWarmupIsOff();
     void warmupFailureOffersContinueAndPlay();
+    void playOffersAWarmUpWhileTheRecordHoldsUnwarmedPipelines();
     void consolePresetPinnedForDexNom();
     void actionBarFitsTheSmallestWindow();
     void aCompactButtonKeepsItsLabelInTheTooltip();
@@ -327,6 +328,29 @@ void TestInGame::xsemuWarmupIsOff()
 
     m_s->settings.setXsemuWarmup(true);
     QVERIFY(LaunchErrors::shadersCold(*m_s, garden));
+}
+
+// XSEmu Core's warm-up --check decides Play's question once it has answered: asked while the game's
+// pipeline record holds pipelines no warm-up built on this PC, not once none are left.
+void TestInGame::playOffersAWarmUpWhileTheRecordHoldsUnwarmedPipelines()
+{
+    const Game garden = fixtureGame(QStringLiteral("Signal Garden"));
+    QTRY_VERIFY_WITH_TIMEOUT(m_s->library.game(garden.titleId()).isValid(), 10000);
+    m_s->settings.setXsemuWarmup(true);
+    QVERIFY(!m_s->warmup.unwarmed(garden.titleId()));
+
+    qputenv("FAKE_XSEMU_UNWARMED", "12");
+    m_s->warmup.check(garden);
+    QTRY_COMPARE_WITH_TIMEOUT(m_s->warmup.unwarmed(garden.titleId()).value_or(-1), qint64(12), 10000);
+    QVERIFY(LaunchErrors::shadersCold(*m_s, garden));
+
+    qputenv("FAKE_XSEMU_UNWARMED", "0");
+    QTRY_VERIFY_WITH_TIMEOUT((m_s->warmup.check(garden), m_s->warmup.unwarmed(garden.titleId()) == qint64(0)), 10000);
+    qunsetenv("FAKE_XSEMU_UNWARMED");
+    QVERIFY(!LaunchErrors::shadersCold(*m_s, garden));
+    bool played = false;
+    LaunchErrors::confirmPlay(m_w.get(), *m_s, garden, [&] { played = true; }, [] {});
+    QVERIFY(played);
 }
 
 // A warm-up that failed leaves the page usable: what is left is named, Continue continues that pass,

@@ -386,6 +386,9 @@ bool LaunchErrors::shadersCold(Services& s, const Game& game)
     const RunnerSpec* runner = s.emulator.runnerFor(game);
     if (!runner || !runner->speaksCoreProtocol())
         return false; // a runner keeps its own cache; its pre-cache is optional
+    // XSEmu Core builds what the game's runs recorded: cold while its last check found some no warm-up built
+    if (const std::optional<qint64> unwarmed = s.warmup.unwarmed(game.titleId()))
+        return *unwarmed > 0;
     switch (shownShaderState(s.settings, game.titleId(), s.settings.recentWarmups(), s.shaderCache.snapshot())) {
     case TitleShaderState::NeverWarmed:
     case TitleShaderState::LastRunIncomplete:
@@ -415,7 +418,8 @@ void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, s
     auto* d = new Dialog(window, 460);
     begin(d, QStringLiteral("bolt"), Theme::Tone::Warning, QStringLiteral("Warm up %1 first?").arg(game.title()));
     QString why;
-    switch (state) {
+    const std::optional<qint64> unwarmed = s.warmup.unwarmed(game.titleId());
+    switch (unwarmed ? TitleShaderState::Unknown : state) {
     case TitleShaderState::LastRunIncomplete:
         why = last && last->left > 0   ? QStringLiteral("The last warm-up for %1 stopped part way, with %2 pipelines left.").arg(game.title(), Format::count(last->left))
             : last && last->total > 0  ? QStringLiteral("The last warm-up for %1 stopped part way, at %2 of %3 pipelines.").arg(game.title(), Format::count(last->done), Format::count(last->total))
@@ -428,7 +432,8 @@ void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, s
         why = QStringLiteral("The last warm-up for %1 failed%2.").arg(game.title(), last ? QStringLiteral(" (exit code %1)").arg(Format::exitCode(last->exitCode)) : QString());
         break;
     default:
-        why = QStringLiteral("%1 has no shaders on this PC yet.").arg(game.title());
+        why = unwarmed ? QStringLiteral("%1 pipelines %2 built in its earlier runs aren't warmed up on this PC yet.").arg(Format::count(*unwarmed), game.title())
+                       : QStringLiteral("%1 has no shaders on this PC yet.").arg(game.title());
         break;
     }
     why += QStringLiteral(" You can play now, but expect stutter and long stalls while each shader compiles the first time the game needs it.");
@@ -436,14 +441,14 @@ void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, s
 
     if (last && last->total > 0 && last->done > 0 && last->tookS > 0) {
         // what is left of that pass, at the rate it built the rest
-        const qint64 rest = last->left > 0 ? last->left : last->total;
+        const qint64 rest = unwarmed ? *unwarmed : last->left > 0 ? last->left : last->total;
         const double estimate = last->tookS / double(last->done) * double(rest);
         auto* row = new QHBoxLayout;
         row->setSpacing(8);
         row->addWidget(new IconView(QStringLiteral("clock"), Theme::Role::Text3, 14));
         const qint64 secs = qint64(estimate + 0.5);
         const QString about = secs < 90 ? QStringLiteral("%1 seconds").arg(secs) : QStringLiteral("%1 minutes").arg((secs + 30) / 60);
-        row->addWidget(new Label(QStringLiteral("About %1 on this PC · %2%3").arg(about, Format::count(rest), last->left > 0 ? QStringLiteral(" left") : QStringLiteral(" pipelines")),
+        row->addWidget(new Label(QStringLiteral("About %1 on this PC · %2%3").arg(about, Format::count(rest), !unwarmed && last->left > 0 ? QStringLiteral(" left") : QStringLiteral(" pipelines")),
                                  Label::Style::Small, Theme::Role::Text2), 1);
         d->body()->addSpacing(16);
         d->body()->addLayout(row);

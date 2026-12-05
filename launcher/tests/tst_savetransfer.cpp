@@ -83,7 +83,7 @@ private slots:
                 QCOMPARE(target.format, SaveStore::Format::Core);
                 QVERIFY(target.root.startsWith(temp.filePath(QStringLiteral("core/"))));
             } else if (target.runner == QLatin1String("xvalkyrie") || target.runner == QLatin1String("openscarlett")
-                       || target.runner == QLatin1String("larp")) {
+                       || target.runner == QLatin1String("larp") || target.runner == QLatin1String("larp-amd")) {
                 QVERIFY(!target.format);
             } else {
                 QCOMPARE(target.format, SaveStore::Format::Victory);
@@ -92,10 +92,10 @@ private slots:
             if (target.format)
                 ++usable;
         }
-        // every runner but three (XValkyrie, OpenScarlett, larp) has a VIctory-lineage profile (VIctory-SandBar among them); Darner names its
+        // every runner but four (XValkyrie, OpenScarlett, larp, larp (AMD)) has a VIctory-lineage profile (VIctory-SandBar among them); Darner names its
         // profile DARNER_DATA_DIR
         QCOMPARE(usable, 13);
-        QCOMPARE(targets.size(), 16);
+        QCOMPARE(targets.size(), 17);
         QVERIFY(!QDir(temp.filePath(QStringLiteral("runners"))).exists());
 
         // the Cores 0.3.0 shipped are sources only, and only where their save folders exist
