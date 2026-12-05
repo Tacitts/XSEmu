@@ -87,6 +87,10 @@ pub enum Count {
     FillPoolWindows,
     FillCpuPools,
     FillCpuWindows,
+    /// Under `gpu.untile_verify`: subresources the GPU untiled that, read back, match the CPU untile of the same bytes,
+    /// and those that don't.
+    FillVerified,
+    FillVerifyMismatches,
     /// Presses and releases a `--input-script` gave the title.
     ScriptedInput,
     /// The microseconds submits spent bringing the mirrors of shader-visible heaps up to date (logged as
@@ -187,6 +191,8 @@ const NAMES: [&str; COUNTS] = [
     "pool windows opened",
     "CPU-untiled outside one pool",
     "CPU-untiled past the pool windows a dispatch takes",
+    "GPU untiles verified",
+    "GPU untiles differing from the CPU's",
     "scripted inputs",
     "ms syncing descriptors",
     "slots remirrored for their resource",
