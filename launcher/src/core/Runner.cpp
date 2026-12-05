@@ -385,8 +385,14 @@ QString RunnerSpec::clearCachesOfOtherVersions() const
         const QStringList parts = folder.mid(folder.indexOf(QLatin1Char('/')) + 1).split(QRegularExpression(QStringLiteral("[/\\\\]")), Qt::SkipEmptyParts);
         // a folder reached through a link below the runner's own (a cache moved elsewhere) is left alone
         bool throughLink = inInstall && isLink(QFileInfo(path));
-        if (parts.isEmpty() || QDir::cleanPath(QDir(path).filePath(parts.join(QLatin1Char('/')))) == QDir::cleanPath(path))
-            continue; // never the runner's folder or its install itself
+        const QString target = QDir::cleanPath(QDir(path).filePath(parts.join(QLatin1Char('/'))));
+        const auto holds = [&target](const QString& kept) {
+            const QString k = QDir::cleanPath(kept);
+            return k == target || k.startsWith(target + QLatin1Char('/'));
+        };
+        // never the runner's folder, its install or the copy kept for rollback, or the launcher's own records
+        if (parts.isEmpty() || holds(dataDir()) || holds(installDir()) || holds(installDir() + QStringLiteral(".old")) || holds(record.fileName()) || holds(marker))
+            continue;
         for (int i = 0; i < parts.size() && !throughLink; ++i) {
             path = QDir(path).filePath(parts.at(i));
             throughLink = i + 1 < parts.size() && isLink(QFileInfo(path));

@@ -591,6 +591,24 @@ void TestRunnerCatalog::aVersionChangeEmptiesOnlyTheDeclaredFoldersAndNeverFollo
     QVERIFY(QFile::link(elsewhere, dir.filePath(QStringLiteral("cache/pipelines"))));
 #endif
 
+    // a list naming the install, the rollback copy or the launcher's records leaves them alone
+    {
+        RunnerSpec careless = spec;
+        careless.id = QStringLiteral("tidy-careless");
+        careless.clearOnVersionChange = {QStringLiteral("{runnerDir}/app"), QStringLiteral("{runnerDir}/app.old"), QStringLiteral("{runnerDir}/runner.json"),
+                                         QStringLiteral("{runnerDir}/caches-version"), QStringLiteral("{installDir}/../app")};
+        const QDir carelessDir(careless.dataDir());
+        writeFile(QDir(careless.installDir()).filePath(careless.executable), "installed\n");
+        writeFile(carelessDir.filePath(QStringLiteral("app.old/old.exe")), "kept for rollback\n");
+        writeFile(carelessDir.filePath(QStringLiteral("runner.json")), QJsonDocument(QJsonObject{{QStringLiteral("version"), QStringLiteral("v1.0.0")}}).toJson());
+        writeFile(carelessDir.filePath(QStringLiteral("caches-version")), "v0.9.0\n");
+        QVERIFY(careless.clearCachesOfOtherVersions().isEmpty());
+        QVERIFY(QFileInfo::exists(QDir(careless.installDir()).filePath(careless.executable)));
+        QVERIFY(QFileInfo::exists(carelessDir.filePath(QStringLiteral("app.old/old.exe"))));
+        QVERIFY(QFileInfo::exists(carelessDir.filePath(QStringLiteral("runner.json"))));
+        QCOMPARE(readFile(carelessDir.filePath(QStringLiteral("caches-version"))).trimmed(), QByteArray("v1.0.0"));
+    }
+
     // not installed: nothing to compare with, nothing is touched
     QVERIFY(spec.clearCachesOfOtherVersions().isEmpty());
     QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("cache/shaders/a/b.bin"))));
