@@ -66,6 +66,7 @@ private slots:
     void precacheCapability();
     void percyScarlett();
     void larpLaunchesAsItsRelease();
+    void larpAmdLaunchesAsItsRelease();
     void mandyAndVictoryLite();
     void foxhound();
     void whiplash();
@@ -229,7 +230,7 @@ void TestRunners::initTestCase()
                                                                 {QStringLiteral("url"), QUrl::fromLocalFile(m_zip).toString()},
                                                                 {QStringLiteral("executable"), QStringLiteral("native/engine")}});
     feed.insert(QStringLiteral("percyscarlett"), QJsonObject{{QStringLiteral("keep"), true}});
-    for (const char* id : {"sandbar", "darner", "victory-nvidia", "xvalkyrie", "openscarlett", "mandy", "victory-lite", "foxhound", "whiplash-amd", "whiplash-nvidia", "larp"})
+    for (const char* id : {"sandbar", "darner", "victory-nvidia", "xvalkyrie", "openscarlett", "mandy", "victory-lite", "foxhound", "whiplash-amd", "whiplash-nvidia", "larp", "larp-amd"})
         feed.insert(QLatin1String(id), QJsonObject{{QStringLiteral("keep"), true}});
     feed.insert(QStringLiteral("victory-dexnom"), QJsonObject{{QStringLiteral("commit"), m_commit.isEmpty() ? QString(40, QLatin1Char('0')) : m_commit},
                                                                {QStringLiteral("repo"), QUrl::fromLocalFile(repo).toString()},
@@ -280,7 +281,7 @@ void TestRunners::aRunnerOnAForgeIsFetchedFromIt()
 void TestRunners::curatedList()
 {
     const QList<RunnerSpec>& list = Runners::curated();
-    QCOMPARE(list.size(), 16);
+    QCOMPARE(list.size(), 17);
     // runners only: no Core ships with the launcher, and the protocol Core is in the list only while
     // XSEMU_EMULATOR names a program (this test sets none)
     QVERIFY(!Runners::find(QStringLiteral("xsemu")));
@@ -443,6 +444,60 @@ void TestRunners::larpLaunchesAsItsRelease()
     QCOMPARE(larp, (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_PATH")}));
     QCOMPARE(defaults.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("60"));
     QCOMPARE(thirty.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("30"));
+}
+
+// larp (AMD) starts the way its package's bin/launch.ps1 does: larp's launch, plus the options.ini
+// switches that script turns into LARP_* variables, each unset at its default so the card decides;
+// its withdrawn and test releases are never offered, and an update empties the translated shaders.
+void TestRunners::larpAmdLaunchesAsItsRelease()
+{
+    const RunnerSpec* l = Runners::find(QStringLiteral("larp-amd"));
+    QVERIFY(l);
+    QCOMPARE(l->repo, QStringLiteral("iceboerg00/larp-amd"));
+    QCOMPARE(l->executable, QStringLiteral("bin/larp.exe"));
+    QCOMPARE(l->recommendFor, RunnerSpec::Vendor::Amd);
+    QVERIFY(!l->isBrokenVersion(l->releaseTag));
+    for (const char* tag : {"v2026.12.05-amd-4", "v2026.12.05-amd-4.1", "v2026.12.05-amd-rdna2-test", "v2026.12.05-amd-rdna2-test2", "v2026.12.05-amd-rdna2-test3"})
+        QVERIFY2(l->isBrokenVersion(QLatin1String(tag)), tag);
+    QCOMPARE(l->clearOnVersionChange, (QStringList{QStringLiteral("{runnerDir}/cache/shaders"), QStringLiteral("{runnerDir}/cache/pipelines")}));
+
+    const QString exe = QDir::toNativeSeparators(QStringLiteral("/g/Game.exe"));
+    const auto lockhart = l->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("lockhart"), 0);
+    const auto anaconda = l->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("anaconda"), 0);
+    const QStringList start{QStringLiteral("run"), exe, QStringLiteral("--execute"), QStringLiteral("--console")};
+    QCOMPARE(l->runArguments(lockhart, {{QStringLiteral("streamBudget"), true}}, {}),
+             (start + QStringList{QStringLiteral("series-s"), QStringLiteral("--stream-budget"), QStringLiteral("2000"), QStringLiteral("--"), QStringLiteral("-skipToIIS")}));
+    QCOMPARE(l->runArguments(anaconda, {{QStringLiteral("skipIntro"), false}}, {}), (start + QStringList{QStringLiteral("series-x")}));
+
+    auto larpNames = [](const QProcessEnvironment& env) {
+        QStringList names;
+        for (const QString& name : env.keys())
+            if (name.startsWith(QLatin1String("LARP_")))
+                names << name;
+        names.sort();
+        return names;
+    };
+    qputenv("LARP_HEAP_FIRST_LANE", "1");
+    qputenv("LARP_HOST_MAX_WAVE", "32");
+    qputenv("LARP_SHADER_REPLACE", "0");
+    const QProcessEnvironment defaults = l->processEnvironment(lockhart, {}, false);
+    const QProcessEnvironment chosen = l->processEnvironment(lockhart, {{QStringLiteral("darnerMouse"), true}, {QStringLiteral("gpuDebug"), true}}, false,
+                                                             {{QStringLiteral("heapFirstLane"), QStringLiteral("0")}, {QStringLiteral("waveLanes"), QStringLiteral("64")},
+                                                              {QStringLiteral("fsrFgVersion"), QStringLiteral("3.1")}, {QStringLiteral("frameRate"), QStringLiteral("40")}});
+    qunsetenv("LARP_HEAP_FIRST_LANE");
+    qunsetenv("LARP_HOST_MAX_WAVE");
+    qunsetenv("LARP_SHADER_REPLACE");
+    QCOMPARE(larpNames(defaults), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_PATH")}));
+    QCOMPARE(defaults.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("60"));
+    QCOMPARE(larpNames(chosen), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_D3D12_DRED"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"),
+                                             QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_FG_VERSION"), QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_HEAP_FIRST_LANE"),
+                                             QStringLiteral("LARP_HOST_MAX_WAVE"), QStringLiteral("LARP_MNK")}));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_HEAP_FIRST_LANE")), QStringLiteral("0"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_HOST_MAX_WAVE")), QStringLiteral("64"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_FSR_FG_VERSION")), QStringLiteral("3.1"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("40"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_MNK")), QStringLiteral("1"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_D3D12_DRED")), QStringLiteral("1"));
 }
 
 // Mandy and VIctory-LITE: neither publishes a release, so both are pinned commits built on this PC,
@@ -1633,6 +1688,10 @@ void TestRunners::recommendation()
     const auto vram = [](int gigabytes) { return quint64(gigabytes) * kGb; };
     QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 7900 XTX"), vram(24), 64 * kGb, all).runnerId, QStringLiteral("victory-7900xtx"));
     QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 7800 XT"), vram(16), 32 * kGb, all).runnerId, QStringLiteral("victory-dexnom"));
+    // larp (AMD) is an AMD pick too, after the AMD forks listed ahead of it
+    auto onlyLarpAmd = [](const QString& id) { return id == QLatin1String("larp-amd"); };
+    QCOMPARE(Runners::recommend(Runners::kVendorAmd, QStringLiteral("Radeon RX 6800 XT"), vram(16), 32 * kGb, onlyLarpAmd).runnerId, QStringLiteral("larp-amd"));
+    QCOMPARE(Runners::recommend(Runners::kVendorNvidia, {}, vram(12), 32 * kGb, onlyLarpAmd).runnerId, core);
     // Darner took VIctory-NVIDIA's place: it is the NVIDIA pick, and VIctory-NVIDIA comes next only
     // where it is still installable (in the launcher: installed already, since it is replaced)
     const auto nv = Runners::recommend(Runners::kVendorNvidia, QStringLiteral("NVIDIA GPU (sample)"), vram(12), 32 * kGb, all);
