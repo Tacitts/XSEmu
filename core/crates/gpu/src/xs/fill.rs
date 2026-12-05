@@ -305,6 +305,7 @@ impl Verify {
 struct Stamps {
     _heap: ID3D12QueryHeap,
     back: ID3D12Resource,
+    _charge: Charge,
 }
 
 impl Stamps {
@@ -314,7 +315,8 @@ impl Stamps {
         // SAFETY: a valid description and out pointer.
         unsafe { device.CreateQueryHeap(&desc, &mut heap)? };
         let heap = heap.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-        Ok(Stamps { _heap: heap, back: d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, 24, D3D12_RESOURCE_STATE_COPY_DEST)? })
+        let back = d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, 24, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        Ok(Stamps { _heap: heap, back, _charge: charge(Owner::GpuStaging, Domain::Ram, 24) })
     }
 
     /// Records timestamp `i`.
@@ -443,6 +445,24 @@ impl Default for Fills {
 }
 
 impl Fills {
+    /// `RegisterPagePoolX` and `UnregisterPagePoolX`: the windows the GPU untile kept over the pool at `base` close,
+    /// once the fills in flight that read through them are done.
+    pub fn forget_pool(&self, base: u64) {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).remove(&base);
+    }
+
+    /// Tests: keeps the pool of `pages` at `base` as a fill reading through it would.
+    #[cfg(test)]
+    pub(super) fn keep_pool(&self, base: u64, pages: u64) {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).insert(base, Pool::new(base, pages));
+    }
+
+    /// Tests: the pools kept, by base.
+    #[cfg(test)]
+    pub(super) fn pools_kept(&self) -> Vec<u64> {
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    }
+
     /// Every page written since this device's last submit: those still in the write watch, taken for every device in
     /// the same step, and those another device took meanwhile.
     fn take_written(&self) -> BTreeSet<u64> {

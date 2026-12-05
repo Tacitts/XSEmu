@@ -6678,8 +6678,13 @@ mod page_pools {
             assert_eq!(handle, POOL);
             assert_eq!(register2(d.as_raw(), POOL + 16 * PAGE, 4, 1, &mut handle), S_OK);
             assert_eq!(handle, POOL + 16 * PAGE);
+            device(&d).fills.keep_pool(POOL, 4);
+            device(&d).fills.keep_pool(POOL + 16 * PAGE, 4);
             assert_eq!(unregister(d.as_raw(), POOL), S_OK);
+            assert_eq!(device(&d).fills.pools_kept(), [POOL + 16 * PAGE], "the GPU untile's windows over a pool go with it");
             assert_eq!(unregister(d.as_raw(), POOL), E_INVALIDARG);
+            assert_eq!(register(d.as_raw(), POOL + 16 * PAGE, 8, &mut handle), S_OK);
+            assert!(device(&d).fills.pools_kept().is_empty(), "and with a pool registered again over it");
             assert_eq!(unregister(d.as_raw(), POOL + 16 * PAGE), S_OK);
         }
     }
