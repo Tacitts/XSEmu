@@ -346,6 +346,22 @@ namespace {
 
 bool isLink(const QFileInfo& fi) { return fi.isSymLink() || fi.isJunction(); }
 
+// The folder a path names, as the file system tells folders apart: on Windows any case and without the
+// trailing dots and spaces Win32 drops from each name.
+QString pathIdentity(const QString& path)
+{
+    QString p = QDir::cleanPath(path);
+#ifdef Q_OS_WIN
+    QStringList names = p.split(QLatin1Char('/'));
+    for (QString& name : names) {
+        while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' ')))
+            name.chop(1);
+    }
+    p = names.join(QLatin1Char('/')).toLower();
+#endif
+    return p;
+}
+
 // Deletes path and what is under it without going through a link: a link is removed, never what it
 // points at.
 bool removeTree(const QString& path)
@@ -385,9 +401,9 @@ QString RunnerSpec::clearCachesOfOtherVersions() const
         const QStringList parts = folder.mid(folder.indexOf(QLatin1Char('/')) + 1).split(QRegularExpression(QStringLiteral("[/\\\\]")), Qt::SkipEmptyParts);
         // a folder reached through a link below the runner's own (a cache moved elsewhere) is left alone
         bool throughLink = inInstall && isLink(QFileInfo(path));
-        const QString target = QDir::cleanPath(QDir(path).filePath(parts.join(QLatin1Char('/'))));
+        const QString target = pathIdentity(QDir(path).filePath(parts.join(QLatin1Char('/'))));
         const auto holds = [&target](const QString& kept) {
-            const QString k = QDir::cleanPath(kept);
+            const QString k = pathIdentity(kept);
             return k == target || k.startsWith(target + QLatin1Char('/'));
         };
         // never the runner's folder, its install or the copy kept for rollback, or the launcher's own records

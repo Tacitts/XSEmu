@@ -597,6 +597,9 @@ void TestRunnerCatalog::aVersionChangeEmptiesOnlyTheDeclaredFoldersAndNeverFollo
         careless.id = QStringLiteral("tidy-careless");
         careless.clearOnVersionChange = {QStringLiteral("{runnerDir}/app"), QStringLiteral("{runnerDir}/app.old"), QStringLiteral("{runnerDir}/runner.json"),
                                          QStringLiteral("{runnerDir}/caches-version"), QStringLiteral("{installDir}/../app")};
+#ifdef Q_OS_WIN
+        careless.clearOnVersionChange << QStringLiteral("{runnerDir}/APP") << QStringLiteral("{runnerDir}/app. ");
+#endif
         const QDir carelessDir(careless.dataDir());
         writeFile(QDir(careless.installDir()).filePath(careless.executable), "installed\n");
         writeFile(carelessDir.filePath(QStringLiteral("app.old/old.exe")), "kept for rollback\n");
