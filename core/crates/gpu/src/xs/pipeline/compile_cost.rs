@@ -13,7 +13,8 @@
 //! optimisation): constants a bind knows fold in the cleanup, so only the kept count shows them.
 //! `XSEMU_COMPILE_WORD3` (hex) translates each program for that V# word 3 at every place its V#s are read from, as
 //! though each bind read it there (`gpu.specialize_buffers`); unset, for any. With it, `XSEMU_COMPILE_RUNS` also takes
-//! each of the first `KNOWN_RUNS` places as in a known run. `XSEMU_COMPILE_CLASS` (0, 1 or 2) takes each T# at a fixed
+//! each place as in a known run while a draw's `KNOWN_RUNS` entries last (`all`: every place, as an upper bound), guarded
+//! ones too. `XSEMU_COMPILE_CLASS` (0, 1 or 2) takes each T# at a fixed
 //! place as of that number class, and `XSEMU_COMPILE_GUARDED` checks every known word and class as the program runs, as a
 //! bind from a volatile table does; `XSEMU_COMPILE_TABLES` takes each table its scalar loads read as in a known run. `XSEMU_COMPILE_APART` translates each as though its binds
 //! found every image pair apart (`Known::images_apart`). Run it on a PC with the GPU in question:
