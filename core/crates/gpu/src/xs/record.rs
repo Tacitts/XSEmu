@@ -10,7 +10,7 @@
 //! places the samplers it holds and records nothing. Nothing leaves the PC. Plain Rust.
 //!
 //! ```text
-//! file   "XPR2", then frames
+//! file   "XPR3", then frames
 //! frame  u8 kind, u32 payload length, payload, the first 8 bytes of the MD5 of kind, length and payload
 //!        1 program:  the program as `codec.rs` writes it, its parameter links (u8 some, pairs), its attributes, its name,
 //!                    u8 whether it traces rays
@@ -25,6 +25,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use xsemu_shader::container::NativeProgram;
 use xsemu_shader::dxil::md5::md5;
@@ -38,7 +40,7 @@ use super::graphics::{Blend, Bytecode, DepthStencil, Face, Graphics, Rasterizer,
 
 mod codec;
 
-const MAGIC: &[u8; 4] = b"XPR2";
+const MAGIC: &[u8; 4] = b"XPR3";
 const PROGRAM: u8 = 1;
 const PIPELINE: u8 = 2;
 const SAMPLER: u8 = 3;
@@ -538,6 +540,52 @@ pub fn order() -> Option<u64> {
     enabled().then(|| ORDER.fetch_add(1, Ordering::Relaxed))
 }
 
+/// A frame's making, for the record's thread.
+type Note = Box<dyn FnOnce() + Send>;
+
+/// The record's thread, once started: what it makes, in the order given.
+static NOTES: Mutex<Option<Sender<Note>>> = Mutex::new(None);
+/// Notes given and not yet made.
+static QUEUED: AtomicU64 = AtomicU64::new(0);
+
+/// Runs `note` on the record's own thread, after the notes given before it, while a record is open; on the caller's
+/// thread where that thread can't start.
+pub fn later(note: impl FnOnce() + Send + 'static) {
+    if !enabled() {
+        return;
+    }
+    let _scope = owner_scope(Owner::GpuObjects);
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    if notes.is_none() {
+        let (send, made) = std::sync::mpsc::channel::<Note>();
+        let started = xsemu_telemetry::thread::spawn("pipeline-record", xsemu_telemetry::thread::Role::Io, move || {
+            let _scope = owner_scope(Owner::GpuObjects);
+            for note in made {
+                note();
+                QUEUED.fetch_sub(1, Ordering::Relaxed);
+            }
+        });
+        match started {
+            Ok(_) => *notes = Some(send),
+            Err(_) => return note(),
+        }
+    }
+    QUEUED.fetch_add(1, Ordering::Relaxed);
+    if let Some(Err(unsent)) = notes.as_ref().map(|s| s.send(Box::new(note))) {
+        QUEUED.fetch_sub(1, Ordering::Relaxed);
+        drop(notes);
+        (unsent.0)();
+    }
+}
+
+/// Waits up to `wait` for the notes given so far to be written, when the title stops.
+pub fn finish(wait: Duration) {
+    let until = Instant::now() + wait;
+    while QUEUED.load(Ordering::Relaxed) > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Appends a frame of `kind` holding `payload` unless the record holds it; whether it was new.
 fn append(kind: u8, payload: &[u8]) -> bool {
     let digest = key(kind, payload);
@@ -716,6 +764,28 @@ mod tests {
         let compute_at = record.pipelines.iter().map(|p| matches!(p.of, Of::Compute { .. })).collect::<Vec<_>>();
         assert_eq!(compute_at, [false, true]);
         assert_eq!(key(PIPELINE, &pipeline_payload(3, &graphics)), key(PIPELINE, &pipeline_payload(9, &graphics)));
+    }
+
+    #[test]
+    fn notes_are_made_on_the_records_thread_in_the_order_given_and_finish_waits_for_them() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("xsemu-record-notes-{}", std::process::id()));
+        open(Some(dir.join("title.xpr"))).unwrap();
+        let made = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let caller = std::thread::current().id();
+        for n in 0..100 {
+            let made = made.clone();
+            later(move || {
+                std::thread::sleep(Duration::from_micros(200));
+                made.lock().unwrap().push((n, std::thread::current().id() != caller));
+            });
+        }
+        finish(Duration::from_secs(10));
+        let made = std::mem::take(&mut *made.lock().unwrap());
+        assert_eq!(made, (0..100).map(|n| (n, true)).collect::<Vec<_>>());
+        open(None).unwrap();
+        later(|| panic!("nothing is noted while no record is open"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

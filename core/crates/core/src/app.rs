@@ -642,10 +642,15 @@ fn crash_notes() {
 }
 
 fn stop_notes() {
+    xsemu_gpu::xs::record::finish(Duration::from_secs(5));
     let memory = xsemu_telemetry::sampler::try_latest()
         .map(|s| s.memory_lines().into_iter().chain([s.sampler_line()]).collect::<Vec<_>>())
         .unwrap_or_default();
-    let modules = xsemu_storage::status().into_iter().chain(xsemu_audio::status()).chain(xsemu_gpu::xs::pipeline_stats::status());
+    let modules = xsemu_storage::status()
+        .into_iter()
+        .chain(xsemu_audio::status())
+        .chain(xsemu_gpu::xs::pipeline_stats::status())
+        .chain(xsemu_memory::watch::status());
     for line in memory.into_iter().chain(modules).chain(xsemu_telemetry::sampler::busy_cores()) {
         eprintln!("xsemu-core: {line}");
     }

@@ -107,6 +107,8 @@ QString WarmupController::checkStart(const Game& forGame) const
         // a program of its own: the pre-cache is its own steps, and nothing runs if it has none
         if (!m_runners || !m_runners->isRunnable(spec.id))
             return QStringLiteral("%1 is not installed. Install it on the Runners page, or pick another runner for this game.").arg(spec.name);
+        if (const RunnerManager::Status st = m_runners->status(spec.id); st.mustUpdate)
+            return RunnerManager::mustUpdateReason(spec, st);
         // An update from before the carry, or a crash between the swap and the copy, can leave
         // app/ without the runtime the kept rollback copy still has: put it back now, offline,
         // instead of refusing a pre-cache that would then succeed.
@@ -345,6 +347,12 @@ void WarmupController::startRunnerStep()
     const RunnerSpec::PrecacheStep& step = m_spec->precache.at(m_step);
     const QString program = m_runners->status(m_spec->id).executable;
     const auto tokens = m_spec->tokens(m_game.folder, QDir(m_game.folder).filePath(m_game.exe), m_game.titleId(), LaunchConfig::deviceType(m_settings, m_game.titleId(), *m_spec), 0);
+    // before the step's needs are looked at: a file another version left there is gone after this
+    if (const QString why = m_spec->clearCachesOfOtherVersions(); !why.isEmpty()) {
+        m_error = why;
+        onRunnerStepFinished(-1, static_cast<int>(QProcess::NormalExit));
+        return;
+    }
     for (const QString& need : step.needs) {
         const QFileInfo file(RunnerSpec::expand(need, tokens));
         if (file.isFile() && file.size() > 0)
