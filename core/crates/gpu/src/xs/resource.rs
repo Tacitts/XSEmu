@@ -361,6 +361,8 @@ pub fn window_grid() -> u64 {
 pub struct Chunks {
     open: Mutex<BTreeMap<Source, Weak<Chunk>>>,
     pages: Arc<HeldPages>,
+    /// The largest window opened: a window covering a byte starts less than this before it.
+    largest: AtomicU64,
 }
 
 impl Chunk {
@@ -442,8 +444,11 @@ impl Chunks {
         releases: u64,
     ) -> windows::core::Result<(Arc<Chunk>, u64)> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        let largest = self.largest.load(Ordering::Relaxed);
         let covering = open
             .range(Source::Section(section.id, 0)..=Source::Section(section.id, offset))
+            .rev()
+            .take_while(|(source, _)| matches!(source, Source::Section(_, start) if start + largest > offset))
             .filter_map(|(source, w)| match source {
                 Source::Section(_, start) => w.upgrade().filter(|c| offset + len.max(1) <= start + c.size),
                 Source::Allocation(_) => None,
@@ -457,6 +462,7 @@ impl Chunks {
                 let end = (offset + len.max(1)).next_multiple_of(grid).min(section.size);
                 let source = Source::Section(section.id, start);
                 let c = Arc::new(self.open_new(device, bindless, source, section.handle, end - start)?);
+                self.largest.fetch_max(c.size, Ordering::Relaxed);
                 open.retain(|_, w| w.strong_count() > 0);
                 open.insert(source, Arc::downgrade(&c));
                 c

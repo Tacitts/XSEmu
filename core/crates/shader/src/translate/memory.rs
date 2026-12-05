@@ -255,7 +255,12 @@ pub(super) fn scalar_load_dwords(op: Op) -> Option<u32> {
     dwords(op).filter(|_| op.format() == crate::isa::Format::Smem && !op.name().starts_with("s_buffer_"))
 }
 
-fn dwords(op: Op) -> Option<u32> {
+/// The dwords an `s_buffer_load_*` reads.
+pub(super) fn buffer_load_dwords(op: Op) -> Option<u32> {
+    dwords(op).filter(|_| op.format() == crate::isa::Format::Smem && op.name().starts_with("s_buffer_"))
+}
+
+pub(super) fn dwords(op: Op) -> Option<u32> {
     match access(op) {
         Some(Access::Load(n)) => Some(n),
         _ => None,
@@ -412,14 +417,26 @@ impl Ctx<'_, '_> {
         Page { mapped, srv, uav, offset, whole: false }
     }
 
-    /// `Bindings::known_runs` entry `k` as the page every address of the current access is in.
+    /// `Bindings::known_runs` entry `k` as the page every address of the current access is in; with
+    /// [`Ctx::run_words`], mapped only where the V# holds the words of `Bindings::known_words` entry `k`.
     fn known_run_page(&mut self, k: u8) -> Page {
         let Memory { bindings, .. } = self.memory.expect("the prologue binds b1 in a program that reads memory");
         let ret = self.b.module.ty(Type::Struct(Some("dx.types.CBufRet.i32".into()), vec![self.t.i32; 4]));
         let row = self.i32((Bindings::KNOWN_RUNS_DWORD / 4 + u32::from(k)).into());
         let row = self.op_call("dx.op.cbufferLoadLegacy.i32", 59, ret, &[self.t.handle, self.t.i32], RO, &[bindings, row]);
         let (srv, uav, offset) = (self.b.extract_value(row, 0), self.b.extract_value(row, 1), self.b.extract_value(row, 2));
-        Page { mapped: self.b.module.i1(true), srv, uav, offset, whole: true }
+        let mut mapped = self.b.module.i1(true);
+        if let Some(vsharp) = self.run_words {
+            let row = self.i32((Bindings::KNOWN_WORDS_DWORD / 4 + u32::from(k)).into());
+            let row = self.op_call("dx.op.cbufferLoadLegacy.i32", 59, ret, &[self.t.handle, self.t.i32], RO, &[bindings, row]);
+            for i in 0..4 {
+                let found = self.b.extract_value(row, i);
+                let held = self.read(vsharp + i as Slot, self.cur);
+                let same = self.b.cmp(Pred::IEq, found, held);
+                mapped = self.b.bin(BinOp::And, mapped, same);
+            }
+        }
+        Page { mapped, srv, uav, offset, whole: true }
     }
 
     /// Runs `f` where `ok` holds (an i1), and gives its value there and 0 elsewhere.
