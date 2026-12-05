@@ -43,12 +43,43 @@ pub enum Count {
     /// Draws and dispatches skipped while their pipeline compiles (`gpu.skip_compiling`).
     SkippedCompiling,
     /// Submits that filled placed textures from title memory: the textures filled, the written pages taken, the
-    /// microseconds the submits spent taking those pages, untiling, and in all (logged as milliseconds).
+    /// microseconds the submits spent taking those pages, untiling on the CPU, and in all (logged as milliseconds).
     Filled,
     FillPages,
     FillTakeUs,
     FillUntileUs,
     FillUs,
+    /// Of that time: planning the fills (each texture's subresources, tiles, footprints and GPU source), and making
+    /// the buffers and recording and submitting the fill's list (logged as milliseconds). Then the subresources
+    /// untiled on the GPU (one dispatch each, `gpu.untile_on_gpu`) and on the CPU.
+    FillPlanUs,
+    FillRecordUs,
+    FillGpuUntiles,
+    FillCpuUntiles,
+    /// Of the submits' time taking written pages, after the take: finding the textures over them (logged as
+    /// milliseconds).
+    FillFindUs,
+    /// Subresources a fill untiled on the CPU while `gpu.untile_on_gpu` is on, by why: a volume, no address terms for
+    /// its layout, bytes not all mapped from sections, mapped from more than one, from one out of its order, memory the
+    /// host can't open as a heap, and the rest (past the scratch buffer's 32-bit offsets).
+    FillCpuVolume,
+    FillCpuNoTerms,
+    FillCpuUnmapped,
+    FillCpuSections,
+    FillCpuOutOfOrder,
+    FillCpuNoHeap,
+    FillCpuOther,
+    /// The microseconds fills spent finding or opening the heap the GPU untile reads a texture through, and the times a
+    /// texture's heap was a different one from its last fill's (its first, or a new one: each a heap opened unless
+    /// another texture's covered it). Then fills the GPU finished, the microseconds from each one's submit to the submit
+    /// that found it done, and, from GPU timestamps, the microseconds its untile and its copies ran (logged as
+    /// milliseconds).
+    FillHeapUs,
+    FillHeapChanges,
+    FillFlights,
+    FillFlightUs,
+    FillGpuUntileUs,
+    FillGpuCopyUs,
     /// Presses and releases a `--input-script` gave the title.
     ScriptedInput,
     /// The microseconds submits spent bringing the mirrors of shader-visible heaps up to date (logged as
@@ -90,7 +121,19 @@ pub enum Count {
 
 const COUNTS: usize = Count::SyncPagesNs as usize + 1;
 /// The counters kept in microseconds and logged in milliseconds.
-const MICROS: [Count; 4] = [Count::FillTakeUs, Count::FillUntileUs, Count::FillUs, Count::SyncUs];
+const MICROS: [Count; 11] = [
+    Count::FillTakeUs,
+    Count::FillUntileUs,
+    Count::FillUs,
+    Count::FillPlanUs,
+    Count::FillRecordUs,
+    Count::FillFindUs,
+    Count::FillHeapUs,
+    Count::FillFlightUs,
+    Count::FillGpuUntileUs,
+    Count::FillGpuCopyUs,
+    Count::SyncUs,
+];
 /// The counters kept in nanoseconds and logged in milliseconds.
 const NANOS: [Count; 6] = [Count::SyncWaitNs, Count::LookupNs, Count::ViewNs, Count::BindingWaitNs, Count::SyncTakeNs, Count::SyncPagesNs];
 const NAMES: [&str; COUNTS] = [
@@ -115,6 +158,24 @@ const NAMES: [&str; COUNTS] = [
     "ms taking written pages",
     "ms untiling",
     "ms filling",
+    "ms planning fills",
+    "ms recording fills",
+    "subresources untiled on the GPU",
+    "subresources untiled on the CPU",
+    "ms finding written textures",
+    "CPU-untiled volumes",
+    "CPU-untiled without address terms",
+    "CPU-untiled not all in section views",
+    "CPU-untiled across sections",
+    "CPU-untiled out of section order",
+    "CPU-untiled with no heap",
+    "CPU-untiled for other reasons",
+    "ms finding heaps for fills",
+    "fill heaps changed",
+    "fills done",
+    "ms fills spent in flight",
+    "GPU ms untiling",
+    "GPU ms copying fills",
     "scripted inputs",
     "ms syncing descriptors",
     "slots remirrored for their resource",
@@ -374,6 +435,7 @@ mod tests {
         assert!(line.contains("submits 30 (40)"), "{line}");
         assert!(line.contains("dispatches dropped 0, mesh draws 0, indirect calls dropped 0, skipped while compiling 0"), "{line}");
         assert!(line.contains("ms filling 4 (5)"), "microseconds logged as milliseconds: {line}");
+        assert!(line.contains("ms filling 4 (5), ms planning fills 0, ms recording fills 0, subresources untiled on the GPU 0"), "{line}");
         assert!(line.ends_with("GPU busy over the last second: direct0 25%"), "{line}");
     }
 }
