@@ -46,6 +46,11 @@ impl<T, S: Clone> RawViews<T, S> {
         if buffer { self.buffers.contains_key(&(address, *desc)) } else { self.textures.get(&address).is_some_and(|(d, _)| d == desc) }
     }
 
+    /// Diag: the buffer made for a view at `address` as `desc` describes.
+    pub fn buffer(&self, address: u64, desc: &Desc) -> Option<&T> {
+        self.buffers.get(&(address, *desc))
+    }
+
     /// Keeps `value`, made for a view at `address` as `desc` describes. A texture retires the one made at
     /// `address` before it; true when one was.
     pub fn keep(&mut self, address: u64, desc: Desc, buffer: bool, value: T) -> bool {

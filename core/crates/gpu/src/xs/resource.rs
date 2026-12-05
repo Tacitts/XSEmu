@@ -856,7 +856,8 @@ static DIAG_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
 /// after by kind; 18-21 touches by class; 22-25 touches by time since superseded; 26-29 objects touched by class;
 /// 30 placed-X creates; 31 out held null; 32 out held a resource the new one superseded; 33 out held something else;
 /// 34 out on the stack; 35 superseded by a texture; 36 creates overlapping nothing.
-pub static DIAG_SUP: [AtomicU64; 40] = [const { AtomicU64::new(0) }; 40];
+/// 37 raw-view buffers made; 38 raw views finding theirs made; 39 of those superseded; 40 raw-view buffers superseded.
+pub static DIAG_SUP: [AtomicU64; 48] = [const { AtomicU64::new(0) }; 48];
 pub static DIAG_OUT_SLOTS: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
 thread_local! {
     pub static DIAG_LAST_OVER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -905,6 +906,9 @@ fn diag_supersede(new: &Resource) {
             if !is_buffer(&new.desc) {
                 DIAG_SUP[35].fetch_add(1, Ordering::Relaxed);
             }
+            if o.diag_raw.load(Ordering::Relaxed) {
+                DIAG_SUP[40].fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     if hit.is_empty() {
@@ -939,11 +943,16 @@ pub fn diag_supersede_line() -> String {
     if !*DIAG_SUP_ON {
         return String::new();
     }
-    let (mut live, mut sup, mut touched) = (0u64, [0u64; 4], [0u64; 4]);
+    let (mut live, mut sup, mut touched, mut raws, mut raws_sup) = (0u64, [0u64; 4], [0u64; 4], 0u64, 0u64);
     for &raw in LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|m| m.values()) {
         live += 1;
         // SAFETY: a resource in LIVE is not freed while LIVE is locked.
-        let s = unsafe { &*(raw as *const super::com::Com<Resource>) }.inner.diag_sup.load(Ordering::Relaxed);
+        let r = &unsafe { &*(raw as *const super::com::Com<Resource>) }.inner;
+        let s = r.diag_sup.load(Ordering::Relaxed);
+        if r.diag_raw.load(Ordering::Relaxed) {
+            raws += 1;
+            raws_sup += u64::from(s != 0);
+        }
         if s != 0 {
             sup[(s & 3) as usize] += 1;
             touched[(s & 3) as usize] += u64::from(s & 4 != 0);
@@ -951,13 +960,19 @@ pub fn diag_supersede_line() -> String {
     }
     let g = |i: usize| DIAG_SUP[i].load(Ordering::Relaxed);
     let slots = DIAG_OUT_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |s| s.len());
+    let raw_counts = (g(37), g(38), g(39), g(40));
     format!(
-        "supersede: live {live}, superseded live exact {} covered {} holds {} partial {} (touched after {} {} {} {}); \
+        "supersede: live {live} (raw-view buffers {raws}, {raws_sup} of them superseded; made {}, found made {}, found \
+         superseded {}, superseded ever {}), superseded live exact {} covered {} holds {} partial {} (touched after {} {} {} {}); \
          superseded ever exact {} covered {} holds {} partial {} (by a texture {}), creates over nothing {}; \
          age when superseded <16ms {} <1s {} <10s {} more {}; touches after: call {} Map {} Unmap {} GetDesc {} GPUVA {} \
          HeapProps {} AddRef {} Release {} QI {} other {}; by class {} {} {} {}; since superseded <16ms {} <1s {} <10s {} \
          more {}; objects touched {} {} {} {}; placed-X creates {}: out held null {}, a superseded one {}, other {}, on \
          stack {}, distinct out slots {slots}",
+        raw_counts.0,
+        raw_counts.1,
+        raw_counts.2,
+        raw_counts.3,
         sup[0],
         sup[1],
         sup[2],
@@ -1258,6 +1273,8 @@ pub struct Resource {
     pub diag_sup: AtomicU64,
     /// Diag: the ms it was made at.
     pub diag_born: u64,
+    /// Diag: a buffer the Core made for a placed raw view.
+    pub diag_raw: std::sync::atomic::AtomicBool,
 }
 
 /// A depth target's shadow: a texture of its typeless format and size that takes unordered access, which a depth
@@ -1701,6 +1718,7 @@ impl Resource {
             diag_title: std::sync::atomic::AtomicI32::new(0),
             diag_sup: AtomicU64::new(0),
             diag_born: if *DIAG_SUP_ON { diag_ms() } else { 0 },
+            diag_raw: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

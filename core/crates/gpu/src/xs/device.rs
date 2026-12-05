@@ -172,6 +172,13 @@ impl Device {
             return;
         }
         if views.holds(address, &key, buffer) {
+            if *super::resource::DIAG_SUP_ON && buffer {
+                let d = &super::resource::DIAG_SUP;
+                d[38].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if views.buffer(address, &key).is_some_and(|r| r.inner.diag_sup.load(std::sync::atomic::Ordering::Relaxed) != 0) {
+                    d[39].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             return;
         }
         let _scope = owner_scope(Owner::GpuObjects);
@@ -179,6 +186,10 @@ impl Device {
         match Resource::placed_at(device, address, *desc, 0, None) {
             Ok(r) => {
                 let r = ComPtr::new(r);
+                if buffer {
+                    r.inner.diag_raw.store(true, std::sync::atomic::Ordering::Relaxed);
+                    super::resource::DIAG_SUP[37].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 if register(&r) && views.keep(address, key, buffer, r) {
                     // Loose tables mirrored before view the retired texture: they are mirrored again.
                     self.bindless.resource_released();
