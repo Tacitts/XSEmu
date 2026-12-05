@@ -24,7 +24,13 @@ fn run(warp: &Warp, translated: &Translated, case: &Case) -> Result<Drawn, Strin
 }
 
 /// [`run`] with `b1`'s known runs over `known_runs` and its `known_words`.
-fn run_with(warp: &Warp, translated: &Translated, case: &Case, known_runs: &[(u64, u64)], known_words: &[[u32; 4]]) -> Result<Drawn, String> {
+fn run_with(
+    warp: &Warp,
+    translated: &Translated,
+    case: &Case,
+    known_runs: &[(u64, u64)],
+    known_words: &[[u32; 4]],
+) -> Result<Drawn, String> {
     let container = &translated.container[..];
     let memory: Vec<_> = case.memory.iter().map(|(address, bytes)| TitleMemory { address: *address, bytes }).collect();
     let images: Vec<Image> = case
