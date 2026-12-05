@@ -231,12 +231,13 @@ pub fn status() -> Option<String> {
     let s = &mixer().stats;
     let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
     let mut line = format!(
-        "Audio output: {description}, {} streams open, {:.1} s mixed, {} underruns ({} starved, {} short), {} late, {} device failures",
+        "Audio output: {description}, {} streams open, {:.1} s mixed, {} underruns ({} starved, {} short), {} periods before a stream's first frame, {} late, {} device failures",
         s.streams.load(Ordering::Relaxed),
         get(&s.frames) as f64 / f64::from(RATE),
         get(&s.underruns),
         get(&s.starved),
         get(&s.short),
+        get(&s.waiting),
         get(&STATS.late),
         get(&STATS.failures)
     );

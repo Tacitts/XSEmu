@@ -157,6 +157,9 @@ pub struct Stats {
     pub underruns: AtomicU64,
     pub starved: AtomicU64,
     pub short: AtomicU64,
+    /// Periods a playing stream had nothing queued before its first frame since it opened or
+    /// was reset: started ahead of its data, silent, not an underrun.
+    pub waiting: AtomicU64,
     /// With `audio.mix_times` on: periods rendered, and the time spent rendering them (the streams
     /// summed and their period callbacks run).
     pub periods: AtomicU64,
@@ -180,6 +183,8 @@ enum Ran {
     Whole,
     /// Nothing queued when the period started.
     Starved,
+    /// Nothing queued yet: no frame played since it opened or was reset.
+    Waiting,
     /// Some queued, fewer than the period took.
     Short,
 }
@@ -330,6 +335,9 @@ impl Stream {
     fn mix_into(&self, out: &mut [[f32; 2]]) -> Ran {
         let mut s = self.state();
         let starved = s.queue.is_empty();
+        if starved && s.played == 0 {
+            return Ran::Waiting;
+        }
         let step = (u64::from(self.format.rate) << 32) / u64::from(RATE);
         let volume = if s.muted { 0.0 } else { s.volume };
         let mut whole = true;
@@ -407,6 +415,10 @@ impl Mixer {
             any = true;
             let cause = match stream.mix_into(out) {
                 Ran::Whole => continue,
+                Ran::Waiting => {
+                    self.stats.waiting.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 Ran::Starved => &self.stats.starved,
                 Ran::Short => &self.stats.short,
             };
@@ -495,6 +507,25 @@ pub(crate) mod tests {
         mixer.render(&mut out);
         assert_eq!((mixer.stats.short.load(Ordering::Relaxed), mixer.stats.starved.load(Ordering::Relaxed)), (1, 1));
         assert_eq!(mixer.stats.underruns.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_stream_started_ahead_of_its_data_waits_rather_than_underruns() {
+        let mixer = Mixer::default();
+        let s = mixer.open(Format::MIX, 16);
+        s.play(true);
+        let mut out = [[0.0; 2]; 4];
+        mixer.render(&mut out);
+        mixer.render(&mut out);
+        assert_eq!((mixer.stats.waiting.load(Ordering::Relaxed), mixer.stats.underruns.load(Ordering::Relaxed)), (2, 0));
+        s.write(&f32s(&[0.5, 0.5]));
+        mixer.render(&mut out);
+        mixer.render(&mut out);
+        assert_eq!(
+            (mixer.stats.underruns.load(Ordering::Relaxed), mixer.stats.starved.load(Ordering::Relaxed)),
+            (2, 1),
+            "once it played, running dry is"
+        );
     }
 
     /// Release benchmark of a 10 ms period with 8 streams playing (44.1 kHz stereo, 48 kHz 7.1

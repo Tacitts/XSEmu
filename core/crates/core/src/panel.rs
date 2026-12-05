@@ -301,13 +301,14 @@ fn output() -> Row {
         None => "not open".to_owned(),
         Some(_) => {
             let mut text = format!(
-                "{}: {}, {:.1} s mixed, {} ({} starved, {} short), {} late, {}",
+                "{}: {}, {:.1} s mixed, {} ({} starved, {} short), {} before first frames, {} late, {}",
                 output::mode_name(),
                 count(u64::from(s.streams.load(Ordering::Relaxed)), "stream"),
                 get(&s.frames) as f64 / f64::from(output::mix::RATE),
                 count(underruns, "underrun"),
                 get(&s.starved),
                 get(&s.short),
+                get(&s.waiting),
                 late,
                 count(failures, "device failure"),
             );
