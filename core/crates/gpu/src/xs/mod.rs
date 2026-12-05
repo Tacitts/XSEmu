@@ -62,6 +62,7 @@ pub mod probe;
 #[cfg(windows)]
 mod queue;
 pub mod rawviews;
+pub mod record;
 #[cfg(windows)]
 mod resource;
 pub mod rootsig;
@@ -86,6 +87,8 @@ pub use entry::{install, set_place, set_title_gdk};
 pub use fence::signal_from_cpu as signal_fence;
 #[cfg(windows)]
 pub use frame::{Plane, ScreenFrame};
+#[cfg(windows)]
+pub use pipeline::warm;
 #[cfg(windows)]
 pub use queue::presents;
 #[cfg(windows)]
