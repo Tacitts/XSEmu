@@ -78,6 +78,16 @@ fn known(native: &xsemu_shader::container::NativeProgram) -> Known {
     Known { buffer_word3: places.into_iter().map(|p| (p, word3)).collect(), buffer_runs, buffer_guarded, table_runs, ..known }
 }
 
+/// `f` on a thread of `XSEMU_COMPILE_STACK_MB` MiB of stack, else on this one.
+fn on_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    match std::env::var("XSEMU_COMPILE_STACK_MB").ok().and_then(|m| m.parse::<usize>().ok()) {
+        Some(mb) => std::thread::scope(|s| {
+            std::thread::Builder::new().stack_size(mb << 20).spawn_scoped(s, f).expect("a compile thread").join().expect("the compile")
+        }),
+        None => f(),
+    }
+}
+
 /// A compile's milliseconds, and each stage's name and DXIL bytes.
 type Cost = (f64, Vec<(&'static str, usize)>);
 
@@ -164,7 +174,7 @@ fn compile_cost() {
             break;
         }
         let file = std::fs::read(path.trim()).expect("a capture");
-        let (ms, stages) = match cost(device, &file) {
+        let (ms, stages) = match on_stack(|| cost(device, &file)) {
             Ok(cold) => cold,
             Err(why) => {
                 println!("#{n} refused: {}", why.chars().take(160).collect::<String>());
@@ -174,7 +184,7 @@ fn compile_cost() {
         total += ms;
         count += 1;
         let stages: Vec<String> = stages.iter().map(|(s, b)| format!("{s} {b}")).collect();
-        match cost(device, &file) {
+        match on_stack(|| cost(device, &file)) {
             Ok((again, _)) => {
                 total_again += again;
                 again_count += 1;
