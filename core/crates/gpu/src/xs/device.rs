@@ -164,28 +164,40 @@ impl Device {
     fn raw_backing(&self, device: ComPtr<Device>, desc: &D3D12_RESOURCE_DESC, address: u64) {
         let key = desc_key(desc);
         let buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
-        let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
-        // A view of a texture made there as it describes, the title's own or one made for a view before, sees that
-        // texture, whose writes it must see: it's used again, after any placed over it since.
-        if !buffer && let Some(r) = super::resource::texture_at(address).filter(|r| desc_key(&r.inner.desc) == key) {
-            self.fills.touch(&r.inner);
-            return;
-        }
-        if views.holds(address, &key, buffer) {
+        if self.raw_backed(address, &key, buffer, &self.raw_views.lock().unwrap_or_else(|e| e.into_inner())) {
             return;
         }
         let _scope = owner_scope(Owner::GpuObjects);
+        // The placement waits out any page remap and is made without the raw views held, so descriptor syncs don't
+        // wait behind either.
         let _placing = super::resource::placing();
-        match Resource::placed_at(device, address, *desc, 0, None) {
-            Ok(r) => {
-                let r = ComPtr::new(r);
-                if register(&r) && views.keep(address, key, buffer, r) {
-                    // Loose tables mirrored before view the retired texture: they are mirrored again.
-                    self.bindless.resource_released();
-                }
+        let r = match Resource::placed_at(device, address, *desc, 0, None) {
+            Ok(r) => ComPtr::new(r),
+            Err(e) => {
+                eprintln!("xsemu-core: d3d12_xs: no resource behind a placed raw view at {address:#x}: {e}");
+                return;
             }
-            Err(e) => eprintln!("xsemu-core: d3d12_xs: no resource behind a placed raw view at {address:#x}: {e}"),
+        };
+        let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
+        // Another view backed the address meanwhile: `r` is dropped once the views are let go.
+        if self.raw_backed(address, &key, buffer, &views) {
+            return;
         }
+        if register(&r) && views.keep(address, key, buffer, r) {
+            // Loose tables mirrored before view the retired texture: they are mirrored again.
+            self.bindless.resource_released();
+        }
+    }
+
+    /// Whether a view at `address` as `key` describes is backed already: by a texture made there as it describes, the
+    /// title's own or one made for a view before, which the view must see the writes of, so it's used again, after any
+    /// placed over it since; or by a resource made for such a view.
+    fn raw_backed(&self, address: u64, key: &Desc, buffer: bool, views: &RawViews<ComPtr<Resource>, Work>) -> bool {
+        if !buffer && let Some(r) = super::resource::texture_at(address).filter(|r| desc_key(&r.inner.desc) == *key) {
+            self.fills.touch(&r.inner);
+            return true;
+        }
+        views.holds(address, key, buffer)
     }
 
     /// Notes a new queue's submits, which retired raw-view textures wait for.
