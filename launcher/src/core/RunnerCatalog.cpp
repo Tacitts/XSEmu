@@ -420,10 +420,9 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
         r.failField(QStringLiteral("brokenVersions"), QStringLiteral("is set on a replaced runner, which has no update to offer"));
     s.clearOnVersionChange = r.list("clearOnVersionChange");
     for (const QString& folder : s.clearOnVersionChange) {
-        // a folder below the runner's own or its install, never one of those itself, by its full name
-        // (a ~ would be a Windows short name, which can name the install another way)
-        const QString below = folder.mid(folder.indexOf(QLatin1Char('/')) + 1);
-        if (!isRunnerPath(folder) || QDir::cleanPath(below) == QLatin1String(".") || folder.contains(QLatin1Char('~')))
+        // a folder below the runner's own or its install, every name plain (RunnerSpec::isPlainFolder):
+        // no short name, stream, trailing dot or "." that could name the install another way
+        if (!RunnerSpec::isPlainFolder(folder))
             r.failField(QStringLiteral("clearOnVersionChange"), QStringLiteral("names %1, which is not a folder inside {runnerDir}/ or {installDir}/").arg(folder));
     }
     s.configFile = r.str("configFile");

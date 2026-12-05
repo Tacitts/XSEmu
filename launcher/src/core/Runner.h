@@ -285,6 +285,10 @@ struct RunnerSpec {
     // <runnerDir>/caches-version, empties each clearOnVersionChange folder and then writes it there;
     // returns why it could not (empty: done or nothing to do).
     QString clearCachesOfOtherVersions() const;
+    // A clearOnVersionChange entry: {runnerDir} or {installDir}, then one or more names of letters,
+    // digits, _ and - with inner dots, so no spelling (short name, stream, trailing dot, ".") reaches a
+    // folder other than the one it reads as.
+    static bool isPlainFolder(const QString& folder);
     // `text` with every line whose name starts with oldPrefix (after its indentation) renamed to newPrefix.
     static QString renamedSettings(const QString& text, const QString& oldPrefix, const QString& newPrefix);
 
