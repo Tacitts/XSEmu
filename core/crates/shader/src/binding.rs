@@ -140,7 +140,7 @@ pub const PLAIN_SAMPLERS: u32 = 1024;
 
 /// [`Bindings::known_runs`] entries a draw or dispatch has: one per V# place a pipeline knows a run for, over all its
 /// stages.
-pub const KNOWN_RUNS: u32 = 8;
+pub const KNOWN_RUNS: u32 = 32;
 
 /// One entry of [`Bindings::known_runs`]: what the directory holds for the run covering one V#'s range, when the list's
 /// work runs (the host checks each one recorded as the list is submitted and rewrites it in place; a range that is no
@@ -391,7 +391,7 @@ mod tests {
             (Bindings::START_INSTANCE_DWORD, Bindings::CLOCK_DWORD, Bindings::FIRST_VERTEX_DWORD, Bindings::VERTEX_BUFFERS_DWORD),
             (133, 134, 136, 140)
         );
-        assert_eq!((Bindings::KNOWN_RUNS_DWORD, Bindings::KNOWN_WORDS_DWORD, Bindings::DWORDS), (268, 300, 332));
+        assert_eq!((Bindings::KNOWN_RUNS_DWORD, Bindings::KNOWN_WORDS_DWORD, Bindings::DWORDS), (268, 396, 524));
         assert_eq!(
             (std::mem::offset_of!(Bindings, first_vertex), std::mem::offset_of!(Bindings, vertex_buffers)),
             (Bindings::FIRST_VERTEX_DWORD as usize * 4, Bindings::VERTEX_BUFFERS_DWORD as usize * 4)
@@ -431,8 +431,9 @@ mod tests {
         assert_eq!(d[264..268], [0x2345_6780, 24 << 16 | 1, 4096, 0x3100_0FAC]);
         assert_eq!(d[268..296], [0; 28]);
         assert_eq!(d[296..300], [10, 11, 0xFFFF_0000, 0]);
-        assert_eq!(d[300..304], [1, 2, 3, 4]);
-        assert_eq!(d[304..], [0; 28]);
+        assert_eq!(d[300..396], [0; 96]);
+        assert_eq!(d[396..400], [1, 2, 3, 4]);
+        assert_eq!(d[400..], [0; 124]);
         assert_eq!(vertex_buffer(0x1_2345_6780, 4096, 24), [0x2345_6780, 24 << 16 | 1, 4096, 0x3100_0FAC]);
     }
 
