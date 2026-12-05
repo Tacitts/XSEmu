@@ -1516,7 +1516,8 @@ mod tests {
         watch::arm(a, 0x2_0000);
         // SAFETY: mapped read-write for the title; armed, the first write faults once and runs again.
         unsafe { ((a + 0x1_2345) as *mut u8).write_volatile(5) };
-        assert_eq!(watch::take_written(a, 0x2_0000), [a + 0x1_2000]);
+        let unit: Vec<u64> = (a + 0x1_0000..a + 0x2_0000).step_by(0x1000).collect();
+        assert_eq!(watch::take_written(a, 0x2_0000), unit, "the 64 KiB unit written, opened at once");
         let swapped = [pages[1]];
         assert_eq!(xmem_map_physical_pages(a as *mut c_void, 1, swapped.as_ptr()) as u64, a);
         let written = watch::take_written(a, 0x2_0000);
@@ -1777,13 +1778,14 @@ mod tests {
         assert_eq!(watch::take_written(dest, 0x1_0000).len(), 16, "new contents");
         // SAFETY: the pool page is mapped read-write; armed through its alias, the write faults once.
         unsafe { ((pool + 0x3008) as *mut u64).write_volatile(3) };
-        assert_eq!(watch::take_written(dest, 0x1_0000), [dest + 0x3000], "seen at the watched alias");
+        let unit = |at: u64| (at..at + 0x1_0000).step_by(0x1000).collect::<Vec<u64>>();
+        assert_eq!(watch::take_written(dest, 0x1_0000), unit(dest), "the unit opened through the alias, seen at the watched one");
         assert_eq!(read(dest + 0x3008), 3);
         watch::disarm(dest, 0x1_0000);
         watch::arm(pool, 0x1_0000);
         // SAFETY: the alias is mapped read-write.
         unsafe { ((dest + 0x5000) as *mut u64).write_volatile(5) };
-        assert_eq!(watch::take_written(pool, 0x1_0000), [pool + 0x5000], "and the other way");
+        assert_eq!(watch::take_written(pool, 0x1_0000), unit(pool), "and the other way");
         watch::disarm(pool, 0x1_0000);
         assert_eq!(virtual_free(dest as *mut c_void, 0, MEM_RELEASE.0), 1);
         assert_eq!(virtual_free(pool as *mut c_void, 0, MEM_RELEASE.0), 1);

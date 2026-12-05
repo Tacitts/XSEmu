@@ -162,9 +162,15 @@ pub fn set_sandbox(package: &Path, root: &Path) -> Result<&'static Sandbox, Stri
 
 /// Gives the sandbox folder a low mandatory label, inherited by everything made in it, then drops
 /// this process to low integrity: from here on the OS refuses its writes anywhere else. Fails if a
-/// write beside the sandbox still goes through.
+/// write beside the sandbox still goes through. At low integrity the process can't open the threads
+/// it made before, so they get their title TLS first ([`crate::start::adopt_threads`]).
 pub fn confine(root: &Path) -> Result<(), String> {
     let os = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
+    let adopted = crate::start::adopt_threads().map_err(|e| format!("the title's TLS for the threads already running: {e}"))?;
+    eprintln!(
+        "xsemu-core: title TLS: {} threads already running adopted before confining, {} out of reach",
+        adopted.threads, adopted.unreachable
+    );
     // A low mandatory label, inherited, no write up. Setting it takes the right to change the
     // owner, which a folder the PC made may not give even its owner: then the owner, who may
     // always change the permissions, gives itself full control first.
