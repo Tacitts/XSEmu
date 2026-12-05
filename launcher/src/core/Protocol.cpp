@@ -208,6 +208,8 @@ Event parse(const QByteArray& raw)
         d.code = static_cast<int>(toInt(o, "code"));
         return d;
     }
+    if (ev == QLatin1String("warmup_check"))
+        return WarmupCheck{toInt(o, "pipelines"), toInt(o, "unwarmed")};
     if (ev == QLatin1String("error"))
         return Error{str(o, "message")};
     return Unknown{ev};
