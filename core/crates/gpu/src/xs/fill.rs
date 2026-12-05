@@ -572,6 +572,10 @@ impl Host {
         #[cfg(not(test))]
         let on = untile_gpu::on();
         let program = if on { self.program(device) } else { None };
+        #[cfg(test)]
+        if on && program.is_none() {
+            CPU_WHY.lock().unwrap_or_else(|e| e.into_inner()).push("no untile program".into());
+        }
         let mut plans = Vec::new();
         let (mut cpu_total, mut gpu_total) = (0u64, 0u64);
         for (r, want) in textures {
@@ -590,9 +594,13 @@ impl Host {
                     add(Count::FillCpuOther, footprints.len() as u64);
                     None
                 }
-                Some(_) => {
-                    gpu_source(d, res, tracked, &surface, &fills.tables).inspect_err(|why| add(why.count(), footprints.len() as u64)).ok()
-                }
+                Some(_) => gpu_source(d, res, tracked, &surface, &fills.tables)
+                    .inspect_err(|why| {
+                        add(why.count(), footprints.len() as u64);
+                        #[cfg(test)]
+                        CPU_WHY.lock().unwrap_or_else(|e| e.into_inner()).push(format!("texture at {:#x}: {why:?}", res.address));
+                    })
+                    .ok(),
             };
             let total = if source.is_some() { &mut gpu_total } else { &mut cpu_total };
             for (_, f, rows) in &mut footprints {
@@ -768,6 +776,10 @@ unsafe fn untile_on_gpu(list: &ID3D12GraphicsCommandList, program: &Program, scr
     }
 }
 
+/// Tests: why textures a forced GPU untile left on the CPU.
+#[cfg(test)]
+pub(super) static CPU_WHY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// Why a texture a fill copies stays on the CPU untile, counted by subresource.
 #[derive(Clone, Copy, Debug)]
 enum Fallback {
@@ -855,7 +867,12 @@ fn gpu_source(
             }
             Ok(Source { chunk, into, read: 0..bytes, tables })
         }
-        _ => {
+        _other => {
+            #[cfg(test)]
+            CPU_WHY.lock().unwrap_or_else(|e| e.into_inner()).push(match &_other {
+                Err(e) => format!("texture at {address:#x}: no heap: {e}"),
+                Ok(_) => format!("texture at {address:#x}: a heap with no buffer over it"),
+            });
             if !in_sections {
                 tracked.no_heap.store(true, Ordering::Relaxed);
             }

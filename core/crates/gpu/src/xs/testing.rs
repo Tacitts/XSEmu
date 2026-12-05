@@ -1114,7 +1114,12 @@ mod resources {
                 transition(l, &texture, 0x800, 0x80);
             });
             let untiled = dev.fills.gpu_untiled.load(std::sync::atomic::Ordering::Relaxed) - before;
-            assert_eq!(untiled, u64::from(count), "format {format}: every subresource untiled on the GPU");
+            assert_eq!(
+                untiled,
+                u64::from(count),
+                "format {format}: every subresource untiled on the GPU; left on the CPU: {:?}",
+                crate::xs::fill::CPU_WHY.lock().unwrap()
+            );
             // SAFETY: a mapped readback buffer the GPU is done with.
             let got = unsafe { std::slice::from_raw_parts(map(&back), total as usize) };
             let mut want = vec![0u8; total as usize];
