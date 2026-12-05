@@ -1633,14 +1633,15 @@ void TestControllers::aBrokenVersionMustUpdateAndANewVersionEmptiesItsCaches()
     for (const QString& file : cleared + kept)
         QVERIFY2(QFileInfo::exists(dir.filePath(file)), qPrintable(file)); // nothing is touched by a refusal
 
+    // the stand-in ends its run at once: the clear happens before the program starts, and larp's stop
+    // would otherwise wait out its 10 s grace on Windows
+    qputenv("FAKE_XSEMU_SCENARIO", "files_missing");
     const auto play = [&] {
         QSignalSpy exited(&emu, &EmulatorController::exited);
         QString why;
         QVERIFY2(emu.start(game, 0, &why), qPrintable(why));
-        QVERIFY(!exited.wait(1500));
-        QVERIFY(emu.isActive());
-        emu.stop();
-        QTRY_COMPARE_WITH_TIMEOUT(emu.state(), EmulatorController::State::Idle, 15000);
+        QVERIFY(exited.wait(15000));
+        QTRY_VERIFY_WITH_TIMEOUT(m_gate->isFree(), 15000);
     };
     installFakeRunner(id); // updated to the pin
     QVERIFY(!runners.status(id).mustUpdate);
