@@ -207,6 +207,14 @@ struct Verify {
     paged: bool,
 }
 
+/// What [`Verify::changed`] found of a texture's title bytes read again.
+#[derive(Clone, Copy, Default)]
+struct Changed {
+    bytes: usize,
+    pages: usize,
+    unreadable: usize,
+}
+
 /// Tests: subresources `gpu.untile_verify` found matching and differing.
 #[cfg(test)]
 pub(super) static VERIFIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -253,7 +261,7 @@ impl Verify {
         let back = d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, len, D3D12_RESOURCE_STATE_COPY_DEST).ok()?;
         Some(Verify {
             back,
-            _charge: charge(Owner::GpuStaging, Domain::Ram, len),
+            _charge: charge(Owner::GpuStaging, Domain::Ram, 2 * len + tiled.len() as u64),
             base,
             len,
             want,
@@ -265,17 +273,25 @@ impl Verify {
         })
     }
 
-    /// The title's bytes under the texture read again: how many differ from those the CPU untiled, and in how many
-    /// 4 KiB pages.
-    fn changed(&self) -> (usize, usize) {
-        let now = readable_spans(self.address, self.tiled.len() as u64, std::iter::once(0..self.tiled.len() as u64).collect());
-        let (mut bytes, mut pages) = (0, 0);
-        for (a, b) in now.chunks(0x1000).zip(self.tiled.chunks(0x1000)) {
-            let n = a.iter().zip(b).filter(|(a, b)| a != b).count();
-            bytes += n;
-            pages += usize::from(n != 0);
+    /// The title's bytes under the texture read again, 4 KiB at a time: how many differ from those the CPU untiled and
+    /// in how many pages, and the pages that can't be read any more.
+    fn changed(&self) -> Changed {
+        let mut changed = Changed::default();
+        let mut now = [0u8; 0x1000];
+        for (i, was) in self.tiled.chunks(0x1000).enumerate() {
+            let now = &mut now[..was.len()];
+            let at = self.address + i as u64 * 0x1000;
+            // SAFETY: copies `now.len()` bytes of this process into `now`; the call fails instead of faulting where a
+            // page can't be read.
+            if unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const c_void, now.as_mut_ptr().cast(), now.len(), None) }.is_err() {
+                changed.unreadable += 1;
+                continue;
+            }
+            let n = now.iter().zip(was).filter(|(a, b)| a != b).count();
+            changed.bytes += n;
+            changed.pages += usize::from(n != 0);
         }
-        (bytes, pages)
+        changed
     }
 
     /// Compares the rows read back with the CPU's once the fill is done: the subresources that match and those that
@@ -303,8 +319,8 @@ impl Verify {
                 None => add(Count::FillVerified, 1),
                 Some((y, x)) => {
                     add(Count::FillVerifyMismatches, 1);
-                    let (bytes, pages) = *changed.get_or_insert_with(|| self.changed());
-                    if bytes == 0 {
+                    let Changed { bytes, pages, unreadable } = *changed.get_or_insert_with(|| self.changed());
+                    if bytes == 0 && unreadable == 0 {
                         add(Count::FillVerifyUnchanged, 1);
                     }
                     if MISMATCHES_LOGGED.fetch_add(1, Ordering::Relaxed) < LOGGED_MISMATCHES {
@@ -320,9 +336,14 @@ impl Verify {
                             if self.paged { "through its pool's windows" } else { "read in place" },
                             rows.mip,
                             rows.slice,
-                            match bytes {
-                                0 => "its title bytes, read again after the fill, hadn't changed since the CPU's read".to_string(),
-                                _ => format!("{bytes} of its title bytes, in {pages} pages, changed after the CPU's read"),
+                            match (bytes, unreadable) {
+                                (0, 0) => "its title bytes, read again after the fill, hadn't changed since the CPU's read".to_string(),
+                                (0, _) => format!(
+                                    "its title bytes, read again after the fill, hadn't changed where they could be, but {unreadable} of its pages couldn't be read"
+                                ),
+                                _ => format!(
+                                    "{bytes} of its title bytes, in {pages} pages, changed after the CPU's read ({unreadable} pages couldn't be read again)"
+                                ),
                             },
                         );
                     }
