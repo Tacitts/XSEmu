@@ -849,6 +849,163 @@ pub fn diag_title_line() -> String {
     )
 }
 
+/// Diag (`XSEMU_DIAG_SUPERSEDE`): whether a resource an overlapping newer one superseded ever reaches the Core again.
+pub static DIAG_SUP_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("XSEMU_DIAG_SUPERSEDE").is_some());
+static DIAG_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+/// 0-3 superseded by class (exact, covered, holds the new one, partial); 4-7 their age when superseded; 8-17 touches
+/// after by kind; 18-21 touches by class; 22-25 touches by time since superseded; 26-29 objects touched by class;
+/// 30 placed-X creates; 31 out held null; 32 out held a resource the new one superseded; 33 out held something else;
+/// 34 out on the stack; 35 superseded by a texture; 36 creates overlapping nothing.
+pub static DIAG_SUP: [AtomicU64; 40] = [const { AtomicU64::new(0) }; 40];
+pub static DIAG_OUT_SLOTS: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+thread_local! {
+    pub static DIAG_LAST_OVER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn diag_ms() -> u64 {
+    DIAG_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+fn diag_bucket(ms: u64) -> usize {
+    match ms {
+        0..16 => 0,
+        16..1000 => 1,
+        1000..10_000 => 2,
+        _ => 3,
+    }
+}
+
+fn diag_supersede(new: &Resource) {
+    let (ns, ne) = (new.address, new.address.saturating_add(new.desc.Width.max(1)));
+    let over: Vec<(u64, usize)> = match BY_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(index) => index.buffers_over(ns, ne).collect(),
+        None => Vec::new(),
+    };
+    let now = diag_ms();
+    let mut hit = Vec::new();
+    for old in over.into_iter().filter_map(|(serial, raw)| Resource::live(raw as u64, serial)) {
+        let o = &old.inner;
+        if o.serial == new.serial {
+            continue;
+        }
+        let (os, oe) = (o.address, o.address.saturating_add(o.desc.Width.max(1)));
+        let class = if (os, oe) == (ns, ne) {
+            0
+        } else if ns <= os && oe <= ne {
+            1
+        } else if os <= ns && ne <= oe {
+            2
+        } else {
+            3
+        };
+        hit.push(old.as_raw() as usize);
+        if o.diag_sup.compare_exchange(0, (now << 3) | class, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            DIAG_SUP[class as usize].fetch_add(1, Ordering::Relaxed);
+            DIAG_SUP[4 + diag_bucket(now.saturating_sub(o.diag_born))].fetch_add(1, Ordering::Relaxed);
+            if !is_buffer(&new.desc) {
+                DIAG_SUP[35].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    if hit.is_empty() {
+        DIAG_SUP[36].fetch_add(1, Ordering::Relaxed);
+    }
+    DIAG_LAST_OVER.with(|l| *l.borrow_mut() = hit);
+}
+
+/// Diag: the title passed resource `raw` (one of ours) to the Core; `kind` 0 a device or list call, 1 Map, 2 Unmap,
+/// 3 GetDesc, 4 GetGPUVirtualAddress, 5 GetHeapProperties, 6 AddRef, 7 Release, 8 QueryInterface, 9 private data,
+/// name or device.
+pub fn diag_touch(raw: *mut c_void, kind: usize) {
+    if !*DIAG_SUP_ON || raw.is_null() {
+        return;
+    }
+    // SAFETY: the caller's live resource.
+    let r = unsafe { &*(raw as *const super::com::Com<Resource>) };
+    let s = r.inner.diag_sup.load(Ordering::Relaxed);
+    if s == 0 {
+        return;
+    }
+    let class = (s & 3) as usize;
+    DIAG_SUP[8 + kind].fetch_add(1, Ordering::Relaxed);
+    DIAG_SUP[18 + class].fetch_add(1, Ordering::Relaxed);
+    DIAG_SUP[22 + diag_bucket(diag_ms().saturating_sub(s >> 3))].fetch_add(1, Ordering::Relaxed);
+    if s & 4 == 0 && r.inner.diag_sup.fetch_or(4, Ordering::Relaxed) & 4 == 0 {
+        DIAG_SUP[26 + class].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn diag_supersede_line() -> String {
+    if !*DIAG_SUP_ON {
+        return String::new();
+    }
+    let (mut live, mut sup, mut touched) = (0u64, [0u64; 4], [0u64; 4]);
+    for &raw in LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|m| m.values()) {
+        live += 1;
+        // SAFETY: a resource in LIVE is not freed while LIVE is locked.
+        let s = unsafe { &*(raw as *const super::com::Com<Resource>) }.inner.diag_sup.load(Ordering::Relaxed);
+        if s != 0 {
+            sup[(s & 3) as usize] += 1;
+            touched[(s & 3) as usize] += u64::from(s & 4 != 0);
+        }
+    }
+    let g = |i: usize| DIAG_SUP[i].load(Ordering::Relaxed);
+    let slots = DIAG_OUT_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |s| s.len());
+    format!(
+        "supersede: live {live}, superseded live exact {} covered {} holds {} partial {} (touched after {} {} {} {}); \
+         superseded ever exact {} covered {} holds {} partial {} (by a texture {}), creates over nothing {}; \
+         age when superseded <16ms {} <1s {} <10s {} more {}; touches after: call {} Map {} Unmap {} GetDesc {} GPUVA {} \
+         HeapProps {} AddRef {} Release {} QI {} other {}; by class {} {} {} {}; since superseded <16ms {} <1s {} <10s {} \
+         more {}; objects touched {} {} {} {}; placed-X creates {}: out held null {}, a superseded one {}, other {}, on \
+         stack {}, distinct out slots {slots}",
+        sup[0],
+        sup[1],
+        sup[2],
+        sup[3],
+        touched[0],
+        touched[1],
+        touched[2],
+        touched[3],
+        g(0),
+        g(1),
+        g(2),
+        g(3),
+        g(35),
+        g(36),
+        g(4),
+        g(5),
+        g(6),
+        g(7),
+        g(8),
+        g(9),
+        g(10),
+        g(11),
+        g(12),
+        g(13),
+        g(14),
+        g(15),
+        g(16),
+        g(17),
+        g(18),
+        g(19),
+        g(20),
+        g(21),
+        g(22),
+        g(23),
+        g(24),
+        g(25),
+        g(26),
+        g(27),
+        g(28),
+        g(29),
+        g(30),
+        g(31),
+        g(32),
+        g(33),
+        g(34)
+    )
+}
+
 pub fn diag_line() -> String {
     let g = |i: usize| DIAG_LIVE[i].load(Ordering::Relaxed);
     let names = ["mapped", "title", "address", "block", "title-range", "small", "runs", "unplaced", "reserved"];
@@ -1096,6 +1253,11 @@ pub struct Resource {
     pub device: ComPtr<Device>,
     /// Diag: the title's AddRef calls less its Release calls; -1 once it has let go of the reference it was made with.
     pub diag_title: std::sync::atomic::AtomicI32,
+    /// Diag (`XSEMU_DIAG_SUPERSEDE`): 0, or the ms a newer resource first overlapped it, shifted left 3, with bit 2 set
+    /// once the title passed it to the Core after that and its overlap class in bits 0-1.
+    pub diag_sup: AtomicU64,
+    /// Diag: the ms it was made at.
+    pub diag_born: u64,
 }
 
 /// A depth target's shadow: a texture of its typeless format and size that takes unordered access, which a depth
@@ -1537,6 +1699,8 @@ impl Resource {
             _charge: charge,
             device,
             diag_title: std::sync::atomic::AtomicI32::new(0),
+            diag_sup: AtomicU64::new(0),
+            diag_born: if *DIAG_SUP_ON { diag_ms() } else { 0 },
         }
     }
 
@@ -1873,6 +2037,9 @@ pub fn register(r: &ComPtr<Resource>) -> bool {
     let _scope = owner_scope(Owner::GpuObjects);
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(r.inner.serial, r.as_raw() as usize);
     let res = &r.inner;
+    if *DIAG_SUP_ON {
+        diag_supersede(res);
+    }
     BY_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(AddressIndex::new).insert(
         res.address,
         res.desc.Width,
@@ -1991,6 +2158,7 @@ impl Class for Resource {
 /// live in VRAM, where the CPU can't reach them; its failure names the resource.
 unsafe extern "system" fn map(p: This, subresource: u32, _read: *const c_void, out: *mut *mut c_void) -> Hresult {
     #[allow(clippy::redundant_closure_call)]
+    diag_touch(p as *mut c_void, 1);
     let hr: Hresult = (move || -> Hresult {
         let r = this(p);
         if !(r.cpu_visible || r.fill.as_ref().is_some_and(|t| t.fillable)) || subresource != 0 {
@@ -2012,9 +2180,12 @@ unsafe extern "system" fn map(p: This, subresource: u32, _read: *const c_void, o
     })
 }
 
-unsafe extern "system" fn unmap(_: This, _subresource: u32, _written: *const c_void) {}
+unsafe extern "system" fn unmap(p: This, _subresource: u32, _written: *const c_void) {
+    diag_touch(p as *mut c_void, 2);
+}
 
 unsafe extern "system" fn get_desc(p: This, out: *mut D3D12_RESOURCE_DESC) {
+    diag_touch(p as *mut c_void, 3);
     if !out.is_null() {
         // SAFETY: the title's out pointer.
         unsafe { *out = this(p).desc };
@@ -2023,10 +2194,12 @@ unsafe extern "system" fn get_desc(p: This, out: *mut D3D12_RESOURCE_DESC) {
 
 /// The address the CPU uses too: console graphics memory is one address space.
 unsafe extern "system" fn gpu_address(p: This) -> u64 {
+    diag_touch(p as *mut c_void, 4);
     this(p).address
 }
 
 unsafe extern "system" fn heap_properties(p: This, props: *mut D3D12_HEAP_PROPERTIES, flags: *mut D3D12_HEAP_FLAGS) -> Hresult {
+    diag_touch(p as *mut c_void, 5);
     #[allow(clippy::redundant_closure_call)]
     let hr: Hresult = (move || -> Hresult {
         let r = this(p);

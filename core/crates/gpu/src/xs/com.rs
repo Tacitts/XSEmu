@@ -234,7 +234,11 @@ pub unsafe fn downcast<'a, T: Class>(raw: *mut c_void) -> Option<&'a Com<T>> {
     let vtbl = unsafe { *raw.cast::<*const usize>() };
     let ours = |e: Edition| VTABLES[e as usize][T::IFACE as usize].get().is_some_and(|t| t.as_ptr().wrapping_add(1) == vtbl);
     // SAFETY: the vtable is ours for `T`, so the object is a `Com<T>`.
-    Edition::ALL.into_iter().any(ours).then(|| unsafe { &*raw.cast::<Com<T>>() })
+    let found = Edition::ALL.into_iter().any(ours).then(|| unsafe { &*raw.cast::<Com<T>>() });
+    if found.is_some() && T::IFACE == Iface::Resource {
+        super::resource::diag_touch(raw, 0);
+    }
+    found
 }
 
 /// The interface of one of our objects.
@@ -432,6 +436,7 @@ unsafe fn private<'a>(this: *mut c_void) -> &'a Mutex<Vec<(Guid, Private)>> {
 }
 
 unsafe extern "system" fn query_interface(this: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> Hresult {
+    diag_touch_any(this, 8);
     #[allow(clippy::redundant_closure_call)]
     let hr: Hresult = (move || -> Hresult {
         if out.is_null() {
@@ -476,6 +481,14 @@ unsafe extern "system" fn query_interface(this: *mut c_void, iid: *const Guid, o
     })
 }
 
+/// Diag: a generic method called on one of our objects; counted when it is a resource.
+fn diag_touch_any(this: *mut c_void, kind: usize) {
+    // SAFETY: `this` is one of ours.
+    if *super::resource::DIAG_SUP_ON && !this.is_null() && unsafe { iface_of(this) } == Iface::Resource {
+        super::resource::diag_touch(this, kind);
+    }
+}
+
 /// Diag: the references on a live object.
 pub fn diag_refs(this: *mut c_void) -> u32 {
     // SAFETY: the caller's live object.
@@ -500,12 +513,18 @@ fn diag_title<T: Class>(this: *mut c_void, by: i32) {
 }
 
 unsafe extern "system" fn title_add_ref<T: Class>(this: *mut c_void) -> u32 {
+    if T::IFACE == Iface::Resource {
+        super::resource::diag_touch(this, 6);
+    }
     diag_title::<T>(this, 1);
     // SAFETY: as `add_ref`.
     unsafe { add_ref(this) }
 }
 
 unsafe extern "system" fn title_release<T: Class>(this: *mut c_void) -> u32 {
+    if T::IFACE == Iface::Resource {
+        super::resource::diag_touch(this, 7);
+    }
     diag_title::<T>(this, -1);
     // SAFETY: as `release`.
     unsafe { release::<T>(this) }
@@ -531,6 +550,7 @@ unsafe extern "system" fn release<T: Class>(this: *mut c_void) -> u32 {
 }
 
 unsafe extern "system" fn get_private_data(this: *mut c_void, guid: *const Guid, size: *mut u32, data: *mut c_void) -> Hresult {
+    diag_touch_any(this, 9);
     #[allow(clippy::redundant_closure_call)]
     let hr: Hresult = (move || -> Hresult {
         if guid.is_null() || size.is_null() {
@@ -598,6 +618,7 @@ fn store(this: *mut c_void, guid: Guid, value: Option<Private>) {
 }
 
 unsafe extern "system" fn set_private_data(this: *mut c_void, guid: *const Guid, size: u32, data: *const c_void) -> Hresult {
+    diag_touch_any(this, 9);
     #[allow(clippy::redundant_closure_call)]
     let hr: Hresult = (move || -> Hresult {
         if guid.is_null() || (size > 0 && data.is_null()) {
@@ -626,6 +647,7 @@ unsafe extern "system" fn set_private_data(this: *mut c_void, guid: *const Guid,
 }
 
 unsafe extern "system" fn set_private_data_interface(this: *mut c_void, guid: *const Guid, unknown: *mut c_void) -> Hresult {
+    diag_touch_any(this, 9);
     #[allow(clippy::redundant_closure_call)]
     let hr: Hresult = (move || -> Hresult {
         if guid.is_null() {
@@ -644,6 +666,7 @@ unsafe extern "system" fn set_private_data_interface(this: *mut c_void, guid: *c
 }
 
 unsafe extern "system" fn set_name(this: *mut c_void, name: *const u16) -> Hresult {
+    diag_touch_any(this, 9);
     #[allow(clippy::redundant_closure_call)]
     let hr: Hresult = (move || -> Hresult {
         if name.is_null() {
@@ -667,6 +690,7 @@ unsafe extern "system" fn set_name(this: *mut c_void, name: *const u16) -> Hresu
 }
 
 unsafe extern "system" fn get_device(this: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> Hresult {
+    diag_touch_any(this, 9);
     #[allow(clippy::redundant_closure_call)]
     let hr: Hresult = (move || -> Hresult {
         if out.is_null() {

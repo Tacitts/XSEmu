@@ -745,7 +745,29 @@ unsafe extern "system" fn create_placed_x(
         // SAFETY: as above.
         let clear = unsafe { clear.as_ref() };
         let _placing = super::resource::placing();
-        hand_resource(Resource::placed_at(me(p), address, *desc, state, clear), iid, out)
+        if !*super::resource::DIAG_SUP_ON {
+            return hand_resource(Resource::placed_at(me(p), address, *desc, state, clear), iid, out);
+        }
+        // SAFETY: the title's out pointer, read before it is written.
+        let before = if out.is_null() { 0 } else { unsafe { out.cast::<usize>().read_volatile() } };
+        let hr = hand_resource(Resource::placed_at(me(p), address, *desc, state, clear), iid, out);
+        let d = &super::resource::DIAG_SUP;
+        d[30].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let local = 0u8;
+        if (out as usize).abs_diff(std::ptr::addr_of!(local) as usize) < 1 << 20 {
+            d[34].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let held = super::resource::DIAG_LAST_OVER.with(|l| l.borrow().contains(&before));
+        d[if before == 0 {
+            31
+        } else if held {
+            32
+        } else {
+            33
+        }]
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        super::resource::DIAG_OUT_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(out as usize);
+        hr
     })();
     // SAFETY: the title's inputs, read only to describe a failure.
     super::failures::failed(hr, "ID3D12Device::CreatePlacedResourceX", || {
