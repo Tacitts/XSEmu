@@ -715,9 +715,16 @@ void setupSteps(QPointer<QWidget> window, Services& s, const RunnerSpec& spec, c
         else
             askSetup(window, s, spec, step, r, next);
     });
-    // its own button is running it right now: Play does not wait on that, and the step stays as it was
-    if (!started)
-        next();
+    // already running (another Play's check, or its button on the Runners page): this Play stops here and
+    // says so, rather than start the game before the step has answered
+    if (!started && window) {
+        auto* d = new Dialog(window, 460);
+        d->setObjectName(QStringLiteral("runnerSetupBusy"));
+        begin(d, QStringLiteral("info"), Theme::Tone::Neutral, QStringLiteral("%1: its %2 is running now").arg(spec.name, step.label));
+        d->body()->addWidget(paragraph(QStringLiteral("Play again once it has finished.")));
+        d->addButton(closeButton(d, QStringLiteral("Close")));
+        d->open();
+    }
 }
 
 }

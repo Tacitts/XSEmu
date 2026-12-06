@@ -113,8 +113,10 @@ public:
             } else if (!info.hProcess) {
                 error = QStringLiteral("Windows started it as administrator but gave no way to see how it ended.");
             } else {
-                if (WaitForSingleObject(info.hProcess, DWORD(RunnerSetup::kTimeoutMs)) != WAIT_OBJECT_0) {
-                    error = QStringLiteral("It did not finish within %1 minutes as administrator.").arg(RunnerSetup::kTimeoutMs / 60000);
+                // until it has really ended: the runner stays busy while an administrator process may still
+                // change what the step sets, and a handle from runas may not be allowed to end it
+                if (WaitForSingleObject(info.hProcess, INFINITE) != WAIT_OBJECT_0) {
+                    error = QStringLiteral("Windows could not say how it ended as administrator (error %1).").arg(GetLastError());
                 } else {
                     DWORD exitCode = 0;
                     GetExitCodeProcess(info.hProcess, &exitCode);
@@ -258,6 +260,7 @@ void RunnerSetup::runAsPlayer(const RunnerSpec& spec, const QString& program, co
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, p, [p, end] {
         p->kill();
+        p->waitForFinished(10000);
         end(-1, QStringLiteral("It did not finish within %1 minutes.").arg(kTimeoutMs / 60000));
     });
     connect(p, &QProcess::finished, p, [end](int code, QProcess::ExitStatus status) {

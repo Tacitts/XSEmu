@@ -32,7 +32,8 @@ public:
 
     // Runs a program as administrator and says how it ended: Windows asks the player first (ShellExecuteEx
     // "runas", one prompt). done(exitCode, error) on the context's thread; error is set when it did not
-    // run or its end is not known (the prompt was declined), and exitCode then means nothing.
+    // run or its end is not known (the prompt was declined), and exitCode then means nothing. done comes only
+    // once the process has ended, however long it takes, so nothing runs beside it.
     class Elevator {
     public:
         virtual ~Elevator() = default;

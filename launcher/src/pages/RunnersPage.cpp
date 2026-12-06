@@ -323,10 +323,13 @@ public:
                 r.undo->setObjectName(QStringLiteral("setupUndo-%1-%2").arg(spec.id, step.key));
                 buttons->addWidget(r.undo, 0, Qt::AlignRight);
                 connect(r.undo, &Button::clicked, this, [this, step] {
-                    // the undo may find nothing of its own to put back: its check says what is left
-                    m_s.runnerSetup.run(m_spec, step, RunnerSetup::Mode::Undo, true, [this, step](const RunnerSetup::Result&) {
+                    // the undo may find nothing of its own to put back: its check says what is left. The card
+                    // may be gone by then (a refreshed list), so the answer holds only the service and a copy
+                    Services& services = m_s;
+                    const RunnerSpec runner = m_spec;
+                    services.runnerSetup.run(runner, step, RunnerSetup::Mode::Undo, true, [&services, runner, step](const RunnerSetup::Result&) {
                         if (step.check)
-                            m_s.runnerSetup.run(m_spec, step, RunnerSetup::Mode::Quiet, false);
+                            services.runnerSetup.run(runner, step, RunnerSetup::Mode::Quiet, false);
                     });
                 });
             }
