@@ -54,6 +54,22 @@ fn main() {
         ("image classes", Box::new(|k: &Known| format!("{:?} {:?}", k.image_classes, k.image_guarded))),
         ("table runs", Box::new(|k: &Known| format!("{:?}", k.table_runs))),
         ("images apart/common", Box::new(|k: &Known| format!("{} {}", k.images_apart, k.images_common))),
+        ("whole, null V#s dropped", Box::new(|k: &Known| {
+            let nulls: Vec<_> = k.buffer_word3.iter().filter(|(_, w)| *w == 0).map(|(p, _)| *p).collect();
+            let mut k = k.clone();
+            k.buffer_word3.retain(|(_, w)| *w != 0);
+            k.buffer_guarded.retain(|p| !nulls.contains(p));
+            format!("{k:?}")
+        })),
+        ("whole, null V#s and runs dropped", Box::new(|k: &Known| {
+            let nulls: Vec<_> = k.buffer_word3.iter().filter(|(_, w)| *w == 0).map(|(p, _)| *p).collect();
+            let mut k = k.clone();
+            k.buffer_word3.retain(|(_, w)| *w != 0);
+            k.buffer_guarded.retain(|p| !nulls.contains(p));
+            k.buffer_runs.clear();
+            k.table_runs.clear();
+            format!("{k:?}")
+        })),
         ("all but runs", Box::new(|k: &Known| format!("{:?} {:?} {:?} {:?} {}", k.buffer_word3, k.buffer_guarded, k.image_classes, k.image_guarded, k.images_apart))),
         ("all but runs, word3 masked", Box::new(move |k: &Known| format!("{:?} {:?} {:?} {:?} {}", k.buffer_word3.iter().map(|(p, w)| (p, w & mask)).collect::<Vec<_>>(), k.buffer_guarded, k.image_classes, k.image_guarded, k.images_apart))),
     ];
