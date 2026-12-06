@@ -908,6 +908,10 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             let mut program = translated(&device.inner, program_recipe, shape.first().unwrap_or(&Known::default()))?;
             let root = host_root(&device.inner).map_err(|hr| (hr, "the host refused the binding contract's root signature".to_string()))?;
             let dxil = std::mem::take(&mut program.dxil);
+            if let Some(dir) = std::env::var_os("XSEMU_DXIL_DUMP") {
+                let id = super::call_times::Program::of(&program_recipe.native.code).id;
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:016x}-{}.dxil", dxil.len())), &dxil);
+            }
             let refused = format!(
                 "the host refused the translated program ({} KiB of DXIL from {} dwords of console code, {} VGPRs, {} bytes of LDS)",
                 dxil.len().div_ceil(1024),
