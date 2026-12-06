@@ -143,17 +143,25 @@ pub fn compile<T>(programs: &str, dxil: usize, work: impl FnOnce() -> T) -> T {
     if let Some(line) = slow_compile(took, programs) {
         eprintln!("{line}");
     }
-    if let Some(m) = mark
-        && took >= Duration::from_secs(1)
-    {
-        let peak = m.peak();
-        eprintln!(
-            "xsemu-core: d3d12_xs: compile peak: {:.0} MB of host heap for {} KiB of DXIL ({:.0} bytes a DXIL byte) over {:.1} s",
-            peak as f64 / (1024.0 * 1024.0),
-            dxil / 1024,
-            peak as f64 / dxil.max(1) as f64,
-            took.as_secs_f64()
-        );
+    if let Some(m) = mark {
+        static KEPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let kept = m.kept();
+        let all = KEPT.fetch_add(kept, Ordering::Relaxed) + kept;
+        let made = MADE.fetch_add(1, Ordering::Relaxed) + 1;
+        if took >= Duration::from_secs(1) || made % 50 == 0 {
+            const MB: f64 = 1024.0 * 1024.0;
+            let peak = m.peak();
+            eprintln!(
+                "xsemu-core: d3d12_xs: compile peak: {:.0} MB of host heap for {} KiB of DXIL ({:.0} bytes a DXIL byte) over {:.1} s, {:.1} MB kept after it; {:.0} MB kept by the {made} pipelines made so far",
+                peak as f64 / MB,
+                dxil / 1024,
+                peak as f64 / dxil.max(1) as f64,
+                took.as_secs_f64(),
+                kept as f64 / MB,
+                all as f64 / MB
+            );
+        }
     }
     out
 }

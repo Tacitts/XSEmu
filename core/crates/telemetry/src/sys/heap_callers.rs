@@ -83,6 +83,11 @@ pub(crate) fn peak_since(start: i64) -> u64 {
     HERE.try_with(|h| (h.get().1 - start).max(0) as u64).unwrap_or(0)
 }
 
+/// How far this thread's counted heap bytes are above `start` now: what it kept.
+pub(crate) fn kept_since(start: i64) -> i64 {
+    HERE.try_with(|h| h.get().0 - start).unwrap_or(0)
+}
+
 fn size(heap: HANDLE, p: *const c_void) -> usize {
     let f = SIZE.load(Relaxed);
     if p.is_null() || f == 0 {

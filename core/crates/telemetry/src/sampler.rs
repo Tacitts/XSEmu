@@ -234,6 +234,14 @@ impl HeapMark {
         #[cfg(not(windows))]
         0
     }
+
+    /// How far this thread's host heap bytes are above the mark now: what the work since kept.
+    pub fn kept(&self) -> i64 {
+        #[cfg(windows)]
+        return crate::sys::heap_callers::kept_since(self.start);
+        #[cfg(not(windows))]
+        0
+    }
 }
 
 /// The latest snapshot without waiting for its lock (the crash handler asks): `None` while it is
