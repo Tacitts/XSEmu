@@ -35,7 +35,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_FREE, MEM_IMAGE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_NOCACHE, PAGE_WRITECOMBINE, VirtualQuery,
 };
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, GetThreadDescription, OpenThread,
@@ -354,13 +354,18 @@ fn read_cores() -> Vec<(u64, u64)> {
 }
 
 fn read_process() -> ProcessMemory {
-    let mut c = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
-    // SAFETY: the EX struct starts with the base struct and its size is passed.
+    let mut c = PROCESS_MEMORY_COUNTERS_EX2 { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32, ..Default::default() };
+    // SAFETY: the EX2 struct starts with the base struct and its size is passed.
     let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb) }.is_ok();
     if !ok {
         return ProcessMemory::default();
     }
-    ProcessMemory { private_bytes: c.PrivateUsage as u64, working_set: c.WorkingSetSize as u64, ..Default::default() }
+    ProcessMemory {
+        private_bytes: c.PrivateUsage as u64,
+        working_set: c.WorkingSetSize as u64,
+        private_working_set: c.PrivateWorkingSetSize as u64,
+        ..Default::default()
+    }
 }
 
 /// Whether an image page with this protection is charged to the process's commit: a writable or
