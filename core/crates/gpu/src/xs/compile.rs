@@ -83,6 +83,21 @@ pub const RAYS_OFF: super::com::Hresult = 0xA058_0001_u32 as i32;
 /// counted rather than logged as a failure.
 pub const COMPILING: super::com::Hresult = 0x8000_000a_u32 as i32;
 
+static WAIT_DISPATCHES: AtomicU32 = AtomicU32::new(512);
+
+/// Under [`skips`], dispatches of compute programs of at most `dwords` dwords of console code wait for their pipeline
+/// rather than being skipped (`gpu.wait_small_dispatches`), 0 none: a title's small compute passes clear, reset and
+/// count, and one skipped while it queues behind the frame's other compiles leaves what it should have reset to grow.
+pub fn set_wait_dispatches(dwords: u32) {
+    WAIT_DISPATCHES.store(dwords, Ordering::Relaxed);
+}
+
+/// Whether a dispatch of a compute program of `dwords` dwords waits for its pipeline under [`skips`].
+pub fn waits_for_dispatch(dwords: usize) -> bool {
+    let most = WAIT_DISPATCHES.load(Ordering::Relaxed);
+    most != 0 && dwords <= most as usize
+}
+
 /// Skips draws and dispatches whose pipeline is still compiling from now on, or waits for the compile.
 pub fn set_skip(on: bool) {
     SKIP.store(on, Ordering::Relaxed);
@@ -1201,6 +1216,14 @@ mod tests {
             .expect("the last");
         job();
         assert!(!asked, "memory is asked only for a large pick");
+    }
+
+    #[test]
+    fn small_dispatches_wait_up_to_the_setting_and_0_waits_for_none() {
+        assert!(waits_for_dispatch(96) && waits_for_dispatch(512) && !waits_for_dispatch(513));
+        set_wait_dispatches(0);
+        assert!(!waits_for_dispatch(96));
+        set_wait_dispatches(512);
     }
 
     #[test]

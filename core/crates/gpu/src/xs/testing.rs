@@ -585,7 +585,7 @@ mod resources {
             gate.lock().unwrap().recv().unwrap();
             Err((E_FAIL, "refused".to_string()))
         });
-        let pso = PipelineState::pending_for_tests(device, host);
+        let pso = PipelineState::pending_for_tests(device, host, false);
         let skipped = STATS.skipped.load(Ordering::Relaxed);
         let started = std::time::Instant::now();
         assert_eq!(pso.bind(&|_, _| Known::default()).err().map(|e| e.0), Some(COMPILING));
@@ -596,6 +596,34 @@ mod resources {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(pso.bind(&|_, _| Known::default()).err().map(|e| e.0), Some(E_FAIL), "the host's answer once compiled");
+    }
+
+    /// A small dispatch's pipeline still compiling is waited for, not skipped, under `gpu.skip_compiling`: the bind gives
+    /// the host's answer once the compile ends.
+    #[test]
+    fn a_small_dispatchs_pipeline_still_compiling_is_waited_for() {
+        use crate::xs::com::{ComPtr, E_FAIL};
+        use crate::xs::compile::{Need, Pending};
+        use crate::xs::device::Device;
+        use crate::xs::pipeline::PipelineState;
+        use xsemu_shader::translate::Known;
+
+        let Some(d) = title_device() else { return };
+        // SAFETY: the title's device is ours.
+        let device = unsafe { ComPtr::<Device>::from_title(d.as_raw()) }.unwrap();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let host = Pending::make_with(true, Need::Ahead, move || {
+            gate.lock().unwrap().recv().unwrap();
+            Err((E_FAIL, "refused".to_string()))
+        });
+        let pso = PipelineState::pending_for_tests(device, host, true);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            go.send(()).unwrap();
+        });
+        assert_eq!(pso.bind(&|_, _| Known::default()).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
+        release.join().unwrap();
     }
 
     /// A depth target the title also writes through UAVs stays a depth target on the host, and shaders' writes go to a

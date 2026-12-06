@@ -260,6 +260,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Live,
     },
     Def {
+        id: "gpu.wait_small_dispatches",
+        group: "GPU",
+        label: "Small dispatches wait for their pipeline",
+        help: "With gpu.skip_compiling on, a dispatch of a compute program of at most this many dwords of console code waits for its pipeline, whose compile then goes first, instead of being skipped. A title's small compute passes clear, reset and count; one skipped while it queues behind the frame's other compiles leaves what it should have reset growing frame after frame. 0 skips them too.",
+        kind: Kind::Int { min: 0, max: 1 << 20, default: 512, unit: "dwords" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.skip_compiling",
         group: "GPU",
         label: "Skip draws while pipelines compile",
