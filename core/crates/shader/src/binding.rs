@@ -150,14 +150,14 @@ pub const PLAIN_SAMPLERS: u32 = 1024;
 pub mod dynamic {
     /// Dword 0 counts every request ever written ([`REQUESTS`]), wrapping; the rest is zero.
     pub const HEADER: u32 = 0;
-    /// One bit per hash value modulo `REQUESTED_BITS`: set by the first request of words with that hash, cleared by the
-    /// host once it took that request, so a wave asks only for words whose bit no request has set.
+    /// One bit per hash value modulo `REQUESTED_BITS`: set by the first request of words with that hash, all cleared by
+    /// the host at each take, so a wave asks only for words whose bit no request has set since then.
     pub const REQUESTED: u32 = 16;
     pub const REQUESTED_BITS: u32 = 8192;
     /// The requests, a ring of [`MAX_REQUESTS`] records of [`RECORD`] bytes, request `n` at record `n % MAX_REQUESTS`:
-    /// dword 0 is the bank (0 a T#, 1 an S#) and the number of words above bit 8, never 0, then the words, zero past
-    /// their number. The shader writes dword 0 last and the host zeroes it once it took the request, so a record whose
-    /// dword 0 is 0 is still being written.
+    /// dword 0 is `n + 1`, dword 1 the bank (0 a T#, 1 an S#) and the number of words above bit 8, then the words,
+    /// zero past their number. The shader writes dword 0 last, behind a fence over device memory, so request `n` is
+    /// written once record `n % MAX_REQUESTS` holds `n + 1`.
     pub const REQUESTS: u32 = REQUESTED + REQUESTED_BITS / 8;
     pub const RECORD: u32 = 48;
     pub const MAX_REQUESTS: u32 = 128;
