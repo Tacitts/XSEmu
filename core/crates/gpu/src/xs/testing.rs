@@ -5569,6 +5569,64 @@ mod compute {
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
+    /// The indirect guard runs a record of all ones and one of more groups than a record may run empty, logging both
+    /// when the title resets the allocator, and the record between them as the title asked.
+    #[test]
+    fn the_indirect_guard_runs_runaway_records_empty_and_logs_them() {
+        let Some(d) = title_device() else { return };
+        if let Some(lacks) = host_lacks() {
+            super::skip(&format!("the host can't run translated programs ({lacks})"));
+            return;
+        }
+        let root = signature(&d);
+        let cs = container(&store_ids());
+        let create: Create = call(d.as_raw(), "CreateComputePipelineState");
+        let mut out = std::ptr::null_mut();
+        // SAFETY: the method's shape.
+        let pipeline = take(unsafe { create(d.as_raw(), &desc(&root, &cs), &IID_PIPELINE_STATE, &mut out) }, out);
+        let memory = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &buffer_uav(256), 0x8);
+        let at = gpu_address(&memory);
+        let back = committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(256), 0x400);
+        let arguments = committed(&d, D3D12_HEAP_TYPE_UPLOAD, &buffer(256), 0xAC3);
+        let records: [u32; 12] = [u32::MAX, u32::MAX, u32::MAX, 0, 1, 1, 1, 0, 65535, 65535, 1, 0];
+        // SAFETY: a mapped upload buffer of 256 bytes: three records 16 bytes apart at offset 16.
+        unsafe { std::ptr::copy_nonoverlapping(records.as_ptr(), map(&arguments).add(16).cast(), 12) };
+        let dispatches = super::graphics::command_signature(&d, &[[D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH.0 as u32, 0, 0, 0]], 16);
+        let before = crate::xs::clamp::counts();
+        let (q, a, f) = (super::queue(&d, DIRECT), super::allocator(&d, DIRECT), super::fence(&d));
+        let l = super::list(&d, DIRECT, &a);
+        let raw = l.as_raw();
+        let set_signature: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetComputeRootSignature");
+        let set_constants: unsafe extern "system" fn(*mut c_void, u32, u32, *const u32, u32) = call(raw, "SetComputeRoot32BitConstants");
+        let set_pipeline: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetPipelineState");
+        let indirect: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut c_void, u64, *mut c_void, u64) =
+            call(raw, "ExecuteIndirect");
+        let barrier: unsafe extern "system" fn(*mut c_void, u32, *const crate::xs::commands::Barrier) = call(raw, "ResourceBarrier");
+        let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u64, *mut c_void, u64, u64) = call(raw, "CopyBufferRegion");
+        // SAFETY: the methods' shapes, with the test's objects.
+        unsafe {
+            set_signature(raw, root.as_raw());
+            set_pipeline(raw, pipeline.as_raw());
+            set_constants(raw, 0, 3, [at as u32, (at >> 32) as u32, 300].as_ptr(), 0);
+            indirect(raw, dispatches.as_raw(), 3, arguments.as_raw(), 16, std::ptr::null_mut(), 0);
+            barrier(raw, 1, &crate::xs::commands::Barrier::transition(memory.as_raw(), 0xffff_ffff, 0x8, 0x800));
+            copy(raw, back.as_raw(), 0, memory.as_raw(), 0, 256);
+        }
+        assert_eq!(close(&l), S_OK);
+        super::execute(&q, &[&l]);
+        super::signal(&q, &f, 1);
+        super::wait_cpu(&f, 1);
+        let reset: unsafe extern "system" fn(*mut c_void) -> i32 = call(a.as_raw(), "Reset");
+        // SAFETY: the method's shape; the GPU is done with the allocator's list.
+        assert_eq!(unsafe { reset(a.as_raw()) }, S_OK);
+        // SAFETY: a mapped readback buffer of 256 bytes the GPU is done with.
+        let got = unsafe { std::slice::from_raw_parts(map(&back).cast::<u32>(), 64) };
+        assert_eq!(got, &(300..364).collect::<Vec<u32>>()[..]);
+        let after = crate::xs::clamp::counts();
+        assert!(after[0] > before[0] && after[2] > before[2], "logged {before:?} before, {after:?} after");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
     /// An indirect mesh dispatch's group counts are copied into a gather buffer and flattened there into the one row of
     /// groups `DispatchMesh` issues, and into nothing past the row the host takes; the bytes between commands stay.
     #[test]

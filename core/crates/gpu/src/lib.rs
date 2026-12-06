@@ -132,6 +132,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.indirect_budget",
+        group: "GPU",
+        label: "Indirect dispatch budget",
+        help: "Threads one command list may run through indirect dispatches. Before each indirect dispatch a small pass of the Core's own checks every record in a copy of the title's arguments: a record of all ones or more than 2^20 groups runs empty, a dimension past 65535 is cut to it, and a record past what is left of the list's budget runs empty. Every record it changes is logged with the program and its group counts, so a runaway work queue turns into empty dispatches and log lines instead of seconds of GPU work a frame. 0 is off. Costs a copy of the arguments and a one-thread pass an indirect dispatch.",
+        kind: Kind::Int { min: 0, max: 1 << 32, default: 1 << 27, unit: "threads" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.capture_shaders",
         group: "GPU",
         label: "Capture shaders",

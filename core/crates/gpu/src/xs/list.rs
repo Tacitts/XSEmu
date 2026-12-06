@@ -138,6 +138,7 @@ impl Recorder {
         super::frame_diag::reset(self as *const _ as usize);
         match Segment::open(&self.device, self.kind, &allocator.inner.host) {
             Ok(s) => {
+                allocator.inner.clamps.lock().unwrap_or_else(|e| e.into_inner()).begin();
                 if super::probe::target().is_some() {
                     let gpu = &self.device.inner.gpu.device;
                     allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, s.list(), super::probe::What::Start);
@@ -578,7 +579,18 @@ impl Recorder {
         &self,
         issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
     ) -> Result<(), (Hresult, String)> {
-        let r = self.dispatch_bound(issue);
+        self.dispatch_prepared(|_, _, _, _| {}, issue)
+    }
+
+    /// [`Recorder::dispatch`], with `prepare` recording the Core's own work for it (the indirect guard's pass) once
+    /// the dispatch is sure to issue, before its pipeline is set: given the host list, the list's allocator, the call
+    /// and the program's thread-group size.
+    pub fn dispatch_prepared(
+        &self,
+        prepare: impl FnOnce(&ID3D12GraphicsCommandList, &Allocator, super::call_times::Call, [u32; 3]),
+        issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
+    ) -> Result<(), (Hresult, String)> {
+        let r = self.dispatch_bound(prepare, issue);
         self.note_dropped(super::call_times::Kind::Dispatch, &r);
         self.diag("dispatch", &r);
         r
@@ -611,6 +623,7 @@ impl Recorder {
 
     fn dispatch_bound(
         &self,
+        prepare: impl FnOnce(&ID3D12GraphicsCommandList, &Allocator, super::call_times::Call, [u32; 3]),
         issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
     ) -> Result<(), (Hresult, String)> {
         let pipeline = {
@@ -651,6 +664,8 @@ impl Recorder {
         known.extend(checks(cpu, runs, &pipeline));
         let bindless = &self.device.inner.bindless;
         let l = segment.list();
+        let call = super::call_times::Call::new(super::call_times::Kind::Dispatch, [program.code.program]);
+        prepare(l, &allocator.inner, call, *threads);
         // SAFETY: a recording host list; every object it is given lives until the GPU is done with it (the device's,
         // the pipeline the title keeps, the constants until the allocator's reset).
         unsafe {
@@ -660,7 +675,6 @@ impl Recorder {
             l.SetComputeRootConstantBufferView(USER_DATA_PARAM, b0);
             l.SetComputeRootConstantBufferView(BINDINGS_PARAM, b1);
         }
-        let call = super::call_times::Call::new(super::call_times::Kind::Dispatch, [program.code.program]);
         let gpu = &self.device.inner.gpu.device;
         allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || issue(l, *threads));
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
