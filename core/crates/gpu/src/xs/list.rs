@@ -787,7 +787,7 @@ impl Recorder {
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
         let diag_images = RefCell::new(Vec::new());
-        let (must, feeding) = (Cell::new(false), Cell::new(None));
+        let (must, feeding) = (Cell::new(None), Cell::new(None));
         let images = RefCell::new(Vec::new());
         let bound = pso.bind(
             &WithFacts(
@@ -801,7 +801,9 @@ impl Recorder {
                         images.extend(self.image_addresses(true, layout, &found.images));
                         if let Some(d) = super::feeds::nearest(images.iter().copied()) {
                             feeding.set(Some(d));
-                            must.set(true);
+                            must.set(Some(must.get().map_or(super::compile::Level::feeds(d), |l: super::compile::Level| {
+                                l.max(super::compile::Level::feeds(d))
+                            })));
                         }
                     }
                     self.known(true, pso, layout, found, &runs, &words)
@@ -931,7 +933,7 @@ impl Recorder {
                 },
                 |layout: &[RootParam], found: &Found| self.facts(false, &pipeline.inner, layout, found),
             ),
-            &Cell::new(feeds.is_some()),
+            &Cell::new(feeds.map(super::compile::Level::feeds)),
         );
         if let Some(d) = feeds {
             super::feeds::wrote(d, &images.borrow(), pipeline.inner.programs_named());

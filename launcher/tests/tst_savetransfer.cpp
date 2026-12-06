@@ -82,9 +82,8 @@ private slots:
             if (target.runner == QLatin1String("xsemu")) {
                 QCOMPARE(target.format, SaveStore::Format::Core);
                 QVERIFY(target.root.startsWith(temp.filePath(QStringLiteral("core/"))));
-            } else if (target.runner == QLatin1String("xvalkyrie") || target.runner == QLatin1String("openscarlett")
-                       || target.runner == QLatin1String("larp") || target.runner == QLatin1String("larp-amd")
-                       || target.runner == QLatin1String("larp-gimzzy")) {
+            } else if (target.runner == QLatin1String("larp") || target.runner == QLatin1String("larp-amd")
+                       || target.runner == QLatin1String("larp-gimzzy") || target.runner == QLatin1String("larp-community")) {
                 QVERIFY(!target.format);
             } else {
                 QCOMPARE(target.format, SaveStore::Format::Victory);
@@ -93,10 +92,10 @@ private slots:
             if (target.format)
                 ++usable;
         }
-        // every runner but five (XValkyrie, OpenScarlett, larp, larp (AMD), larp (GIMZZY)) has a VIctory-lineage profile (VIctory-SandBar among them); Darner names its
+        // every runner but the four larps has a VIctory-lineage profile (VIctory-SandBar and VIctory-LITE); Darner names its
         // profile DARNER_DATA_DIR
-        QCOMPARE(usable, 13);
-        QCOMPARE(targets.size(), 18);
+        QCOMPARE(usable, 3);
+        QCOMPARE(targets.size(), 7);
         QVERIFY(!QDir(temp.filePath(QStringLiteral("runners"))).exists());
 
         // the Cores 0.3.0 shipped are sources only, and only where their save folders exist
@@ -177,7 +176,7 @@ private slots:
         const auto targets = SaveTransfer::targets(kTitle, settings, curated);
         qunsetenv("VICTORY_DATA_DIR");
         for (const auto& target : targets) {
-            if (target.runner == QLatin1String("xvalkyrie") || target.runner == QLatin1String("openscarlett")) {
+            if (target.runner.startsWith(QLatin1String("larp"))) {
                 QVERIFY2(!target.format, qPrintable(target.runner));
                 QVERIFY2(target.root.isEmpty(), qPrintable(target.root));
             }
@@ -189,7 +188,7 @@ private slots:
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const SaveTransfer::Target core{QStringLiteral("xsemu"), temp.filePath(QStringLiteral("core")), SaveStore::Format::Core};
-        const SaveTransfer::Target victory{QStringLiteral("victory-nvidia"), temp.filePath(QStringLiteral("victory")), SaveStore::Format::Victory};
+        const SaveTransfer::Target victory{QStringLiteral("sandbar"), temp.filePath(QStringLiteral("victory")), SaveStore::Format::Victory};
         const QString data = temp.filePath(QStringLiteral("app"));
         const auto original = slot("old Core data");
         const auto incoming = slot("new VIctory data");

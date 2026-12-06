@@ -33,7 +33,7 @@ use super::abi::{Guid, IID_BLOB, Iface};
 use super::binder;
 use super::capture;
 use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, Hresult, S_OK, Unknown, hand_out};
-use super::compile::{self, Need, Pending, Progress};
+use super::compile::{self, Level, Need, Pending, Progress};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
 use super::failures::{failed, failed_each};
@@ -512,9 +512,9 @@ impl PipelineState {
     /// read at those places and whose images make those pairs, and the pipeline is built for those words and whether the
     /// pairs are apart; a bind of a shape past [`VARIANTS`], or that reads nothing, takes the build that reads each V#
     /// and checks each pair as it runs.
-    pub fn bind(&self, read: &Reads, must: &Cell<bool>) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
+    pub fn bind(&self, read: &Reads, must: &Cell<Option<Level>>) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
         if self.waits {
-            must.set(true);
+            must.set(Some(must.get().map_or(Need::Blocking.into(), |l| l.max(Need::Blocking.into()))));
         }
         let first = !self.bound_once.swap(true, Ordering::Relaxed);
         if first {
@@ -563,7 +563,7 @@ impl PipelineState {
     /// What a bind reads for each of the pipeline's programs, under `gpu.specialize_buffers`; `None` where it reads no
     /// V# word and finds no images apart, or traces rays while `gpu.raytracing` is off. `Err` with [`compile::COMPILING`] while the places are found,
     /// as [`ready`] says.
-    fn shape(&self, read: &Reads, must: &Cell<bool>) -> Result<Option<(Shape, Vec<u64>)>, Refusal> {
+    fn shape(&self, read: &Reads, must: &Cell<Option<Level>>) -> Result<Option<(Shape, Vec<u64>)>, Refusal> {
         let Some(recipe) = self.recipe.as_ref().filter(|_| self.specialize) else { return Ok(None) };
         let (mut shape, mut ids) = (Vec::new(), Vec::new());
         for s in recipe.programs() {
@@ -728,13 +728,16 @@ enum Waits {
 
 /// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made,
 /// saying what it `waits` for and whether that job is still queued; else once it is made. When the bind `must` have it (a
-/// small dispatch, [`compile::waits_for_dispatch`], or a draw into a presented plane), it waits for it, its job going
-/// first, up to [`compile::wait_limit`], and is skipped as any other once a wait for it ran out.
-fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: bool) -> Result<&T, Refusal> {
+/// small dispatch, [`compile::waits_for_dispatch`], or a call that feeds the present), it waits for it, its job going
+/// first at that [`Level`] (a call feeding the present ahead of every other, nearer first), up to
+/// [`compile::wait_limit`] and the frame's budget, and is skipped as any other once a wait for it ran out.
+fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: Option<Level>) -> Result<&T, Refusal> {
     if !compile::skips() {
         return Ok(pending.get());
     }
-    if must && let Some(v) = pending.get_within(compile::wait_limit()) {
+    if let Some(level) = must
+        && let Some(v) = pending.get_within(compile::wait_limit(), level)
+    {
         return Ok(v);
     }
     pending.try_get().ok_or_else(|| {
@@ -749,7 +752,7 @@ fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: boo
             (_, Progress::MemoryGate) => "compiling: driver compile held by the memory gate",
             (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
         };
-        let why = if must { format!("{why}, a wait for it given up") } else { why.to_string() };
+        let why = if must.is_some() { format!("{why}, a wait for it given up") } else { why.to_string() };
         (compile::COMPILING, why)
     })
 }
