@@ -325,7 +325,9 @@ impl Pool {
                         slot = LargeSlot::take();
                         slot.is_some()
                     });
-                    publish_held(&q, picked.as_ref().is_some_and(|(_, large)| *large));
+                    if self.name == "gpu.compile" {
+                        publish_held(&q);
+                    }
                     match picked {
                         Some((job, _)) => {
                             self.busy.fetch_add(1, Ordering::Relaxed);
@@ -581,10 +583,10 @@ impl Drop for LargeSlot {
     }
 }
 
-/// Tells the telemetry how many large jobs the pool holds for memory, less one it is starting.
-fn publish_held(q: &Queue, starting: bool) {
+/// Tells the telemetry how many large jobs the compile pool's queue holds for memory.
+fn publish_held(q: &Queue) {
     let mut running = running();
-    let queued = (q.large() as u32).saturating_sub(u32::from(starting));
+    let queued = q.large() as u32;
     if running.queued != queued {
         running.queued = queued;
         running.publish();
@@ -721,6 +723,13 @@ mod tests {
     use std::sync::atomic::AtomicU32;
     use std::sync::mpsc;
 
+    /// Held by each test that takes or waits for a large compile's place: they share the gate's state.
+    static GATE_STATE: Mutex<()> = Mutex::new(());
+
+    fn gate_state() -> std::sync::MutexGuard<'static, ()> {
+        GATE_STATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn a_value_is_made_on_the_pool_waited_for_and_handed_to_what_waits_on_it() {
         let (go, gate) = mpsc::channel::<()>();
@@ -789,6 +798,7 @@ mod tests {
 
     #[test]
     fn a_job_the_pool_starts_as_large_passes_its_own_admit_at_once() {
+        let _gate = gate_state();
         let slot = LargeSlot::take().expect("no sampler in tests, so memory holds it");
         assert_eq!(LARGE.lock().unwrap().running, 1);
         PRE_ADMITTED.set(true);
@@ -810,6 +820,7 @@ mod tests {
 
     #[test]
     fn only_a_large_compile_takes_a_place_among_the_large_ones() {
+        let _gate = gate_state();
         let large = || LARGE.lock().unwrap().running;
         let small = admit(LARGE_DXIL - 1);
         assert_eq!(large(), 0);
@@ -833,6 +844,7 @@ mod tests {
 
     #[test]
     fn a_large_compile_waiting_for_memory_gives_up_when_told_and_leaves_the_gate_as_it_found_it() {
+        let _gate = gate_state();
         static BLOCKED: AtomicU8 = AtomicU8::new(Need::Blocking as u8);
         let ahead = AtomicU8::new(Need::Ahead as u8);
         let ahead_of_me = &BLOCKED as *const AtomicU8 as usize;
