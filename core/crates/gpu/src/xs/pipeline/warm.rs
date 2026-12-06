@@ -129,23 +129,33 @@ impl Warmer {
         }
     }
 
-    /// Compiles `t` unless the pipeline cache holds its compiled form, starting once the compile memory gate
-    /// ([`compile::admit`]) lets it, unless `cancelled` is set by then.
-    pub fn compile(&self, t: Translated, cancelled: &AtomicBool) -> Result<Built, String> {
+    /// Compiles `t` unless the pipeline cache holds its compiled form or a refusal of it. With `wait`, it starts once
+    /// the compile memory gate ([`compile::admit`]) lets it, unless `cancelled` is set by then; without, `t` comes back
+    /// (`Ok(Err(t))`) when the gate won't let it start now ([`compile::try_admit`]), for the caller to take other work.
+    /// `running` is called with its DXIL bytes as the driver compile starts, and what it returns is held until it ends.
+    pub fn compile<G>(
+        &self,
+        t: Translated,
+        cancelled: &AtomicBool,
+        wait: bool,
+        running: impl FnOnce(usize) -> G,
+    ) -> Result<Result<Built, Translated>, String> {
         if pipeline_cache::has(&t.key) {
-            return Ok(Built::Kept);
+            return Ok(Ok(Built::Kept));
         }
-        if pipeline_cache::refused(&t.refusal) {
+        if pipeline_cache::refused(&super::on_this_stack(&t.refusal)) {
             return Err("the host gave up compiling it before, on this adapter and driver".into());
         }
-        let Some(_admitted) = compile::admit_unless(t.dxil, || cancelled.load(Ordering::Relaxed)) else {
-            return Ok(Built::Cancelled);
+        let admitted = if wait { compile::admit_unless(t.dxil, || cancelled.load(Ordering::Relaxed)) } else { compile::try_admit(t.dxil) };
+        let Some(_admitted) = admitted else {
+            return Ok(if wait { Ok(Built::Cancelled) } else { Err(t) });
         };
         if cancelled.load(Ordering::Relaxed) {
-            return Ok(Built::Cancelled);
+            return Ok(Ok(Built::Cancelled));
         }
+        let _running = running(t.dxil);
         let started = Instant::now();
         (t.compile)(&self.device.inner).map_err(|(hr, why)| format!("{why} ({hr:#010x})"))?;
-        Ok(Built::Compiled { ms: started.elapsed().as_secs_f64() * 1e3, dxil: t.dxil })
+        Ok(Ok(Built::Compiled { ms: started.elapsed().as_secs_f64() * 1e3, dxil: t.dxil }))
     }
 }

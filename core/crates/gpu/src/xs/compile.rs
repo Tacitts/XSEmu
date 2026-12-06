@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
-use xsemu_telemetry::thread::{Role, spawn};
+use xsemu_telemetry::thread::{Role, spawn_with_stack};
 
 use super::pipeline_stats::STATS;
 
@@ -532,7 +532,7 @@ impl Pool {
         while q.threads < q.target {
             let k = q.started;
             q.started += 1;
-            match spawn(&format!("{}-{k}", self.name), Role::ShaderCompile, || self.run()) {
+            match spawn_with_stack(&format!("{}-{k}", self.name), Role::ShaderCompile, Some(stack_bytes()), || self.run()) {
                 Ok(_) => q.threads += 1,
                 Err(e) => {
                     eprintln!("xsemu-core: gpu.compile_threads: a compile thread didn't start: {e}");
@@ -682,9 +682,20 @@ pub fn admit(dxil: usize) -> Admitted {
     admit_unless(dxil, || false).expect("never gives up")
 }
 
-/// As [`admit`], giving up (`None`) once `give_up` says so while it waits for memory.
+/// As [`admit`], giving up (`None`) once `give_up` says so while it waits for memory. A small compile waits only
+/// while its own peak doesn't fit ([`small_may_start`]).
 pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted> {
-    if dxil < LARGE_DXIL || PRE_ADMITTED.get() {
+    if PRE_ADMITTED.get() {
+        return Some(Admitted { large: false, id: running().start() });
+    }
+    if dxil < LARGE_DXIL {
+        while !small_may_start(dxil) {
+            if give_up() {
+                return None;
+            }
+            HELD.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         return Some(Admitted { large: false, id: running().start() });
     }
     let me = NEED.get();
@@ -715,6 +726,43 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
     let mut running = running();
     running.hold(-1);
     Some(Admitted { large: true, id: running.start() })
+}
+
+/// [`admit`] without waiting: `None` while the compile may not start, so the caller can take other work meanwhile and
+/// come back to it. A large one also gives way to one waiting at the gate that is needed more ([`first`]).
+pub fn try_admit(dxil: usize) -> Option<Admitted> {
+    if PRE_ADMITTED.get() || dxil < LARGE_DXIL {
+        let go = PRE_ADMITTED.get() || small_may_start(dxil);
+        return go.then(|| Admitted { large: false, id: running().start() });
+    }
+    let mut large = LARGE.lock().unwrap_or_else(|e| e.into_inner());
+    if !(first(need_at(NEED.get()), large.waiting.iter().map(|&w| need_at(w))) && large_may_start(large.running)) {
+        HELD.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    large.running += 1;
+    drop(large);
+    Some(Admitted { large: true, id: running().start() })
+}
+
+/// The host heap a driver compile peaks at for each byte of its DXIL: the most measured for an ordinary compile, 370 to
+/// 540 bytes a DXIL byte in runs 568 to 570.
+const PEAK_PER_DXIL_BYTE: u64 = 540;
+/// The least host heap a compile is taken to peak at.
+const PEAK_LEAST: u64 = 16 << 20;
+
+/// The host heap a driver compile of `dxil` bytes is taken to peak at.
+fn peak_of(dxil: usize) -> u64 {
+    (dxil as u64).saturating_mul(PEAK_PER_DXIL_BYTE).max(PEAK_LEAST)
+}
+
+/// Whether a small compile of `dxil` bytes may start: none compiles, the PC's available memory isn't known yet, or,
+/// less [`MEMORY_FLOOR`], it holds the compile's peak ([`peak_of`]). Small ones take the cores large ones leave while
+/// their own peaks fit, whatever large ones wait.
+fn small_may_start(dxil: usize) -> bool {
+    running().started.is_empty()
+        || xsemu_telemetry::sampler::try_latest()
+            .is_none_or(|s| s.system.available == 0 || s.system.available.saturating_sub(MEMORY_FLOOR) >= peak_of(dxil))
 }
 
 /// How many large compiles may run at once: half the compile threads, at least one, so the rest always take ordinary
@@ -799,6 +847,26 @@ fn below_normal() {
 }
 
 static CONFIGURED: AtomicUsize = AtomicUsize::new(0);
+static STACK_MB: AtomicUsize = AtomicUsize::new(64);
+
+/// Sets `gpu.compile_stack_mb`: the stack each compile thread started from now on reserves.
+pub fn set_stack_mb(mb: usize) {
+    STACK_MB.store(mb.max(2), Ordering::Relaxed);
+}
+
+/// The bytes of stack a compile thread reserves (`gpu.compile_stack_mb`), committed only as a compile touches them.
+pub fn stack_bytes() -> usize {
+    STACK_MB.load(Ordering::Relaxed) << 20
+}
+
+/// The bytes of stack the calling thread reserved.
+#[cfg(windows)]
+pub fn this_thread_stack() -> usize {
+    let (mut low, mut high) = (0usize, 0usize);
+    // SAFETY: two out pointers of ours.
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
+    high - low
+}
 static POOL: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS_CONFIGURED: AtomicUsize = AtomicUsize::new(0);
@@ -957,6 +1025,17 @@ mod tests {
         GATE_STATE.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn compile_threads_reserve_the_stack_the_setting_asks_for() {
+        assert_eq!(
+            *Pending::make_with(true, Need::Ahead, this_thread_stack).get(),
+            stack_bytes(),
+            "the stack the queue looks refusals up under"
+        );
+        assert_eq!(stack_bytes(), 64 << 20, "64 MB unless gpu.compile_stack_mb says otherwise");
+    }
+
     #[test]
     fn a_value_is_made_on_the_pool_waited_for_and_handed_to_what_waits_on_it() {
         let (go, gate) = mpsc::channel::<()>();
@@ -1113,6 +1192,14 @@ mod tests {
         assert!(large);
         job();
         assert_eq!(ran.lock().unwrap().last(), Some(&"large bound"), "the most needed large one first");
+    }
+
+    #[test]
+    fn a_compile_is_taken_to_peak_at_its_dxil_times_the_most_measured_and_small_ones_start_without_waiting() {
+        assert_eq!(peak_of(0), PEAK_LEAST);
+        assert_eq!(peak_of(100 << 10), 540 * (100 << 10));
+        let _gate = gate_state();
+        assert!(try_admit(LARGE_DXIL - 1).is_some_and(|a| !a.large), "no sampler in tests, so its peak fits");
     }
 
     #[test]

@@ -308,6 +308,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Live,
     },
     Def {
+        id: "gpu.compile_stack_mb",
+        group: "GPU",
+        label: "Compile thread stack",
+        help: "The stack each pipeline compile thread reserves, run and warm-up alike. The host's shader compiler runs on the thread that asks for the pipeline and recurses, and one that runs out of stack gives up with E_OUTOFMEMORY. Reserved, not committed: only the pages a compile touches take memory.",
+        kind: Kind::Int { min: 2, max: 1024, default: 64, unit: "MB" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.dred",
         group: "GPU",
         label: "Device removal details",
