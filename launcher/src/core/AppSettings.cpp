@@ -340,6 +340,17 @@ QHash<QString, bool> AppSettings::runnerOptions(const QString& id) const
     return out;
 }
 
+QVariantMap AppSettings::runnerSetup(const QString& id) const { return readMap(Key::RunnerSetup).value(id).toMap(); }
+
+void AppSettings::setRunnerSetup(const QString& id, const QString& key, const QVariantMap& state)
+{
+    QVariantMap all = readMap(Key::RunnerSetup);
+    QVariantMap one = all.value(id).toMap();
+    one.insert(key, state);
+    all.insert(id, one);
+    write(Key::RunnerSetup, QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(all)).toJson(QJsonDocument::Compact)));
+}
+
 QHash<QString, bool> AppSettings::runnerOptions(const QString& id, const QString& titleId) const
 {
     QHash<QString, bool> out = runnerOptions(id);
@@ -521,6 +532,9 @@ void AppSettings::clearGameOverride(const QString& titleId, const QString& key)
 
 bool AppSettings::xsemuWarmup() const { return read(Key::XsemuWarmup, true).toBool(); }
 void AppSettings::setXsemuWarmup(bool on) { write(Key::XsemuWarmup, on); }
+
+bool AppSettings::saveSync() const { return read(Key::SaveSync, true).toBool(); }
+void AppSettings::setSaveSync(bool on) { write(Key::SaveSync, on); }
 
 QList<WarmupRun> AppSettings::recentWarmups() const
 {

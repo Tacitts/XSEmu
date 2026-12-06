@@ -589,6 +589,7 @@ QStringList DevLever::states()
         QStringLiteral("library"), QStringLiteral("library-empty"), QStringLiteral("library-search"),
         QStringLiteral("library-search-none"), QStringLiteral("library-paused"), QStringLiteral("library-stop-first"),
         QStringLiteral("saves"), QStringLiteral("saves-exporting"), QStringLiteral("saves-custom-runner"),
+        QStringLiteral("saves-synced"), QStringLiteral("saves-sync-conflict"),
         QStringLiteral("cold-cache"), QStringLiteral("details"), QStringLiteral("details-no-art"),
         QStringLiteral("warmup-idle"), QStringLiteral("warmup-running"), QStringLiteral("warmup-paused-ram"),
         QStringLiteral("warmup-failed"), QStringLiteral("warmup-finished"), QStringLiteral("warmup-blocked"),
@@ -596,7 +597,7 @@ QStringList DevLever::states()
         QStringLiteral("settings"), QStringLiteral("settings-network"), QStringLiteral("settings-shaders"), QStringLiteral("settings-run-profile"),
         QStringLiteral("settings-shaders-clear"), QStringLiteral("settings-shaders-warmup-off"), QStringLiteral("settings-overlay"), QStringLiteral("settings-folders"),
         QStringLiteral("settings-input"), QStringLiteral("settings-graphics"), QStringLiteral("settings-logs"),
-        QStringLiteral("settings-runners-folder"),
+        QStringLiteral("settings-runners-folder"), QStringLiteral("settings-saves"),
         QStringLiteral("settings-about"), QStringLiteral("settings-updates"),
         QStringLiteral("first-launch"), QStringLiteral("first-launch-network"), QStringLiteral("first-launch-folders"),
         QStringLiteral("first-launch-folders-found"), QStringLiteral("first-launch-runner"),
@@ -608,6 +609,7 @@ QStringList DevLever::states()
         QStringLiteral("in-game-boot-error"), QStringLiteral("in-game-back-to-library"),
         QStringLiteral("runners"), QStringLiteral("runners-install-confirm"), QStringLiteral("runners-building"),
         QStringLiteral("runners-options"), QStringLiteral("runners-sandbar"),
+        QStringLiteral("runners-larp-setup"), QStringLiteral("runners-larp-gimzzy-setup"),
         QStringLiteral("runners-install-confirm-sandbar"), QStringLiteral("runners-mirror"),
         QStringLiteral("runners-victory-lite"), QStringLiteral("details-runs-with-victory-lite"),
         QStringLiteral("runners-install-error"), QStringLiteral("runners-change-location"), QStringLiteral("runners-update-available"),
@@ -731,6 +733,16 @@ bool DevLever::prepare(const Options& o, QString* error)
             saved.write(QJsonDocument(catalog).toJson());
     }
     seedRunners();
+    // larp's NVIDIA driver profile as its own check left it: not set, and writing it needs administrator
+    // rights; GIMZZY's set by its script
+    if (o.state == QLatin1String("runners-larp-setup"))
+        AppSettings(Paths::settingsFile()).setRunnerSetup(QStringLiteral("larp"), QStringLiteral("nvidiaProfile"),
+                                                          {{QStringLiteral("outcome"), QStringLiteral("needsAdmin")},
+                                                           {QStringLiteral("at"), QStringLiteral("2026-12-06T18:20:00Z")},
+                                                           {QStringLiteral("line"), QStringLiteral("NVIDIA driver profile: writing the shader heap setting needs administrator rights (NvAPI_DRS_SetSetting: status -137)")}});
+    if (o.state == QLatin1String("runners-larp-gimzzy-setup"))
+        AppSettings(Paths::settingsFile()).setRunnerSetup(QStringLiteral("larp-gimzzy"), QStringLiteral("nvidiaProfile"),
+                                                          {{QStringLiteral("outcome"), QStringLiteral("done")}, {QStringLiteral("at"), QStringLiteral("2026-12-06T18:20:00Z")}});
     // a user-added runner stranded by a deleted or moved folder, and one still installed whose Remove
     // asks first; they share the custom runner's id shape and take part in every runner surface
     if (o.state == QLatin1String("runners-custom-not-found"))
@@ -1008,6 +1020,8 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             s.settings.setRunnersFolder(root(QStringLiteral("runners")));
             w.settingsPage()->showSection(SettingsPage::Section::GameFolders);
         }
+        else if (st == QLatin1String("settings-saves"))
+            w.settingsPage()->showSection(SettingsPage::Section::Saves);
         else if (st == QLatin1String("settings-input"))
             w.settingsPage()->showSection(SettingsPage::Section::Input);
         else if (st == QLatin1String("settings-graphics"))
@@ -1080,7 +1094,19 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0000"), QStringLiteral("Autosave"), 384 * 1024), &error);
             } else if (target.runner == QLatin1String("sandbar")) {
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0001"), QStringLiteral("Manual save"), 256 * 1024), &error);
+            } else if (target.runner == QLatin1String("larp") && (st == QLatin1String("saves-synced") || st == QLatin1String("saves-sync-conflict"))) {
+                if (st == QLatin1String("saves-sync-conflict"))
+                    SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0000"), QStringLiteral("Autosave"), 400 * 1024), &error);
+                SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0003"), QStringLiteral("Manual save"), 320 * 1024), &error);
             }
+        }
+        // the automatic sync as Play runs it: larp's saves brought into Darner, or a conflict
+        // where both changed (the first sync of two different copies)
+        const auto library = s.library.games();
+        const auto first = std::find_if(library.cbegin(), library.cend(), [](const Game& g) { return SaveTransfer::titleOf(g).has_value(); });
+        if (first != library.cend() && (st == QLatin1String("saves-synced") || st == QLatin1String("saves-sync-conflict"))) {
+            s.settings.setGameOverride(first->titleId(), QStringLiteral("runner"), QStringLiteral("darner"));
+            LaunchErrors::syncSaves(&w, s, *first, {});
         }
         w.showPage(Page::Saves);
         if (st == QLatin1String("saves-exporting")) {
@@ -1169,6 +1195,25 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                         continue;
                     if (QScrollBar* bar = area->verticalScrollBar())
                         bar->setValue(card->mapTo(area->widget(), QPoint(0, 0)).y() - 24);
+                    break;
+                }
+            });
+        }
+        if (st == QLatin1String("runners-larp-setup") || st == QLatin1String("runners-larp-gimzzy-setup")) {
+            // the card installed, scrolled to its setup step and the keys under it
+            const QString id = st.mid(QStringLiteral("runners-").size()).chopped(QStringLiteral("-setup").size());
+            RunnerManager::Status m;
+            m.state = RunnerManager::State::Installed;
+            m.pinnedVersion = m.installedVersion = Runners::find(id)->pinnedVersion();
+            m.executable = QCoreApplication::applicationFilePath(); // a file that is there, so its buttons are live
+            s.runners.simulateForScreenshot(id, m);
+            QTimer::singleShot(350, &w, [&w, id] {
+                QWidget* row = w.findChild<QWidget*>(QStringLiteral("setupRow-%1-nvidiaProfile").arg(id));
+                for (QScrollArea* area : row ? w.findChildren<QScrollArea*>() : QList<QScrollArea*>()) {
+                    if (!area->isAncestorOf(row))
+                        continue;
+                    if (QScrollBar* bar = area->verticalScrollBar())
+                        bar->setValue(row->mapTo(area->widget(), QPoint(0, 0)).y() - 120);
                     break;
                 }
             });

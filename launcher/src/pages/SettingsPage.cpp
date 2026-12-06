@@ -55,7 +55,8 @@ SettingsPage::SettingsPage(Services& services, QWidget* parent)
     // the sections in Section order, then how the column groups them
     const QStringList names = {QStringLiteral("Console"), QStringLiteral("Network"), QStringLiteral("Shaders"), QStringLiteral("Run profile"),
                                QStringLiteral("Overlay"), QStringLiteral("Game folders"), QStringLiteral("Input"), QStringLiteral("Graphics"),
-                               QStringLiteral("Logs & crash reports"), QStringLiteral("Updates"), QStringLiteral("About")};
+                               QStringLiteral("Logs & crash reports"), QStringLiteral("Updates"), QStringLiteral("About"),
+                               QStringLiteral("Saves")};
     for (int i = 0; i < names.size(); ++i) {
         auto* item = new NavItem(names[i], SettingsKit::sectionIcon(names[i]));
         item->setTextSize(13);
@@ -67,7 +68,7 @@ SettingsPage::SettingsPage(Services& services, QWidget* parent)
     const QList<QPair<QString, QList<Section>>> groups = {
         {QStringLiteral("Play"), {Section::Console, Section::Graphics, Section::Input, Section::Overlay}},
         {QStringLiteral("Emulation"), {Section::Shaders, Section::RunProfile, Section::Network}},
-        {QStringLiteral("Launcher"), {Section::GameFolders, Section::Logs, Section::Updates, Section::About}},
+        {QStringLiteral("Launcher"), {Section::GameFolders, Section::Saves, Section::Logs, Section::Updates, Section::About}},
     };
     for (const auto& [caption, sections] : groups) {
         auto* label = new Label(caption, Label::Style::Caption, Theme::Role::Text3);
@@ -89,7 +90,7 @@ SettingsPage::SettingsPage(Services& services, QWidget* parent)
         SettingsSections::console(services), SettingsSections::network(services), SettingsSections::shaders(services),
         SettingsSections::runProfile(services), SettingsSections::overlay(services), SettingsSections::gameFolders(services, [this] { emit addGamesRequested(); }),
         SettingsSections::input(services), SettingsSections::graphics(services), SettingsSections::logs(services),
-        SettingsSections::updates(services), SettingsSections::about(services),
+        SettingsSections::updates(services), SettingsSections::about(services), SettingsSections::saves(services),
     };
     for (QWidget* page : pages) {
         auto* scroll = new QScrollArea;

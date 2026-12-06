@@ -82,9 +82,6 @@ private slots:
             if (target.runner == QLatin1String("xsemu")) {
                 QCOMPARE(target.format, SaveStore::Format::Core);
                 QVERIFY(target.root.startsWith(temp.filePath(QStringLiteral("core/"))));
-            } else if (target.runner == QLatin1String("larp") || target.runner == QLatin1String("larp-amd")
-                       || target.runner == QLatin1String("larp-gimzzy") || target.runner == QLatin1String("larp-community")) {
-                QVERIFY(!target.format);
             } else {
                 QCOMPARE(target.format, SaveStore::Format::Victory);
                 QVERIFY(target.root.startsWith(QDir(Paths::runnerDir(target.runner)).filePath(QStringLiteral("data/1A2B3C4D/saves/"))));
@@ -92,10 +89,10 @@ private slots:
             if (target.format)
                 ++usable;
         }
-        // every runner but the four larps has a VIctory-lineage profile (VIctory-SandBar and VIctory-LITE); Darner names its
-        // profile DARNER_DATA_DIR
-        QCOMPARE(usable, 3);
-        QCOMPARE(targets.size(), 7);
+        // every curated runner declares its save root (VICTORY_DATA_DIR, Darner's DARNER_DATA_DIR, the larp
+        // builds' LARP_DATA_DIR), so each one is a usable save location
+        QCOMPARE(usable, targets.size());
+        QCOMPARE(targets.size(), curated.size());
         QVERIFY(!QDir(temp.filePath(QStringLiteral("runners"))).exists());
 
         // the Cores 0.3.0 shipped are sources only, and only where their save folders exist
@@ -170,13 +167,18 @@ private slots:
         qputenv("XCL_DATA_ROOT", temp.filePath(QStringLiteral("core")).toUtf8());
         qputenv("VICTORY_DATA_DIR", temp.filePath(QStringLiteral("elsewhere/VIctory")).toUtf8());
         AppSettings settings;
-        QList<const RunnerSpec*> curated;
+        // a runner that declares no save root of its own
+        RunnerSpec undeclared;
+        undeclared.id = QStringLiteral("no-profile");
+        undeclared.install = RunnerSpec::Install::ReleaseAsset;
+        QList<const RunnerSpec*> curated{&undeclared};
         for (const RunnerSpec& spec : Runners::curated())
             curated << &spec;
         const auto targets = SaveTransfer::targets(kTitle, settings, curated);
         qunsetenv("VICTORY_DATA_DIR");
         for (const auto& target : targets) {
-            if (target.runner.startsWith(QLatin1String("larp"))) {
+            QVERIFY2(!target.root.startsWith(temp.filePath(QStringLiteral("elsewhere"))), qPrintable(target.root));
+            if (target.runner == undeclared.id) {
                 QVERIFY2(!target.format, qPrintable(target.runner));
                 QVERIFY2(target.root.isEmpty(), qPrintable(target.root));
             }

@@ -383,7 +383,7 @@ pub const SETTINGS: &[Def] = &[
         id: "gpu.dred",
         group: "GPU",
         label: "Device removal details",
-        help: "When the host GPU device is removed (a hang or a fault), also log each unfinished list's last command and the faulting address. Costs a little on every command.",
+        help: "When the host GPU device is removed (a hang or a fault), also log each unfinished list's last command, the marker before it (each indirect call is marked with its kind, programs and records) and the faulting address. Costs a little on every command.",
         kind: Kind::Bool { default: false },
         apply: Apply::Restart,
     },
