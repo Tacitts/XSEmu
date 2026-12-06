@@ -30,6 +30,7 @@ use xsemu_telemetry::Owner;
 use xsemu_telemetry::alloc::owner_scope;
 
 use super::abi::{Guid, IID_BLOB, Iface};
+use super::binder;
 use super::capture;
 use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, Hresult, S_OK, Unknown, hand_out};
 use super::compile::{self, Need, Pending, Progress};
@@ -305,22 +306,48 @@ impl StageRecipe {
             let native = self.native.clone();
             Pending::analyze(Need::Bound, move || {
                 let _scope = owner_scope(Owner::GpuObjects);
-                Found {
-                    places: translate::buffer_places(&native).unwrap_or_default(),
-                    pairs: translate::image_pairs(&native),
-                    images: translate::image_places(&native),
-                    tables: translate::table_reads(&native),
-                    rays: translate::traces_rays(&native),
-                    report_tag: translate::report_tag(&native),
-                    id: native.code.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &w| (h ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01B3)),
-                }
+                Found::of(&native)
             })
         })
     }
 }
 
 /// What a bind reads for a program of a root layout with its V#s, image pairs and T#s where [`Found`] says.
-pub type Reads<'a> = dyn Fn(&[RootParam], &Found) -> Known + 'a;
+pub type Reads<'a> = dyn Reader + 'a;
+
+/// What a bind reads for a program of a root layout whose descriptors [`Found`] says it reads: its shape, and what
+/// that was read from ([`binder::Facts`]), which the pipeline record keeps with the build a new shape asks for.
+pub trait Reader {
+    fn known(&self, layout: &[RootParam], found: &Found) -> Known;
+    /// `None` where the reader can't say.
+    fn facts(&self, _layout: &[RootParam], _found: &Found) -> Option<binder::Facts> {
+        None
+    }
+}
+
+impl<F: Fn(&[RootParam], &Found) -> Known> Reader for F {
+    fn known(&self, layout: &[RootParam], found: &Found) -> Known {
+        self(layout, found)
+    }
+}
+
+/// A [`Reader`] that reads nothing: every program's shape is none.
+#[cfg(test)]
+pub fn read_none(_: &[RootParam], _: &Found) -> Known {
+    Known::default()
+}
+
+/// A [`Reader`] of a shape (`.0`) and of its facts (`.1`).
+pub struct WithFacts<K, F>(pub K, pub F);
+
+impl<K: Fn(&[RootParam], &Found) -> Known, F: Fn(&[RootParam], &Found) -> binder::Facts> Reader for WithFacts<K, F> {
+    fn known(&self, layout: &[RootParam], found: &Found) -> Known {
+        (self.0)(layout, found)
+    }
+    fn facts(&self, layout: &[RootParam], found: &Found) -> Option<binder::Facts> {
+        Some((self.1)(layout, found))
+    }
+}
 
 /// What a program's first bind finds on the compile pool under `gpu.specialize_buffers`.
 pub struct Found {
@@ -334,6 +361,26 @@ pub struct Found {
     pub report_tag: Option<u64>,
     /// Its code's hash, which [`PROGRAM_SHAPES`] counts its shapes by across pipelines.
     id: u64,
+}
+
+impl Found {
+    /// What `native`'s analysis finds.
+    pub fn of(native: &NativeProgram) -> Found {
+        Found {
+            places: translate::buffer_places(native).unwrap_or_default(),
+            pairs: translate::image_pairs(native),
+            images: translate::image_places(native),
+            tables: translate::table_reads(native),
+            rays: translate::traces_rays(native),
+            report_tag: translate::report_tag(native),
+            id: native.code.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &w| (h ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01B3)),
+        }
+    }
+
+    /// Where it reads descriptors, as the binder takes it.
+    pub fn sought(&self) -> binder::Sought<'_> {
+        binder::Sought { places: &self.places, pairs: &self.pairs, images: &self.images, tables: &self.tables }
+    }
 }
 
 /// A translated program as a pipeline binds it.
@@ -478,7 +525,7 @@ impl PipelineState {
             if !compile::is_lazy()
                 && let Some(recipe) = &self.recipe
             {
-                note(recipe, &[]);
+                note(recipe, &[], Vec::new());
             }
         }
         if !self.device.inner.raytracing && self.skipped_without_rays() {
@@ -488,7 +535,7 @@ impl PipelineState {
             return Err((compile::RAYS_OFF, "its programs trace rays, and gpu.raytracing is off".into()));
         }
         let built = match self.shape(read, must)? {
-            Some((shape, ids)) => self.variant(shape, &ids),
+            Some((shape, ids)) => self.variant(shape, &ids, read),
             None => self.generic(),
         };
         let built = ready(built, Waits::Translation, must.get())?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
@@ -524,7 +571,7 @@ impl PipelineState {
             if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
-            shape.push(read(&s.native.layout, found));
+            shape.push(read.known(&s.native.layout, found));
             ids.push(found.id);
         }
         Ok(shape
@@ -535,13 +582,16 @@ impl PipelineState {
             .then_some((shape, ids)))
     }
 
-    /// The build for `shape`, made the first time a bind reads it (each program past [`PROGRAM_SHAPES`] built for none);
-    /// past [`VARIANTS`] shapes, the generic build. `ids` are its programs' [`Found::id`]s.
-    fn variant(&self, shape: Shape, ids: &[u64]) -> &Pending<Result<Built, Refusal>> {
+    /// The build for `shape`, made the first time a bind reads it (each program past [`PROGRAM_SHAPES`] built for none),
+    /// with what `read` read it from for the record; past [`VARIANTS`] shapes, the generic build. `ids` are its
+    /// programs' [`Found::id`]s.
+    fn variant(&self, shape: Shape, ids: &[u64], read: &Reads) -> &Pending<Result<Built, Refusal>> {
         for slot in &self.variants {
             let (kept, built) = slot.get_or_init(|| {
                 STATS.shapes.fetch_add(1, Ordering::Relaxed);
-                (shape.clone(), self.build_later(capped(ids, shape.clone())))
+                let built_for = capped(ids, shape.clone());
+                let facts = self.facts(read, &shape, &built_for);
+                (shape.clone(), self.build_later(built_for, facts))
             });
             if *kept == shape {
                 return built;
@@ -553,16 +603,29 @@ impl PipelineState {
 
     /// The build that reads each V# as it runs: made at creation, or the first time a bind takes it.
     fn generic(&self) -> &Pending<Result<Built, Refusal>> {
-        self.built.get_or_init(|| self.build_later(Vec::new()))
+        self.built.get_or_init(|| self.build_later(Vec::new(), Vec::new()))
+    }
+
+    /// While a record is open, what `read` read each program's part of `shape` from, with whether the build for it is
+    /// `built_for` none in its place ([`capped`]); empty where a program's facts can't be had.
+    fn facts(&self, read: &Reads, shape: &[Known], built_for: &[Known]) -> Vec<record::ReadFrom> {
+        let Some(recipe) = self.recipe.as_ref().filter(|_| record::enabled()) else { return Vec::new() };
+        let programs = recipe.programs();
+        let read = programs.iter().zip(shape.iter().zip(built_for)).map(|(s, (k, b))| {
+            let facts = read.facts(&s.native.layout, s.places().peek()?)?;
+            Some(record::ReadFrom { facts, none: k != b })
+        });
+        read.collect::<Option<Vec<_>>>().unwrap_or_default()
     }
 
     /// The pipeline's build for `shape` as a job on the analysis lane ([`Pending::analyze`]), whose driver compile then
-    /// queues on the compile pool, named as the title named the pipeline; a refusal is counted and logged once.
-    fn build_later(&self, shape: Shape) -> Pending<Result<Built, Refusal>> {
+    /// queues on the compile pool, named as the title named the pipeline; a refusal is counted and logged once. The
+    /// record notes it with what each program's part was `read` from.
+    fn build_later(&self, shape: Shape, read: Vec<record::ReadFrom>) -> Pending<Result<Built, Refusal>> {
         let device = self.device.clone();
         let recipe = self.recipe.clone().expect("only the tests' pipelines have no recipe, and they are built");
         STATS.asked.fetch_add(1, Ordering::Relaxed);
-        note(&recipe, &shape);
+        note(&recipe, &shape, read);
         let pending = Pending::analyze(Need::Bound, move || {
             let _scope = owner_scope(Owner::GpuObjects);
             let built = build(&device, &recipe, true, &shape);
@@ -586,13 +649,13 @@ impl PipelineState {
 
 /// Records `recipe` built for `shape` in the pipeline record, where one is open, at the place of the bind that asks for
 /// the build: written on the record's own thread, so a build still queued when the title stops is recorded all the same.
-fn note(recipe: &Recipe, shape: &[Known]) {
+fn note(recipe: &Recipe, shape: &[Known], read: Vec<record::ReadFrom>) {
     let Some(order) = record::order() else { return };
     let (recipe, shape) = (recipe.clone(), shape.to_vec());
-    record::later(move || write_note(order, &recipe, &shape));
+    record::later(move || write_note(order, &recipe, &shape, read));
 }
 
-fn write_note(order: u64, recipe: &Recipe, shape: &[Known]) {
+fn write_note(order: u64, recipe: &Recipe, shape: &[Known], read: Vec<record::ReadFrom>) {
     let of = match recipe {
         Recipe::Compute { program, threads } => {
             let Some(program) = program.recorded() else { return };
@@ -604,7 +667,7 @@ fn write_note(order: u64, recipe: &Recipe, shape: &[Known]) {
             record::Of::Graphics { g: r.g, serialized: r.stages.serialized, stages }
         }
     };
-    record::pipeline(order, &record::Pipeline { of, shape: shape.to_vec() });
+    record::pipeline(order, &record::Pipeline { of, shape: shape.to_vec(), read });
 }
 
 /// What a build for `shape` reads its buffers as.

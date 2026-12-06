@@ -201,7 +201,7 @@ fn say(json_out: bool, line: &str, human: impl FnOnce() -> String) {
 /// (`tagged`, by `translate::report_tag`) is built for it (`Known::images_common`, with a shape where it had none)
 /// until a run reports otherwise, and a report lasts one run, so every run's first builds are those. A record from
 /// before the common case, or a build after a report, has it off; warmed as recorded, it fills the caches with
-/// builds the next run's first binds don't ask for.
+/// builds the next run's first binds don't ask for. What a bind read for a shape is read so too.
 #[cfg(any(windows, test))]
 fn as_first_built(pipelines: &mut [xsemu_gpu::xs::record::Pipeline], tagged: impl Fn(&xsemu_gpu::xs::record::Digest) -> bool) {
     for p in pipelines {
@@ -214,6 +214,9 @@ fn as_first_built(pipelines: &mut [xsemu_gpu::xs::record::Pipeline], tagged: imp
         }
         for (k, d) in p.shape.iter_mut().zip(&programs) {
             k.images_common |= tagged(d);
+        }
+        for (r, d) in p.read.iter_mut().zip(&programs) {
+            r.facts.images_common |= tagged(d);
         }
     }
 }
@@ -527,7 +530,11 @@ mod tests {
     fn recorded_shapes_are_warmed_as_a_runs_first_binds_build_them() {
         use xsemu_gpu::xs::record::{Of, Pipeline};
         use xsemu_shader::translate::Known;
-        let compute = |program: u8, shape: Vec<Known>| Pipeline { of: Of::Compute { program: [program; 16], threads: [64, 1, 1] }, shape };
+        let compute = |program: u8, shape: Vec<Known>| Pipeline {
+            of: Of::Compute { program: [program; 16], threads: [64, 1, 1] },
+            shape,
+            read: Vec::new(),
+        };
         let classed = Known { image_classes: vec![((0, 0), 1)], ..Known::default() };
         let mut pipelines =
             vec![compute(1, vec![classed.clone()]), compute(2, Vec::new()), compute(3, Vec::new()), compute(3, vec![classed.clone()])];
@@ -535,7 +542,11 @@ mod tests {
         let common = Known { images_common: true, ..Known::default() };
         assert_eq!(pipelines[0].shape, vec![Known { images_common: true, ..classed.clone() }]);
         assert_eq!(pipelines[1].shape, vec![common]);
-        assert_eq!((pipelines[2].shape.clone(), pipelines[3].shape.clone()), (Vec::new(), vec![classed]));
+        assert_eq!((pipelines[2].shape.clone(), pipelines[3].shape.clone()), (Vec::new(), vec![classed.clone()]));
+        let mut read = compute(1, vec![classed]);
+        read.read = vec![xsemu_gpu::xs::record::ReadFrom { facts: xsemu_gpu::xs::binder::Facts::default(), none: false }];
+        as_first_built(std::slice::from_mut(&mut read), |_| true);
+        assert!(read.read[0].facts.images_common, "what a bind read for it is read so too");
     }
 
     fn value(line: &str) -> serde_json::Value {

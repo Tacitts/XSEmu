@@ -1183,6 +1183,10 @@ impl Bindless {
         self.lock().directory.run_covering(address, bytes)
     }
 
+    pub fn run_extent(&self, address: u64) -> u64 {
+        self.lock().directory.run_extent(address)
+    }
+
     pub fn gpu_handle(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         // SAFETY: a plain query.
         let start = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() }.ptr;

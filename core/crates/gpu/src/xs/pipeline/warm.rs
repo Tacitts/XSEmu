@@ -6,8 +6,8 @@
 //! pipeline is kept past its compile.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use xsemu_telemetry::Owner;
@@ -16,7 +16,7 @@ use xsemu_telemetry::alloc::owner_scope;
 use xsemu_shader::translate::Known;
 
 use super::{
-    Device, Refusal, Stage, StageRecipe, compute_key, compute_pipeline, compute_refusal_key, drawn_by, graphics_key, graphics_root,
+    Device, Found, Refusal, Stage, StageRecipe, compute_key, compute_pipeline, compute_refusal_key, drawn_by, graphics_key, graphics_root,
     host_root, stream_pipeline, translated,
 };
 use crate::device::Gpu;
@@ -55,6 +55,8 @@ pub struct Translated {
 pub struct Warmer {
     device: ComPtr<Device>,
     programs: HashMap<Digest, Arc<StageRecipe>>,
+    /// Each program's analysis, made the first time a pipeline's shape is derived for it.
+    found: HashMap<Digest, OnceLock<Found>>,
     /// The record's static samplers placed where it says.
     pub samplers_placed: usize,
 }
@@ -79,7 +81,8 @@ impl Warmer {
                 (*d, Arc::new(recipe))
             })
             .collect();
-        Ok(Warmer { device: ComPtr::new(device), programs, samplers_placed })
+        let found = record.programs.keys().map(|d| (*d, OnceLock::new())).collect();
+        Ok(Warmer { device: ComPtr::new(device), programs, found, samplers_placed })
     }
 
     /// `p` translated as its run did, or `Built::RaysOff`, or why it can't be.
@@ -94,7 +97,8 @@ impl Warmer {
         if !device.raytracing && programs.iter().any(|s| s.skipped_without_rays()) {
             return Ok(Err(Built::RaysOff));
         }
-        let known = |k: usize| p.shape.get(k).cloned().unwrap_or_else(Known::default);
+        let shape = self.shape(p, &programs);
+        let known = |k: usize| shape.get(k).cloned().unwrap_or_else(Known::default);
         let why = |(hr, why): Refusal| format!("{why} ({hr:#010x})");
         match &p.of {
             record::Of::Compute { .. } => {
@@ -127,6 +131,16 @@ impl Warmer {
                 Ok(Ok(Translated { key, refusal: key, dxil: dxil_bytes, compile }))
             }
         }
+    }
+
+    /// The shape `p`'s build is for, as a run's bind would give it now: derived from what the bind that asked for it
+    /// read, with each known run taking the next of the pipeline's in program order as a bind's do, where the record
+    /// kept that; else the shape recorded.
+    fn shape(&self, p: &record::Pipeline, programs: &[Arc<StageRecipe>]) -> Vec<Known> {
+        let found: Option<Vec<&Found>> =
+            p.programs().iter().zip(programs).map(|(d, s)| Some(self.found.get(d)?.get_or_init(|| Found::of(&s.native)))).collect();
+        let derived = found.and_then(|found| p.derived(programs.iter().zip(found).map(|(s, f)| (&s.native.layout[..], f.sought()))));
+        derived.unwrap_or_else(|| p.shape.clone())
     }
 
     /// Compiles `t` unless the pipeline cache holds its compiled form or a refusal of it. With `wait`, it starts once

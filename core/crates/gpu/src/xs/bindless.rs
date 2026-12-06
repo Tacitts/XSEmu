@@ -309,6 +309,25 @@ impl Directory {
         Some((e.srv, e.uav, e.offset.wrapping_sub(address as u32 & !((1 << PAGE_SHIFT) - 1))))
     }
 
+    /// The bytes from `address` that one run of pages holds, 0 where its page is unmapped: [`Directory::run_covering`]
+    /// finds a run for `[address, address + bytes)` exactly when `bytes.max(1)` is at most this. What a bind asked of
+    /// the directory, kept so a warm-up can ask it again of any range from `address` (`binder::Facts`).
+    pub fn run_extent(&self, address: u64) -> u64 {
+        if self.lookup(address).srv == NONE {
+            return 0;
+        }
+        let (mut page, mut at) = (address >> PAGE_SHIFT, self.lookup(address));
+        loop {
+            let end = page + u64::from(at.run);
+            let next = self.lookup((end + 1) << PAGE_SHIFT);
+            if (end + 1) >> (TOP_SHIFT - PAGE_SHIFT) != end >> (TOP_SHIFT - PAGE_SHIFT) || !continues(self.lookup(end << PAGE_SHIFT), next)
+            {
+                return ((end + 1) << PAGE_SHIFT) - address;
+            }
+            (page, at) = (end + 1, next);
+        }
+    }
+
     /// The entry at `slot` of the flat array of blocks.
     pub fn entry(&self, slot: usize) -> Entry {
         self.blocks[slot / BLOCK_PAGES][slot % BLOCK_PAGES]
@@ -773,6 +792,27 @@ mod tests {
         assert_eq!(d.take_stale(), [0x1040], "a gone heap's slots are forgotten");
         d.changed(0x50_0000, 0x1000);
         assert!(d.take_stale().is_empty());
+    }
+
+    #[test]
+    fn a_run_extent_answers_every_range_from_its_address_as_run_covering_does() {
+        const P: u64 = 1 << PAGE_SHIFT;
+        let mut d = Directory::new(8);
+        let edge = (1u64 << TOP_SHIFT) - 3 * P;
+        assert!(d.map(0, 300 * P, 1, 2, 0), "past one run's cap");
+        assert!(d.map(300 * P, 4 * P, 3, 4, 0), "other views right after");
+        assert!(d.map(310 * P, 2 * P, 5, 6, 0x100), "a gap before");
+        assert!(d.map(edge, 6 * P, 7, 8, 0), "across a top entry");
+        let mut addresses = vec![0, 7, P - 1, 44 * P + 5, 299 * P, 299 * P + P / 2, 300 * P + 9, 304 * P, 310 * P + 1, 311 * P];
+        addresses.extend([edge, edge + 2 * P + 7, 1 << TOP_SHIFT, (1 << TOP_SHIFT) + 3 * P - 1, 1 << 40]);
+        for &a in &addresses {
+            let extent = d.run_extent(a);
+            for bytes in [0, 1, 2, P - 1, P, 3 * P, 256 * P, 257 * P, 300 * P, 1 << 30, extent.saturating_sub(1), extent, extent + 1] {
+                assert_eq!(d.run_covering(a, bytes).is_some(), bytes.max(1) <= extent, "{a:#x}+{bytes:#x}, extent {extent:#x}");
+            }
+        }
+        assert_eq!(d.run_extent(305 * P), 0, "an unmapped page");
+        assert_eq!(d.run_extent(5), 300 * P - 5);
     }
 
     #[test]

@@ -33,7 +33,8 @@ use super::graphics::Stage;
 use super::heaps::KnownCheck;
 use super::labels::Wait;
 use super::pipeline::{
-    BINDINGS_PARAM, Found, GRAPHICS_BINDINGS_PARAM, PipelineState, Programs, USER_DATA_PARAM, graphics_root, host_root, user_data_param,
+    BINDINGS_PARAM, Found, GRAPHICS_BINDINGS_PARAM, PipelineState, Programs, USER_DATA_PARAM, WithFacts, graphics_root, host_root,
+    user_data_param,
 };
 use super::resource::Chunk;
 use super::rootsig::TableSpan;
@@ -589,12 +590,13 @@ impl Recorder {
         let volatile = super::compile::specializes_volatile() && !pso.volatile_changed.load(Ordering::Relaxed);
         let bindless = &self.device.inner.bindless;
         let images_common = found.report_tag.is_some_and(|tag| !bindless.reported(tag));
-        let (places, pairs) = (&found.places[..], &found.pairs[..]);
-        if places.is_empty() && pairs.is_empty() && found.images.is_empty() && found.tables.is_empty() {
+        let places = &found.places[..];
+        if places.is_empty() && found.pairs.is_empty() && found.images.is_empty() && found.tables.is_empty() {
             return Known { images_common, ..Known::default() };
         }
         let r = self.lock();
         let args = if compute { &r.roots.compute } else { &r.roots.graphics };
+        let state = binder::State { args, roots: &r.roots, static_tables, volatile, images_common };
         let run = |base: u64, bytes: u64, guard: Option<binder::Guarded>| {
             let mut runs = runs.borrow_mut();
             if runs.len() >= KNOWN_RUNS as usize {
@@ -605,19 +607,7 @@ impl Recorder {
             Some(runs.len() as u8 - 1)
         };
         let mut checks = words.borrow_mut();
-        let table_runs = binder::table_runs(layout, args, &found.tables, &run);
-        let mut known =
-            binder::known(layout, args, static_tables, places, |at| bindless.heap_word(at), run, volatile.then_some(&mut *checks));
-        known.table_runs = table_runs;
-        (known.image_classes, known.image_guarded) = binder::classes(
-            layout,
-            args,
-            &r.roots,
-            static_tables,
-            &found.images,
-            |at| bindless.heap_word(at),
-            volatile.then_some(&mut *checks),
-        );
+        let known = binder::shape(layout, found.sought(), state, |at| bindless.heap_word(at), run, &mut checks);
         if known.buffer_word3.len() < places.len() {
             let _scope = owner_scope(Owner::GpuObjects);
             for &place in places {
@@ -626,9 +616,19 @@ impl Recorder {
                 }
             }
         }
-        known.images_apart = !pairs.is_empty() && binder::images_apart(layout, args, &r.roots, pairs);
-        known.images_common = images_common;
         known
+    }
+
+    /// What [`Self::known`] reads for a program of root layout `layout` whose analysis found `found`, kept whole for the
+    /// pipeline record ([`binder::Facts`]).
+    fn facts(&self, compute: bool, pso: &PipelineState, layout: &[RootParam], found: &Found) -> binder::Facts {
+        let volatile = super::compile::specializes_volatile() && !pso.volatile_changed.load(Ordering::Relaxed);
+        let bindless = &self.device.inner.bindless;
+        let images_common = found.report_tag.is_some_and(|tag| !bindless.reported(tag));
+        let r = self.lock();
+        let args = if compute { &r.roots.compute } else { &r.roots.graphics };
+        let state = binder::State { args, roots: &r.roots, static_tables: pso.static_tables(), volatile, images_common };
+        binder::facts(layout, found.sought(), state, |at| bindless.heap_word(at), |at| bindless.run_extent(at))
     }
 
     /// Under `gpu.frame_diag_buffers_of`: the buffers a program of layout `layout` binds as the root arguments stand,
@@ -790,21 +790,24 @@ impl Recorder {
         let (must, feeding) = (Cell::new(false), Cell::new(None));
         let images = RefCell::new(Vec::new());
         let bound = pso.bind(
-            &|layout, found| {
-                if diag {
-                    diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
-                    diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
-                }
-                if super::feeds::backwards() && super::feeds::any() {
-                    let mut images = images.borrow_mut();
-                    images.extend(self.image_addresses(true, layout, &found.images));
-                    if let Some(d) = super::feeds::nearest(images.iter().copied()) {
-                        feeding.set(Some(d));
-                        must.set(true);
+            &WithFacts(
+                |layout: &[RootParam], found: &Found| {
+                    if diag {
+                        diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
+                        diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
                     }
-                }
-                self.known(true, pso, layout, found, &runs, &words)
-            },
+                    if super::feeds::backwards() && super::feeds::any() {
+                        let mut images = images.borrow_mut();
+                        images.extend(self.image_addresses(true, layout, &found.images));
+                        if let Some(d) = super::feeds::nearest(images.iter().copied()) {
+                            feeding.set(Some(d));
+                            must.set(true);
+                        }
+                    }
+                    self.known(true, pso, layout, found, &runs, &words)
+                },
+                |layout: &[RootParam], found: &Found| self.facts(true, pso, layout, found),
+            ),
             &must,
         );
         if let Some(d) = feeding.get() {
@@ -915,16 +918,19 @@ impl Recorder {
         let diag_images = RefCell::new(Vec::new());
         let images = RefCell::new(Vec::new());
         let bound = pipeline.inner.bind(
-            &|layout, found| {
-                if diag {
-                    diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
-                    diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
-                }
-                if feeds.is_some() && super::feeds::backwards() {
-                    images.borrow_mut().extend(self.image_addresses(false, layout, &found.images));
-                }
-                self.known(false, &pipeline.inner, layout, found, &runs, &words)
-            },
+            &WithFacts(
+                |layout: &[RootParam], found: &Found| {
+                    if diag {
+                        diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
+                        diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
+                    }
+                    if feeds.is_some() && super::feeds::backwards() {
+                        images.borrow_mut().extend(self.image_addresses(false, layout, &found.images));
+                    }
+                    self.known(false, &pipeline.inner, layout, found, &runs, &words)
+                },
+                |layout: &[RootParam], found: &Found| self.facts(false, &pipeline.inner, layout, found),
+            ),
             &Cell::new(feeds.is_some()),
         );
         if let Some(d) = feeds {
