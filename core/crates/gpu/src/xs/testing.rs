@@ -892,7 +892,7 @@ mod resources {
     }
 
     /// Title memory some of whose pages write tracking holds read-only opens as a heap all the same: the host opens only
-    /// an allocation with one protection throughout.
+    /// an allocation that is writable with one protection throughout.
     #[test]
     fn title_memory_with_watched_pages_opens_as_a_heap() {
         use crate::xs::device::Device;
