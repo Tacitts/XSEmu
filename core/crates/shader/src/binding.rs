@@ -155,9 +155,8 @@ pub mod dynamic {
     pub const REQUESTED: u32 = 16;
     pub const REQUESTED_BITS: u32 = 8192;
     /// The requests, a ring of [`MAX_REQUESTS`] records of [`RECORD`] bytes, request `n` at record `n % MAX_REQUESTS`:
-    /// dword 0 is `n + 1`, dword 1 the bank (0 a T#, 1 an S#, 2 a report that a read whose T# the program chooses as it
-    /// runs reached a store's slot, its words the program's `translate::written_tag`) and the number of words above
-    /// bit 8, then the words, zero past their number. The shader writes dword 0 last, behind a fence over device memory, so request `n` is
+    /// dword 0 is `n + 1`, dword 1 the bank (0 a T#, 1 an S#) and the number of words above bit 8, then the words,
+    /// zero past their number. The shader writes dword 0 last, behind a fence over device memory, so request `n` is
     /// written once record `n % MAX_REQUESTS` holds `n + 1`.
     pub const REQUESTS: u32 = REQUESTED + REQUESTED_BITS / 8;
     pub const RECORD: u32 = 48;
@@ -171,10 +170,20 @@ pub mod dynamic {
     pub const SAMPLERS: u32 = RESOURCES + RESOURCE_BUCKETS * RESOURCE_BUCKET;
     pub const SAMPLER_BUCKETS: u32 = 1024;
     pub const SAMPLER_BUCKET: u32 = 32;
-    pub const BYTES: u32 = SAMPLERS + SAMPLER_BUCKETS * SAMPLER_BUCKET;
+    /// The reports, a dword each: a program built for the common case of its image accesses
+    /// (`translate::Known::images_common`) writes 1 to its word ([`report`]) where one finds otherwise as it runs, and
+    /// the host builds it for every case from then on. Never cleared; programs whose tags share a word are built for every case together.
+    pub const REPORTS: u32 = SAMPLERS + SAMPLER_BUCKETS * SAMPLER_BUCKET;
+    pub const REPORT_WORDS: u32 = 1024;
+    pub const BYTES: u32 = REPORTS + 4 * REPORT_WORDS;
     /// Buckets a lookup tries: the hash's, then the next ones, wrapping. The host puts words in the first empty one of
     /// these and holds no more that hash there.
     pub const PROBES: u32 = 4;
+
+    /// The byte of the [`REPORTS`] word of the program tagged `tag` (`translate::report_tag`).
+    pub fn report(tag: u64) -> u32 {
+        REPORTS + 4 * (hash(&[tag as u32, (tag >> 32) as u32]) % REPORT_WORDS)
+    }
 
     /// The hash words are found by: FNV-1a over the words as dwords, folded.
     pub fn hash(words: &[u32]) -> u32 {

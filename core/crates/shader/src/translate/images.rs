@@ -91,8 +91,11 @@ pub(super) struct Bound {
     /// program runs.
     pub class: Option<(u8, bool)>,
     /// For a read through the read view whose T# is chosen as the program runs beside stores it may be one of, without
-    /// [`super::Known::images_written`]: the stores' places (root slot and byte offset), which the read reports reaching.
+    /// [`super::Known::images_common`]: the stores' places (root slot and byte offset), which the read reports reaching.
     pub report: Vec<(u32, i64)>,
+    /// Whether its class is taken as float only because no bind gave one, with [`super::Known::images_common`]: another
+    /// class found as it runs is reported.
+    pub speculative: bool,
 }
 
 /// Every image instruction's [`Bound`], by block and index.
@@ -319,12 +322,12 @@ pub(super) fn bind(
     native: &NativeProgram,
     statics: &mut PlaceSampler<'_>,
     apart: bool,
-    written: bool,
+    common: bool,
 ) -> Result<(Bounds, Follows, Vec<ConstantTable>)> {
     let mut several = Vec::new();
     loop {
         let mut traced = Traced { several, ..Traced::default() };
-        match bind_with(sources, native, statics, apart, written, &mut traced) {
+        match bind_with(sources, native, statics, apart, common, &mut traced) {
             Err(Refusal::Form(_, why)) if why == SEVERAL => several = traced.several,
             r => return r.map(|found| (found, traced.follows, traced.tables)),
         }
@@ -339,15 +342,15 @@ pub(super) fn pairs(b: &Bound) -> Vec<super::ImagePair> {
 }
 
 /// [`bind`], with the tables of the parameters `traced.several` names at their constants' entries; with `apart`, a read
-/// at fixed places beside stores at fixed places reads its own view. Without `written`, a read whose T# is chosen as
-/// the program runs, which no bind can pair with a store, reads its own view too and reports reaching a store's slot
+/// at fixed places beside stores at fixed places reads its own view. With `common`, a read whose T# is chosen as the
+/// program runs, which no bind can pair with a store, reads its own view too and reports reaching a store's slot
 /// ([`Bound::report`]).
 fn bind_with(
     sources: &Sources,
     native: &NativeProgram,
     statics: &mut PlaceSampler<'_>,
     apart: bool,
-    written: bool,
+    common: bool,
     traced: &mut Traced,
 ) -> Result<Bounds> {
     let mut found = Vec::new();
@@ -373,7 +376,7 @@ fn bind_with(
                 false => None,
             };
             let gather = is_gather(inst.op);
-            found.push(((b, i), inst.op, Bound { place, view, sampler, gather, class: None, report: Vec::new() }));
+            found.push(((b, i), inst.op, Bound { place, view, sampler, gather, class: None, report: Vec::new(), speculative: false }));
         }
     }
     let stores: Vec<Bound> = found.iter().filter(|(_, op, _)| writes(*op)).map(|(_, _, b)| b.clone()).collect();
@@ -438,7 +441,7 @@ fn bind_with(
         }
         if let View::WriteIfStoredAt(stores) = &at.view
             && mine.is_none()
-            && !written
+            && common
         {
             at.report = stores.clone();
             at.view = View::Read;
@@ -741,6 +744,9 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
         let class = cx.i32(class.into());
         cx.b.cmp(Pred::INe, running, class)
     });
+    if let Some(stale) = stale.filter(|_| bound.speculative) {
+        super::dynamic::report(cx, stale);
+    }
     if let Some(a) = atomic(op) {
         let write = cx.write_view(position);
         let at: Vec<Value> = (0..3).map(|c| if c < coords { address[c] } else { undef }).collect();

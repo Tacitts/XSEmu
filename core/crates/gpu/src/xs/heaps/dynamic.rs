@@ -6,14 +6,14 @@
 //! ring as far as the first one still being written, so work still running when a sync comes loses none. Entries stay
 //! for the device's life; once a range is used up, further words are named once and read the null descriptor.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS;
 use xsemu_shader::binding::dynamic::{
     BYTES, HEADER, MAX_REQUESTS, PROBES, RECORD, REQUESTED, REQUESTED_BITS, REQUESTS, RESOURCE_BUCKET, RESOURCE_BUCKETS, RESOURCES,
-    SAMPLER_BUCKET, SAMPLER_BUCKETS, SAMPLERS, hash,
+    SAMPLER_BUCKET, SAMPLER_BUCKETS, SAMPLERS, hash, report,
 };
 use xsemu_telemetry::ranges::{Span, span};
 
@@ -40,8 +40,6 @@ pub(super) struct Dynamic {
     resources: u32,
     samplers: u32,
     held: Mutex<Held>,
-    /// The tags of the programs that reported a read at a store's slot (`xsemu_shader::translate::written_tag`).
-    written: Mutex<HashSet<u64>>,
 }
 
 #[derive(Default)]
@@ -75,8 +73,7 @@ impl Dynamic {
         let at = at.cast::<u8>();
         // SAFETY: the mapping holds BYTES bytes.
         unsafe { std::ptr::write_bytes(at, 0, BYTES as usize) };
-        let (held, written) = (Mutex::new(Held::default()), Mutex::new(HashSet::new()));
-        Ok(Dynamic { buffer, _span: span(at as u64, BYTES.into()), at, resources, samplers, held, written })
+        Ok(Dynamic { buffer, _span: span(at as u64, BYTES.into()), at, resources, samplers, held: Mutex::new(Held::default()) })
     }
 
     pub(super) fn view_desc() -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -128,7 +125,7 @@ impl Dynamic {
             }
             let shape = self.dword(at + 4);
             let (bank, len) = (shape & 0xFF, shape >> 8);
-            let well_formed = matches!((bank, len), (0, 4 | 8) | (1, 4) | (2, 2));
+            let well_formed = matches!((bank, len), (0, 4 | 8) | (1, 4));
             let words: [u32; 8] =
                 std::array::from_fn(|k| if well_formed && (k as u32) < len { self.dword(at + 8 + 4 * k as u32) } else { 0 });
             if self.dword(at) != tag || self.dword(HEADER).wrapping_sub(*taken) > MAX_REQUESTS {
@@ -176,10 +173,6 @@ impl Bindless {
         let keys = d.take(&mut taken);
         held.taken = taken;
         for key in keys {
-            if key.0 == 2 {
-                d.written.lock().unwrap_or_else(|e| e.into_inner()).insert(u64::from(key.2[0]) | u64::from(key.2[1]) << 32);
-                continue;
-            }
             if held.slots.contains_key(&key) {
                 continue;
             }
@@ -222,10 +215,10 @@ impl Bindless {
         }
     }
 
-    /// Whether the program tagged `tag` reported a read at a store's slot, so its builds from now on filter the write
-    /// view there (`Known::images_written`).
-    pub fn written(&self, tag: u64) -> bool {
-        self.dynamic.written.lock().unwrap_or_else(|e| e.into_inner()).contains(&tag)
+    /// Whether the program tagged `tag` (`xsemu_shader::translate::report_tag`) reported an image access outside the
+    /// common case, so its builds from now on are for every case (no `Known::images_common`).
+    pub fn reported(&self, tag: u64) -> bool {
+        self.dynamic.dword(report(tag)) != 0
     }
 
     /// Mirrors again the looked-up T# slots among `addresses` (stale or starved slots), from their words.

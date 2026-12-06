@@ -433,10 +433,10 @@ fn read_place(r: &mut Reader<'_>) -> Option<BufferPlace> {
     Some(BufferPlace { param: r.u32()?, offset: r.u32()? })
 }
 
-/// Writes `k`: its image flags in one byte, `images_apart` in bit 0 and `images_written` in bit 1, so a record from
-/// before `images_written` reads the same.
+/// Writes `k`: its image flags in one byte, `images_apart` in bit 0 and `images_common` in bit 1, so a record from
+/// before `images_common` reads the same.
 pub fn known(w: &mut Writer, k: &Known) {
-    let Known { buffer_word3, buffer_runs, buffer_guarded, image_classes, image_guarded, table_runs, images_apart, images_written } = k;
+    let Known { buffer_word3, buffer_runs, buffer_guarded, image_classes, image_guarded, table_runs, images_apart, images_common } = k;
     w.list(buffer_word3, |w, (p, word)| {
         place(w, p);
         w.u32(*word);
@@ -459,7 +459,7 @@ pub fn known(w: &mut Writer, k: &Known) {
         w.u32(param);
         w.u8(run);
     });
-    w.u8(u8::from(*images_apart) | u8::from(*images_written) << 1);
+    w.u8(u8::from(*images_apart) | u8::from(*images_common) << 1);
 }
 
 /// What [`known`] wrote.
@@ -478,7 +478,7 @@ pub fn read_known(r: &mut Reader<'_>) -> Option<Known> {
         image_guarded,
         table_runs,
         images_apart: images & 1 != 0,
-        images_written: images & 2 != 0,
+        images_common: images & 2 != 0,
     })
 }
 
@@ -574,7 +574,7 @@ mod tests {
             image_guarded: vec![(2, -16)],
             table_runs: vec![(1, 4)],
             images_apart: true,
-            images_written: true,
+            images_common: true,
         };
         let mut w = Writer::default();
         attributes(&mut w, &a);
@@ -587,9 +587,9 @@ mod tests {
         assert!(r.done());
     }
 
-    /// A shape written before `images_written` (its image byte 0 or 1) reads with it off.
+    /// A shape written before `images_common` (its image byte 0 or 1) reads with it off.
     #[test]
-    fn a_shape_from_before_images_written_reads_with_it_off() {
+    fn a_shape_from_before_images_common_reads_with_it_off() {
         for apart in [false, true] {
             let mut w = Writer::default();
             known(&mut w, &Known { images_apart: apart, ..Known::default() });
