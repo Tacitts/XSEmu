@@ -24,6 +24,7 @@
 pub mod coverage;
 pub mod descriptors;
 mod dpp;
+mod dynamic;
 mod exec;
 mod f16;
 mod fetch;
