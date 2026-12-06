@@ -817,6 +817,11 @@ fn flags(m: &Module, resources: &[Resource]) -> (u64, u64) {
     (flags, features)
 }
 
+/// Scratch lever (never merge): `XSEMU_NO_WAVE` lists the sites (`branch`, `desc`, `lds`) whose WaveReadLaneFirst is left out.
+pub(crate) fn no_wave(site: &str) -> bool {
+    std::env::var("XSEMU_NO_WAVE").is_ok_and(|v| v.split(',').any(|s| s == site || s == "all"))
+}
+
 /// The SSA slot of a register: the scalar operand codes for SGPRs, VCC, trap temporaries, M0 and EXEC, 256 + n for
 /// `v[n]` (512 + n for the second console lane of a thread in pairs), and [`SCC`].
 pub(crate) type Slot = u16;
@@ -1499,6 +1504,9 @@ impl<'m, 'p> Ctx<'m, 'p> {
     /// a branch it can't prove uniform it must reconverge, and it gives up on large programs of the console's
     /// multi-exit regions (NVIDIA's with E_OUTOFMEMORY).
     fn uniform(&mut self, c: Value) -> Value {
+        if no_wave("branch") {
+            return c;
+        }
         let w = self.b.cast(CastOp::ZExt, c, self.t.i32);
         let w = self.op_call("dx.op.waveReadLaneFirst.i32", 118, self.t.i32, &[self.t.i32], NU, &[w]);
         let zero = self.i32(0);

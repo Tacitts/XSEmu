@@ -346,6 +346,9 @@ impl Ctx<'_, '_> {
         let zero = self.i32(0);
         let entry = self.raw_load(remap, at, Some(zero), 1);
         let entry = self.b.extract_value(entry, 0);
+        if super::no_wave("desc") {
+            return entry;
+        }
         self.op_call("dx.op.waveReadLaneFirst.i32", 118, self.t.i32, &[self.t.i32], NU, &[entry])
     }
 
@@ -357,6 +360,9 @@ impl Ctx<'_, '_> {
         let zero = self.i32(0);
         let entry = self.raw_load(remap, at, Some(zero), 1);
         let entry = self.b.extract_value(entry, 0);
+        if super::no_wave("desc") {
+            return entry;
+        }
         self.op_call("dx.op.waveReadLaneFirst.i32", 118, self.t.i32, &[self.t.i32], NU, &[entry])
     }
 
@@ -380,6 +386,9 @@ impl Ctx<'_, '_> {
         let four = self.i32(4);
         let entry = self.raw_load(remap, at, Some(four), 1);
         let entry = self.b.extract_value(entry, 0);
+        if super::no_wave("desc") {
+            return entry;
+        }
         self.op_call("dx.op.waveReadLaneFirst.i32", 118, self.t.i32, &[self.t.i32], NU, &[entry])
     }
 
