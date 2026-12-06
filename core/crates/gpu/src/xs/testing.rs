@@ -618,10 +618,11 @@ mod resources {
             Err((E_FAIL, "refused".to_string()))
         });
         let pso = PipelineState::pending_for_tests(device, host, true);
-        let release = std::thread::spawn(move || {
+        let release = xsemu_telemetry::thread::spawn("test.release", xsemu_telemetry::thread::Role::Title, move || {
             std::thread::sleep(Duration::from_millis(200));
             go.send(()).unwrap();
-        });
+        })
+        .unwrap();
         assert_eq!(pso.bind(&|_, _| Known::default()).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
         release.join().unwrap();
     }
