@@ -179,6 +179,26 @@ fn main() {
         *kinds.entry(if zero { "one of them 0 (a null V#)".into() } else { format!("{} non-zero values", vs.len()) }).or_default() += 1;
     }
     println!("places within B with several word3 values: {kinds:?}");
+    let strip = |k: &Known, runs: bool| {
+        let nulls: Vec<_> = k.buffer_word3.iter().filter(|(_, w)| *w == 0).map(|(p, _)| *p).collect();
+        let mut k = k.clone();
+        k.buffer_word3.retain(|(_, w)| *w != 0);
+        k.buffer_guarded.retain(|p| !nulls.contains(p));
+        if runs {
+            k.buffer_runs.clear();
+            k.table_runs.clear();
+        }
+        k
+    };
+    for (name, f) in [("as recorded", 0), ("null V#s dropped", 1), ("null V#s and runs dropped", 2)] {
+        let mut per: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for p in &b.pipelines {
+            let shape: Vec<Known> = p.shape.iter().map(|k| if f == 0 { k.clone() } else { strip(k, f == 2) }).collect();
+            per.entry(format!("{:?}", p.of)).or_default().insert(format!("{shape:?}"));
+        }
+        let builds: usize = per.values().map(|s| s.len()).sum();
+        println!("B {name}: {} pipelines, {builds} builds, {} beyond one per pipeline", per.len(), builds - per.len());
+    }
     let empty = b.pipelines.iter().filter(|p| p.shape.is_empty()).count();
     println!("B pipelines recorded with no shape: {empty}");
 }
