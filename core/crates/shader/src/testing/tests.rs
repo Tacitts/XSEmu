@@ -1125,3 +1125,17 @@ fn the_reference_misses_a_triangle_at_infinity_and_a_box_with_no_children() {
         }
     }
 }
+
+/// 16-bit interpolation in the reference at the barycentrics it starts with (0, 0, so each result is its P0 and then
+/// src2): the half each `p2` writes, with the other kept, each output modifier on `p1ll`'s fp32 result and again on
+/// `p2`'s before it narrows, and the clamp to [0, 1].
+#[test]
+fn the_reference_interpolates_halves_with_output_modifiers_clamp_and_the_high_half() {
+    let case = suite().into_iter().find(|c| c.name == "interpolation-f16-32").unwrap();
+    let d = dump_of(&case, 0, 0);
+    let f = |x: u32| f32::from_bits(x);
+    assert_eq!((f(d[6]), f(d[7]), f(d[8]), f(d[9]), f(d[10]), f(d[11])), (0.125, -2.0, -3.0, 1.0, 0.25, 1.0), "p1ll");
+    assert_eq!(d[3], 0xC000_3000, "-2.0 in the high half, 0.125 in the low");
+    assert_eq!(d[4], 0x3C00_C600, "1.0 clamped from 4.0 high, -6.0 (x2 twice) low");
+    assert_eq!(d[5], 0x3C00_3000, "1.0 clamped high, 0.125 (x0.5 twice) low");
+}

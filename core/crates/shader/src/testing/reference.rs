@@ -1053,6 +1053,49 @@ impl State {
         Ok(())
     }
 
+    /// `v_interp_p1ll_f16` and `v_interp_p2_f16`: the half of channel `chan` of attribute `attr` that src0's field picks
+    /// (bits 0-5, 6-7 and 8), at the three vertices as the parameter cache holds the pair, widened: `p1ll` gives fp32
+    /// `P0 + P10 * i`, `p2` fp32 `src2 + P20 * j`; then the output modifier and the clamp to [0, 1], and for `p2` the
+    /// result rounded to a half into the destination's half `opsel` bit 3 names, the other kept.
+    fn interp16(&mut self, name: &str, v: &Valu) -> Result<(), String> {
+        let p2 = name == "v_interp_p2_f16";
+        if v.abs | v.neg != 0 || v.opsel & !if p2 { 8 } else { 0 } != 0 || v.dpp.is_some() || v.sdwa.is_some() {
+            return err(format!("{name} with a modifier the reference doesn't take"));
+        }
+        let field = v.src[0].ok_or_else(|| format!("{name} without source 0"))?.code();
+        let (attr, chan, high) = (usize::from(field & 0x3F), usize::from(field >> 6 & 3), field & 0x100 != 0);
+        let a = *self.attributes.get(attr).ok_or_else(|| format!("{name} of attribute {attr}, which isn't there"))?;
+        let half = |k: usize| hf::widen((a[k][chan].to_bits() >> if high { 16 } else { 0 }) as u16);
+        let p0 = half(0);
+        let delta = match self.flat >> attr & 1 {
+            0 => half(if p2 { 2 } else { 1 }) - p0,
+            _ => 0.0,
+        };
+        let vgpr = |i: usize| match v.src[i] {
+            Some(Operand::Vgpr(r)) => Ok(usize::from(r)),
+            _ => err(format!("{name} whose source {i} isn't a VGPR")),
+        };
+        let (s, base) = (vgpr(1)?, if p2 { Some(vgpr(2)?) } else { None });
+        let (exec, d, round) = (self.exec(), usize::from(v.vdst), self.round16());
+        for l in (0..self.lanes).filter(|l| exec >> l & 1 != 0) {
+            let i = self.input(self.v[l][s]);
+            let b = base.map_or(p0, |b| self.input(self.v[l][b]));
+            let mut r = delta.mul_add(i, b) * [1.0, 2.0, 4.0, 0.5][usize::from(v.omod & 3)];
+            if v.clamp {
+                r = if r.is_nan() { 0.0 } else { r.clamp(0.0, 1.0) };
+            }
+            self.v[l][d] = if p2 {
+                let h = u32::from(hf::round(f64::from(r), round));
+                let old = self.v[l][d];
+                if v.opsel & 8 != 0 { old & 0xFFFF | h << 16 } else { old & 0xFFFF_0000 | h }
+            } else {
+                r.to_bits()
+            };
+            self.vdef[l][d] = true;
+        }
+        Ok(())
+    }
+
     /// `exp` to a colour target, depth or null, of a pixel program's one lane: the enabled components where it's in
     /// EXEC, and with the valid-mask bit, whether it's kept.
     fn export(&mut self, e: &Exp) -> Result<(), String> {
@@ -2233,6 +2276,9 @@ impl State {
         let name = op.name();
         if matches!(name, "v_nop" | "v_pipeflush" | "v_clrexcp") {
             return Ok(());
+        }
+        if matches!(name, "v_interp_p1ll_f16" | "v_interp_p2_f16") {
+            return self.interp16(name, v);
         }
         let permlane = matches!(name, "v_permlane16_b32" | "v_permlanex16_b32");
         let dot = name.starts_with("v_dot") && !name.contains("f16");

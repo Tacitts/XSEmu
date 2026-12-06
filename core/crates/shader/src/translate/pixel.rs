@@ -394,14 +394,15 @@ impl Ctx<'_, '_> {
     /// `v_interp_p1ll_f16` and `v_interp_p2_f16` (VOP3, `_hi` with `opsel` bit 3): the 16-bit half of channel `chan` of
     /// attribute `attr` that `high` picks ([`attribute16`], from src0's field), interpolated as the 32-bit pair is but
     /// from halves widened to fp32: `p1ll` gives fp32 P0 + P10 * i, `p2` its fp32 src2 + P20 * j narrowed to the half of
-    /// the destination `opsel` bit 3 names, the other kept. A flat attribute's deltas are 0. `v_interp_p1lv_f16` (P0
+    /// the destination `opsel` bit 3 names, the other kept. Each takes VOP3's output modifier and then its clamp to
+    /// [0, 1] on the fp32 result, `p2` before the narrowing. A flat attribute's deltas are 0. `v_interp_p1lv_f16` (P0
     /// from a VGPR) and source modifiers are refused by name.
     pub(super) fn interp16(&mut self, op: Op, v: &Valu) -> Result<()> {
         let p = self.pixel.as_ref().ok_or(Refusal::Op(op))?;
         let ((attr, chan), high) = attribute16(v.src[0].ok_or(Refusal::Op(op))?.code());
         let (id, flat) = p.attributes.iter().find(|(a, ..)| *a == attr).map(|&(_, id, flat)| (id, flat)).ok_or(Refusal::Op(op))?;
         let p2 = op == Op::VInterpP2F16;
-        if v.abs != 0 || v.neg != 0 || v.clamp || v.omod != 0 || v.opsel & !if p2 { 8 } else { 0 } != 0 {
+        if v.abs != 0 || v.neg != 0 || v.opsel & !if p2 { 8 } else { 0 } != 0 {
             return Err(Refusal::Form(op, "modifiers on a 16-bit interpolation"));
         }
         let vgpr = |cx: &mut Self, i: usize| match v.src[i] {
@@ -431,15 +432,20 @@ impl Ctx<'_, '_> {
         let s = vgpr(self, 1)?;
         let base = if p2 { vgpr(self, 2)? } else { p0 };
         let r = self.op_call("dx.op.tertiary.f32", 46, self.t.f32, &[self.t.f32; 3], super::RN, &[delta, s, base]);
-        if p2 {
-            let round = self.round16()?;
-            let r = super::f16::zero_sign(self, r, [delta, s, base], round);
-            let h = super::f16::narrow(self, r, round);
-            super::half::out16(self, v, h);
-        } else {
-            let r = self.bitcast(r, self.t.i32);
-            self.vdst(v.vdst, r);
+        if !p2 {
+            return super::vector::fout(self, v, r);
         }
+        let round = self.round16()?;
+        let mut r = super::f16::zero_sign(self, r, [delta, s, base], round);
+        if let Some(scale) = [None, Some(2.0), Some(4.0), Some(0.5)][usize::from(v.omod & 3)] {
+            let k = self.f32(scale);
+            r = self.b.bin(BinOp::Mul, r, k);
+        }
+        if v.clamp {
+            r = self.op_call("dx.op.unary.f32", 7, self.t.f32, &[self.t.f32], super::RN, &[r]);
+        }
+        let h = super::f16::narrow(self, r, round);
+        super::half::out16(self, v, h);
         Ok(())
     }
 

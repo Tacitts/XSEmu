@@ -167,6 +167,9 @@ pub struct Pixels {
     pub fetched: bool,
     /// The attributes shaded flat (`SPI_PS_INPUT_CNTL.FLAT_SHADE`), a bit each.
     pub flat: u32,
+    /// The attributes of two 16-bit halves a channel (`SPI_PS_INPUT_CNTL.FP16_INTERP_MODE`, both halves in one row), a
+    /// bit each: each channel's fp32 value is the bits of its pair, the low half in its low 16 bits.
+    pub fp16: u32,
 }
 
 impl Case {
@@ -187,9 +190,9 @@ impl Case {
                         attr: k,
                         flat: px.flat >> k & 1 != 0,
                         linear: false,
-                        fp16: false,
-                        pack2: false,
-                        row2: 0,
+                        fp16: px.fp16 >> k & 1 != 0,
+                        pack2: px.fp16 >> k & 1 != 0,
+                        row2: if px.fp16 >> k & 1 != 0 { k } else { 0 },
                     })
                     .collect();
                 let io = StageIo::Ps { inputs, input_addr: px.input_addr, db_shader_control: 0, patches: Vec::new(), exports: px.exports };
@@ -890,6 +893,7 @@ pub fn container(native: &NativeProgram) -> Vec<u8> {
 pub fn suite() -> Vec<Case> {
     let mut out = cases();
     out.extend(interpolation());
+    out.extend(half_interpolation());
     out.extend(system_values());
     out.extend(dpp_cases());
     out.extend(sdwa_cases());
@@ -3131,6 +3135,63 @@ fn compressed_exports() -> Vec<Case> {
 }
 
 /// Scalar loads offset by lane masks a compare wrote: the whole 64-lane mask is data, so the wave runs in pairs.
+/// 16-bit interpolation in both waves: `v_interp_p1ll_f16` and `v_interp_p2_f16` of both halves of two channels of a
+/// 16-bit attribute and of a flat one, on the perspective barycentrics: plain into the low half, the high half
+/// (`opsel` bit 3) of the same register, then with each output modifier (x2, x4, x0.5, on the fp32 result of `p1ll`
+/// and before `p2` narrows) and the clamp to [0, 1], which the x4 takes past 1 and a negative channel below 0.
+fn half_interpolation() -> Vec<Case> {
+    use Operand::*;
+    let pair = |lo: f32, hi: f32| {
+        f32::from_bits(u32::from(half_float::narrow(f64::from(hi))) << 16 | u32::from(half_float::narrow(f64::from(lo))))
+    };
+    let vertex = |x: [f32; 4]| [pair(x[0], x[1]), pair(x[2], x[3]), pair(0.25, -0.75), pair(1.0, 2.0)];
+    let attributes = vec![
+        [vertex([0.125, -2.0, 0.5, 3.0]), vertex([0.375, 4.0, -0.25, 1.5]), vertex([0.625, -1.0, 0.75, 6.0])],
+        [vertex([0.5, 2.5, -1.5, 0.75]), vertex([0.25, 0.5, 1.0, 1.25]), vertex([1.5, -0.5, 3.0, 2.0])],
+    ];
+    [Wave::W32, Wave::W64]
+        .into_iter()
+        .map(|wave| {
+            let mut a = Asm::new();
+            let exec = if wave == Wave::W64 { "s_wqm_b64" } else { "s_wqm_b32" };
+            a.sop1(exec, Sgpr(20), ExecLo);
+            let modes = [(0x00, 0, false), (0x100, 0, false), (0x41, 1, false), (0x141, 2, true), (0x40, 3, false), (0x101, 0, true)];
+            for (k, (field, omod, clamp)) in modes.into_iter().enumerate() {
+                let attr = if field < 256 { Sgpr(field as u8) } else { Vgpr((field - 256) as u16 as u8) };
+                let (p1, opsel) = (40 + k as u8, if k % 2 == 1 { 8 } else { 0 });
+                let mut v = crate::isa::Valu { enc: Some(crate::isa::ValuEnc::Vop3), vdst: p1, omod, clamp, ..Default::default() };
+                v.src = [Some(attr), Some(Vgpr(0)), None];
+                a.inst(crate::isa::Op::VInterpP1llF16, Fields::Valu(v.clone()));
+                v.vdst = 8 + k as u8 / 2;
+                v.opsel = opsel;
+                v.src = [Some(attr), Some(Vgpr(1)), Some(Vgpr(p1))];
+                a.inst(crate::isa::Op::VInterpP2F16, Fields::Valu(v));
+            }
+            let dump: Vec<Operand> = (0..3).chain(8..11).chain(40..46).map(Vgpr).collect();
+            Case {
+                pixel: Some(Pixels {
+                    input_addr: 1 << 1 | 1 << 15,
+                    attributes: attributes.clone(),
+                    seeded: (0..3).collect(),
+                    flat: 0b10,
+                    fp16: 0b11,
+                    ..Default::default()
+                }),
+                name: format!("interpolation-f16-{}", wave.lanes()),
+                code: a.finish(),
+                wave,
+                threads: crate::translate::PIXEL_DUMP_WIDTH,
+                groups: 1,
+                user_data: Vec::new(),
+                floats: dump.iter().map(|o| matches!(o, Vgpr(40..=45))).collect(),
+                dump,
+                memory: Vec::new(),
+                images: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// Interpolation in both waves: two attributes through `v_interp_p1`/`p2` on the perspective and the linear
 /// barycentrics and `v_interp_mov` of `P0`, `P10` and `P20`, after an `s_wqm` that isn't compared (which pixels share a
 /// wave is the host's). The barycentrics and the fixed-point position are seeded, and checked against the triangle's.
