@@ -1055,7 +1055,7 @@ impl State {
 
     /// `v_interp_p1ll_f16` and `v_interp_p2_f16`: the half of channel `chan` of attribute `attr` that src0's field picks
     /// (bits 0-5, 6-7 and 8), at the three vertices as the parameter cache holds the pair, widened: `p1ll` gives fp32
-    /// `P0 + P10 * i`, `p2` fp32 `src2 + P20 * j`; then the output modifier and the clamp to [0, 1], and for `p2` the
+    /// `P0 + P10 * i`, `p2` fp32 `src2 + P20 * j` (an exact zero signed as the fp16 rounding mode has it); then the output modifier and the clamp to [0, 1], and for `p2` the
     /// result rounded to a half into the destination's half `opsel` bit 3 names, the other kept.
     fn interp16(&mut self, name: &str, v: &Valu) -> Result<(), String> {
         let p2 = name == "v_interp_p2_f16";
@@ -1080,7 +1080,11 @@ impl State {
         for l in (0..self.lanes).filter(|l| exec >> l & 1 != 0) {
             let i = self.input(self.v[l][s]);
             let b = base.map_or(p0, |b| self.input(self.v[l][b]));
-            let mut r = delta.mul_add(i, b) * [1.0, 2.0, 4.0, 0.5][usize::from(v.omod & 3)];
+            let mut r = delta.mul_add(i, b);
+            if p2 {
+                r = hf::zero_sign(f64::from(r), f64::from(delta * i), f64::from(b), round) as f32;
+            }
+            r *= [1.0, 2.0, 4.0, 0.5][usize::from(v.omod & 3)];
             if v.clamp {
                 r = if r.is_nan() { 0.0 } else { r.clamp(0.0, 1.0) };
             }
