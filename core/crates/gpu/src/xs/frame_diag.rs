@@ -25,7 +25,7 @@ use xsemu_telemetry::thread::{Role, spawn};
 use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use super::com::Hresult;
-use super::frame_image::{Layout, Picture, pix_text, png};
+use super::frame_image::{Layout, Picture, pix_text, png, too_small};
 
 /// The most textures one frame copies, and the most bytes their copies take.
 const MOST_SNAPS: usize = 160;
@@ -357,7 +357,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     let id = windows::core::Interface::as_raw(r) as usize;
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { r.GetDesc() };
-    if (desc.Width.min(u64::from(u32::MAX)) as u32).max(desc.Height) < min_size {
+    if too_small(desc.Width, desc.Height, min_size) {
         return;
     }
     if c.copies.len() >= MOST_SNAPS || c.copies.iter().filter(|k| k.resource == id).count() >= MOST_PER_TEXTURE {
