@@ -1021,6 +1021,17 @@ fn compute_refusal_key(s: &StageRecipe, known: &Known) -> [u8; 16] {
     refusal_key(&xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, known))
 }
 
+/// `refusal` on the calling thread's stack: the key a refusal is kept and looked up under, as the host's compiler gives
+/// up with E_OUTOFMEMORY when it runs out of stack.
+pub(super) fn on_this_stack(refusal: &[u8; 16]) -> [u8; 16] {
+    on_stack(refusal, compile::this_thread_stack())
+}
+
+/// `refusal` on a thread of `stack` bytes ([`on_this_stack`]).
+fn on_stack(refusal: &[u8; 16], stack: usize) -> [u8; 16] {
+    pipeline_cache::key(&[b"refused on a stack of", refusal, &stack.to_le_bytes()])
+}
+
 /// The refusal key of the compute build whose translation key is `program`.
 fn refusal_key(program: &[u8; 16]) -> [u8; 16] {
     pipeline_cache::key(&[b"compute refusal", program])
@@ -1088,8 +1099,9 @@ impl Drop for Gate {
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
 /// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
 /// a kept one). A pipeline compiled here is kept under `key`. One the driver gave up compiling while the PC had memory
-/// to spare (`ample`, [`compile::memory_ample`] outside tests) is kept as a refusal under `refusal`, which answers the
-/// next compile with that key, when no compiled form is kept, without asking the driver.
+/// to spare (`ample`, [`compile::memory_ample`] outside tests) is kept as a refusal under `refusal` and the calling
+/// thread's stack, which answers the next compile with that key on a thread of that stack, when no compiled form is
+/// kept, without asking the driver: the host's compiler gives up with the same result when it runs out of stack.
 fn with_kept(
     key: &[u8; 16],
     refusal: &[u8; 16],
@@ -1112,6 +1124,7 @@ fn with_kept(
             }
         }
     }
+    let refusal = &on_this_stack(refusal);
     if pipeline_cache::refused(refusal) {
         pipeline_cache::STATS.refusals_taken.fetch_add(1, Relaxed);
         return Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)));
@@ -1345,7 +1358,8 @@ fn compiled(
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
-    let compiles = move || !key.is_some_and(|k| pipeline_cache::has(&k)) && !refusal.is_some_and(|k| pipeline_cache::refused(&k));
+    let compiles =
+        move || !key.is_some_and(|k| pipeline_cache::has(&k)) && !refusal.is_some_and(|k| pipeline_cache::refused(&on_this_stack(&k)));
     let admit = move || compiles().then(|| Gate::admit(dxil));
     if !on_pool {
         compile::job_at(Progress::MemoryGate);
@@ -1353,7 +1367,8 @@ fn compiled(
         compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    let gated = if compiles() { dxil } else { 0 };
+    let pool_refused = refusal.is_some_and(|k| pipeline_cache::refused(&on_stack(&k, compile::stack_bytes())));
+    let gated = if pool_refused || key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
     Ok(Pending::make_gated_next(gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
         compile::job_at(Progress::MemoryGate);
@@ -1914,6 +1929,40 @@ pub fn graphics() -> Vec<(&'static str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_on_one_stack_doesnt_answer_a_compile_on_a_larger_one() {
+        use std::sync::atomic::AtomicU32;
+        let _one = pipeline_cache::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("xsemu-refusal-stacks-test-{}", std::process::id()));
+        pipeline_cache::set_folder(Some(dir.clone()), b"adapter, driver").unwrap();
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        let on_stack = |mb: usize| {
+            xsemu_telemetry::thread::spawn_with_stack("refusal test", xsemu_telemetry::thread::Role::Other, Some(mb << 20), || {
+                let key = pipeline_cache::key(&[b"a deep program"]);
+                with_kept(
+                    &key,
+                    &key,
+                    1,
+                    || true,
+                    |_| {
+                        CALLS.fetch_add(1, Ordering::Relaxed);
+                        Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)))
+                    },
+                )
+                .is_err()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+        };
+        assert!(on_stack(2) && on_stack(2));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1, "the second compile on a 2 MB stack is answered by the kept refusal");
+        assert!(on_stack(64));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2, "on a 64 MB stack the driver is asked again");
+        pipeline_cache::set_folder(None, &[]).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_pipeline_the_driver_gave_up_compiling_isnt_compiled_again() {
