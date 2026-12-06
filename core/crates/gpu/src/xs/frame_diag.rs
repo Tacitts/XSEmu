@@ -1,7 +1,9 @@
 //! `gpu.frame_diag` (diagnostics, off by default): what one frame the title presents is made of, at chosen times.
-//! From the first present at or after `gpu.frame_diag_at` seconds to the next present on that queue, every draw and
-//! dispatch the title records is logged with its list, its programs, its render and depth targets and whether it ran,
-//! was skipped while its pipeline compiles, was skipped because it traces rays with `gpu.raytracing` off, or was
+//! The capture opens at the first present at or after `gpu.frame_diag_at` seconds and closes two presents later on
+//! that queue; the frame diagnosed is the submits between those two, and calls are logged from the opening, so the
+//! lists it runs, which titles record a frame ahead, are seen whole. Every draw and dispatch the title records is
+//! logged with its list, its programs, its render and depth targets and whether it ran, was skipped while its pipeline
+//! compiles, was skipped because it traces rays with `gpu.raytracing` off, or was
 //! dropped (and why); every clear, PIX event and `ExecuteCommandLists` with it. Each texture a barrier moves out of a
 //! write state (render target, unordered access, depth write, copy or resolve destination) is copied at that point in
 //! its list, where its state is the barrier's after state, into a readback buffer; the presented planes are copied
@@ -61,12 +63,39 @@ enum Outcome {
 }
 
 enum Event {
-    Call { list: usize, kind: &'static str, outcome: Outcome, programs: Vec<u64>, targets: Vec<usize>, depth: Option<usize> },
-    Clear { list: usize, what: &'static str, resource: usize, value: [f32; 4] },
-    Pix { list: usize, begin: Option<bool>, text: String },
-    Snap { list: usize, index: usize },
-    Execute { queue: usize, kind: &'static str, lists: Vec<usize> },
-    Reset { list: usize },
+    Call {
+        list: usize,
+        kind: &'static str,
+        outcome: Outcome,
+        programs: Vec<u64>,
+        targets: Vec<usize>,
+        depth: Option<usize>,
+    },
+    Clear {
+        list: usize,
+        what: &'static str,
+        resource: usize,
+        value: [f32; 4],
+    },
+    Pix {
+        list: usize,
+        begin: Option<bool>,
+        text: String,
+    },
+    Snap {
+        list: usize,
+        index: usize,
+    },
+    Execute {
+        queue: usize,
+        kind: &'static str,
+        lists: Vec<usize>,
+    },
+    Reset {
+        list: usize,
+    },
+    /// The present that starts the frame diagnosed: submits after it are the frame's.
+    Started,
 }
 
 struct Copy {
@@ -93,6 +122,8 @@ struct Capture {
     copy_bytes: u64,
     refused: Vec<String>,
     lost_events: u64,
+    /// Presents on the capture's queue since it opened: the frame is the submits between the first and the second.
+    presents: u32,
 }
 
 // SAFETY: the D3D12 objects are free-threaded; everything else is plain data behind the mutex.
@@ -403,12 +434,19 @@ fn open_or_close(
                 copy_bytes: 0,
                 refused: Vec::new(),
                 lost_events: 0,
+                presents: 0,
             });
             RECORDING.store(true, Ordering::Release);
             eprintln!("xsemu-core: gpu.frame_diag: frame {} opened at {:.1} s", d.taken, at.as_secs_f64());
             None
         }
         Some(c) if c.queue != queue => {
+            d.capture = Some(c);
+            None
+        }
+        Some(mut c) if c.presents == 0 => {
+            c.presents = 1;
+            push(&mut c, Event::Started);
             d.capture = Some(c);
             None
         }
@@ -607,23 +645,36 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     }
     let lines: Vec<String> = c.copies.iter().enumerate().map(|(k, cp)| describe(cp, &folder, &format!("copy-{k:03}"))).collect();
     let mut totals = std::collections::BTreeMap::<String, u64>::new();
+
+    let _ = writeln!(out, "\n== submits, in order");
+    let mut executed = Vec::new();
+    let mut started = false;
     for e in &c.events {
-        if let Event::Call { kind, outcome, .. } = e {
+        match e {
+            Event::Started => {
+                started = true;
+                let _ = writeln!(out, "-- the frame diagnosed starts here: the submits below are its own --");
+            }
+            Event::Execute { queue, kind, lists } => {
+                let names = lists.iter().map(|l| format!("{l:#x}")).collect::<Vec<_>>().join(" ");
+                let _ = writeln!(out, "queue {queue:#x} ({kind}): lists {names}");
+                if started {
+                    executed.extend(lists.iter().copied());
+                }
+            }
+            _ => {}
+        }
+    }
+    for e in &c.events {
+        if let Event::Call { list, kind, outcome, .. } = e
+            && executed.contains(list)
+        {
             *totals.entry(format!("{kind} {}", outcome_label(outcome))).or_default() += 1;
         }
     }
-    let _ = writeln!(out, "\n== calls in the frame");
+    let _ = writeln!(out, "\n== calls the frame's lists recorded in the window");
     for (k, n) in &totals {
         let _ = writeln!(out, "{n:>8} {k}");
-    }
-    let _ = writeln!(out, "\n== submits, in order");
-    let mut executed = Vec::new();
-    for e in &c.events {
-        if let Event::Execute { queue, kind, lists } = e {
-            let _ =
-                writeln!(out, "queue {queue:#x} ({kind}): lists {}", lists.iter().map(|l| format!("{l:#x}")).collect::<Vec<_>>().join(" "));
-            executed.extend(lists.iter().copied());
-        }
     }
     let mut lists: Vec<usize> = executed.clone();
     for e in &c.events {
@@ -633,7 +684,7 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
             | Event::Pix { list, .. }
             | Event::Snap { list, .. }
             | Event::Reset { list } => *list,
-            Event::Execute { .. } => continue,
+            Event::Execute { .. } | Event::Started => continue,
         };
         if !lists.contains(&l) {
             lists.push(l);
