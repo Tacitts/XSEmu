@@ -12,7 +12,7 @@
 //! the same order, so it never queues behind a driver compile. Plain Rust.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -120,19 +120,21 @@ pub fn new_frame() {
     BUDGET.renew();
 }
 
-/// The time the waits for pipelines may take between two presents.
+/// The time the waits for pipelines may take between two presents. A wait reserves its share before it starts and
+/// settles it when it ends, so waits on several threads at once share one frame's, and one that spans a present is
+/// settled against its own frame, never the next.
 struct Budget {
     /// A frame's, in microseconds; 0 for no budget.
     per_frame_us: AtomicU32,
-    /// What is left of this frame's, in microseconds: below 0 once a wait overran it.
-    left_us: AtomicI64,
+    /// The frame (counted from presents) and what is left of its budget, in microseconds: below 0 once a wait overran.
+    frame: Mutex<(u64, i64)>,
     /// Whether this frame's ran out, counted once a frame.
     spent: AtomicBool,
 }
 
 impl Budget {
     const fn new(us: u32) -> Budget {
-        Budget { per_frame_us: AtomicU32::new(us), left_us: AtomicI64::new(us as i64), spent: AtomicBool::new(false) }
+        Budget { per_frame_us: AtomicU32::new(us), frame: Mutex::new((0, us as i64)), spent: AtomicBool::new(false) }
     }
 
     fn set(&self, us: u32) {
@@ -141,18 +143,37 @@ impl Budget {
     }
 
     fn renew(&self) {
-        self.left_us.store(i64::from(self.per_frame_us.load(Ordering::Relaxed)), Ordering::Relaxed);
+        let mut f = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        *f = (f.0 + 1, i64::from(self.per_frame_us.load(Ordering::Relaxed)));
         self.spent.store(false, Ordering::Relaxed);
     }
 
     /// What is left of it; `None` without one.
+    #[cfg(test)]
     fn left(&self) -> Option<Duration> {
-        (self.per_frame_us.load(Ordering::Relaxed) != 0).then(|| Duration::from_micros(self.left_us.load(Ordering::Relaxed).max(0) as u64))
+        (self.per_frame_us.load(Ordering::Relaxed) != 0)
+            .then(|| Duration::from_micros(self.frame.lock().unwrap_or_else(|e| e.into_inner()).1.max(0) as u64))
     }
 
-    fn take(&self, waited: Duration) {
-        if self.per_frame_us.load(Ordering::Relaxed) != 0 {
-            self.left_us.fetch_sub(waited.as_micros() as i64, Ordering::Relaxed);
+    /// Takes up to `limit` of what is left for a wait: how long it may wait and the frame it is charged to; the whole
+    /// `limit` and no frame without a budget.
+    fn reserve(&self, limit: Duration) -> (Duration, Option<u64>) {
+        if self.per_frame_us.load(Ordering::Relaxed) == 0 {
+            return (limit, None);
+        }
+        let mut f = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        let take = (f.1.max(0) as u64).min(limit.as_micros() as u64);
+        f.1 -= take as i64;
+        (Duration::from_micros(take), Some(f.0))
+    }
+
+    /// A wait `reserved` for `frame` took `waited`: gives back what it didn't use, or charges what it overran, if its
+    /// frame is still the current one.
+    fn settle(&self, frame: Option<u64>, reserved: Duration, waited: Duration) {
+        let Some(frame) = frame else { return };
+        let mut f = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        if f.0 == frame {
+            f.1 += reserved.as_micros() as i64 - waited.as_micros() as i64;
         }
     }
 
@@ -389,7 +410,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
             return self.try_get();
         }
         self.need(Need::Blocking);
-        let allowed = budget.left().map_or(limit, |b| b.min(limit));
+        let (allowed, frame) = budget.reserve(limit);
         if allowed.is_zero() {
             budget.spent();
             return None;
@@ -412,7 +433,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
             std::thread::sleep(Duration::from_millis(1));
         };
         let waited = started.elapsed();
-        budget.take(waited);
+        budget.settle(frame, allowed, waited);
         super::activity::add(super::activity::Count::PipelineWaitUs, waited.as_micros() as u64);
         STATS.waits.add(waited);
         #[cfg(test)]
@@ -1597,6 +1618,23 @@ mod tests {
         go.send(()).unwrap();
         assert!(pending.get_within_budget(limit, &budget).is_some(), "waited for within it");
         assert!(Budget::new(0).left().is_none(), "0: no budget");
+    }
+
+    #[test]
+    fn waits_at_once_share_the_frames_budget_and_one_across_a_present_is_settled_against_its_own_frame() {
+        let budget = Budget::new(8_000);
+        let limit = Duration::from_millis(100);
+        let (first, frame) = budget.reserve(limit);
+        let (second, _) = budget.reserve(limit);
+        assert_eq!((first, second), (Duration::from_millis(8), Duration::ZERO), "the second waiter finds it taken");
+        budget.settle(frame, first, Duration::from_millis(3));
+        assert_eq!(budget.left(), Some(Duration::from_millis(5)), "what the first didn't use comes back");
+        let (third, frame) = budget.reserve(limit);
+        assert_eq!(third, Duration::from_millis(5));
+        budget.renew();
+        budget.settle(frame, third, Duration::from_millis(9));
+        assert_eq!(budget.left(), Some(Duration::from_millis(8)), "a wait across a present leaves the next frame's whole");
+        assert_eq!(Budget::new(0).reserve(limit), (limit, None), "no budget: the wait's own limit");
     }
 
     #[test]
