@@ -6,7 +6,7 @@
       "id": "larp",
       "name": "larp",
       "comments": [
-        "larp has no public Git home. From 2026.12.05.3, XSEmu hosts its author's own release package (the user's decision, 2026-12-05: 'just ship the zip') in its R2 bucket xsemu-runners, with larp-src.zip in the same {tag} folder: the source as received minus shaders/ (the HLSL of the replacement shaders). 2026.12.06 is the author's next package, which the user called the new official CNF build (ZOR-857); XSEmu names it by its date, as it has no version of its own. Its BUILD.txt says larp.exe was cross-built on Linux on 2026-12-05 from commit 67a25de with no uncommitted files (2026.12.05.3: 57b0877 with 177). For 2026.12.06 the launcher installs larp-win64-xsemu.zip, XSEmu's repackaging of the author's larp-win64.zip (sha256 c0ee3f14...0f37): the same files plus DLSS, Streamline and FSR (below), with XSEMU-PACKAGE.txt saying so (the Captain's ruling, ZOR-857).",
+        "larp has no public Git home. gamingwithhomie/larp, public since 2026-12-05, is not its home: it is a community fork whose first commit imports larp's source at commit 1c2a608, and it has none of the commits these packages were built from (57b0877, 67a25de); the catalog lists it on its own as larp-community. From 2026.12.05.3, XSEmu hosts its author's own release package (the user's decision, 2026-12-05: 'just ship the zip') in its R2 bucket xsemu-runners, with larp-src.zip in the same {tag} folder: the source as received minus shaders/ (the HLSL of the replacement shaders). 2026.12.06 is the author's next package, which the user called the new official CNF build (ZOR-857); XSEmu names it by its date, as it has no version of its own. Its BUILD.txt says larp.exe was cross-built on Linux on 2026-12-05 from commit 67a25de with no uncommitted files (2026.12.05.3: 57b0877 with 177). For 2026.12.06 the launcher installs larp-win64-xsemu.zip, XSEmu's repackaging of the author's larp-win64.zip (sha256 c0ee3f14...0f37): the same files plus DLSS, Streamline and FSR (below), with XSEMU-PACKAGE.txt saying so (the Captain's ruling, ZOR-857).",
         "the package keeps the program under bin\\: larp.exe, shader-replace\\ (85 compiled replacement shaders with their .views and .interface files, made from one title's own shader programs, game-derived; the user accepted the takedown exposure; byte-identical to 2026.12.05.3's), D3D12\\ (Agility SDK 1.620.2, which larp's D3D12SDKPath .\\D3D12\\ names beside the exe), SDL3 and the VC++ runtime. From 2026.12.06 the author's package carries no DLSS, Streamline or FSR; XSEmu's adds them (below). Its root's configure.cmd, series-*.cmd, options.ini, README.txt and BUILD.txt, and bin\\'s configure.ps1, launch.ps1, options.ps1 and libraries.ps1, are the author's own scripts and notes; the launcher does not run them. bindings.ini, at the package's root, is read through LARP_MNK_BINDINGS.",
         "without the replacements larp translates those ray-tracing programs itself: the driver compiles of the translations take very long on a first run, and the 5 programs with an .interface do not translate at all, so their effects are missing",
         "the source still carries title-derived data: GPU instruction words used as patch templates (larp-shader emit/by_hash), a hook table for one exact executable (larp-game hooks.rs) and bcpack-tables.bin, whose origin is undocumented; XSEMU-PACKAGE.md in 2026.12.05.3's source zip lists them, and 2026.12.06's source still has all three",
@@ -16,14 +16,15 @@
         "brokenVersions: 2026.12.05 shipped an empty shader-replace\\ folder (CAPA-137, ZOR-833), so its ray-traced shadows and lighting are wrong; the launcher offers the pin and refuses Play until it is updated. clearOnVersionChange: larp's translated shaders (keyed by the translator's build) and pipeline blobs (named by the final code's hash, a replacement's included) cannot serve another version's output, but each version change leaves the last one's behind, gigabytes of it; the launcher empties both before the first run of a new version. dstorage and images are kept.",
         "never set: LARP_OWNED, which the script fills from options.ini's licenses line (all by default) with the store ids of two paid add-ons, so the title sees their licences as valid. Unset, larp reports no add-on as owned (larp-hle xstore.rs), and the launcher clears it with every other LARP_* name.",
         "DLSS, Streamline and FSR are NVIDIA's and AMD's own libraries. From 2026.12.06 the author's package leaves them out, and its configure.cmd offers to download them (bin\\libraries.ps1): nvngx_dlss.dll of DLSS 310.9.16 from github.com/NVIDIA/DLSS at commit 9981c63, six files of Streamline 2.14.16's release archive (sl.interposer, sl.common, sl.dlss_g, sl.reflex, sl.pcl, nvngx_dlssg), and FidelityFX 2.4.0's loader, upscaler and frame generation from the FidelityFX SDK at commit 7539ae8, each checked by SHA-256. The launcher installs one archive and has no step that fetches into a release install, so XSEmu's package carries those same files, each with the SHA-256 the script checks: bin\\dlss, bin\\streamline and bin\\fsr, each with its licence text (DLSS's LICENSE.txt; Streamline's license.txt, nvngx_dlss.license.txt, reflex.license.txt and 3rd-party-licenses.md; FidelityFX's licence). This keeps what 2026.12.05.3 shipped (DLSS and FSR, now with Streamline's frame generation too); NVIDIA's licence lets DLSS go out inside an application, not on its own, and AMD's allows binary redistribution with its notice. LARP_DLSS_PATH and LARP_FSR_PATH name bin\\dlss and bin\\fsr, and larp looks for bin\\streamline beside its executable by itself. Fetching them on consent at install, so the author's own package can be pinned, needs a launcher change (a follow-up).",
-        "the NVIDIA driver setting: larp needs 0x001ABC0F with bit 0x40000000 (a larger shader heap) in the driver's profile for larp.exe, the one otherwise set with NVIDIA Profile Inspector. larp.exe nvprofile writes it (exit 0 set, 1 failed, 2 needs administrator rights, 3 nothing to do), and the author's configure.cmd runs it, then again as administrator if needed. Only an administrator can write the driver's settings, so the launcher does not run it; the card's note says how, and larp's log says at each start whether it is set."
+        "the NVIDIA driver setting: larp needs 0x001ABC0F with bit 0x40000000 (a larger shader heap) in the driver's profile for larp.exe, the one otherwise set with NVIDIA Profile Inspector; without it the game is reported to crash on NVIDIA's driver with the device removed (larp's own message: 'on NVIDIA check the shader heap'). setup runs larp.exe nvprofile (larp-gpu nvprofile.rs; exit 0 set, 1 failed, 2 needs administrator rights, 3 nothing to do: not NVIDIA, or Wine) as the player before every Play: with the setting there it reads and writes nothing, so it is the check. On 2 the launcher asks, and on the player's word runs it once more as administrator through Windows' prompt, as the author's configure.cmd does. It takes no arguments and has no undo (deleting the profile in NVIDIA's own settings program, or Profile Inspector, does). The form 'larp.exe nv-profile --mb 2048' (also --mb 1024 and --remove, profile \"Larp (shader heap)\") is gamingwithhomie/larp's Enhanced larp.exe (its docs/setup-and-quickstart.md, release v1.1.12), a different build that is not in this list; this larp.exe answers neither nv-profile nor --mb.",
+        "cardBudget: larp.exe run's own --card-budget <MB> (apps/larp/src/main.rs), which the package's scripts never pass; it goes in through runnerArguments, so it stays before the -- of Skip intro videos, and launchers older than that field leave it out rather than pass it to the game. keys: the package's README.txt (F9, F10) and bindings.ini (mouse and keyboard). Neither larp.exe nor its scripts have in-game typed or slash commands: larp.exe's commands are its subcommands (run, nvprofile, config, inspect, translate and the like), of which a player needs run (Play) and nvprofile (setup)."
       ],
       "summary": "Community-runtime fork with FSR and DLSS upscaling, frame generation, Reflex and an in-game settings menu (F10).",
       "badge": "NVIDIA",
       "recommendFor": "nvidia",
       "recommendWhy": "larp's author lists an NVIDIA GPU as a requirement",
       "licence": "GPL-3.0-or-later",
-      "note": "The author's release package, hosted by XSEmu with larp's source beside it; from 2026.12.06 XSEmu's copy adds NVIDIA's DLSS and Streamline and AMD's FSR, which the author's package leaves for its own script to download, the same files under their own licences. It includes larp's compiled replacement shaders, made from game files. larp needs one NVIDIA driver setting, a larger shader heap: run bin\\larp.exe nvprofile once as administrator from the runner's folder (its log says whether the setting is there). The first run holds the game at its menu, with a count across the top, until about 58,000 pipelines are made: minutes to an hour depending on the processor. Later runs reuse them, so keep the cache. Its author lists an NVIDIA card with a current driver as a requirement.",
+      "note": "The author's release package, hosted by XSEmu with larp's source beside it; from 2026.12.06 XSEmu's copy adds NVIDIA's DLSS and Streamline and AMD's FSR, which the author's package leaves for its own script to download, the same files under their own licences. It includes larp's compiled replacement shaders, made from game files. larp needs one NVIDIA driver setting, a larger shader heap: the launcher checks it before Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below). The first run holds the game at its menu, with a count across the top, until about 58,000 pipelines are made: minutes to an hour depending on the processor. Later runs reuse them, so keep the cache. Its author lists an NVIDIA card with a current driver as a requirement.",
       "windowsOnly": true,
       "install": "release",
       "releaseTag": "2026.12.06",
@@ -171,7 +172,50 @@
             {"label": "1280x720", "value": "1280x720"}
           ],
           "variable": "LARP_RESOLUTION"
+        },
+        {
+          "key": "cardBudget",
+          "label": "Card memory budget",
+          "description": "--card-budget: the video memory larp goes by, in place of the card's own where that is more: for a card other programs share, or to play as a smaller card. Default: the card's own.",
+          "choices": [
+            {"label": "Default (the card's)", "value": ""},
+            {"label": "4 GB", "value": "4096"},
+            {"label": "6 GB", "value": "6144"},
+            {"label": "8 GB", "value": "8192"},
+            {"label": "10 GB", "value": "10240"},
+            {"label": "12 GB", "value": "12288"}
+          ],
+          "runnerArguments": ["--card-budget", "{value}"]
         }
+      ],
+      "setup": [
+        {
+          "key": "nvidiaProfile",
+          "label": "NVIDIA driver profile",
+          "description": "The driver setting larp needs on an NVIDIA card (0x001ABC0F with bit 0x40000000, a larger heap for shaders): without it the game is reported to crash with the graphics device removed. larp.exe nvprofile puts it into the driver's profile for larp.exe, which only an administrator can write; it stays with the driver.",
+          "action": "Set NVIDIA driver profile",
+          "gpu": "nvidia",
+          "apply": {
+            "args": ["nvprofile"],
+            "exitCodes": {"0": "done", "1": "failed", "2": "needsAdmin", "3": "notApplicable"}
+          },
+          "elevate": "needsAdmin",
+          "checkEveryPlay": true
+        }
+      ],
+      "keys": [
+        {
+          "keys": "F10",
+          "action": "The settings menu: the upscaler (DLSS or FSR) with its mode and sharpening, frame generation and Reflex, kept for the next launch"
+        },
+        {"keys": "F9", "action": "The performance panel: frame rate, frame time and memory"},
+        {
+          "keys": "W A S D",
+          "action": "Move, with mouse and keyboard on (every key is in bindings.ini in the runner's folder)"
+        },
+        {"keys": "Mouse", "action": "Aim 1:1 through the game's own camera; left click shoots, right click aims"},
+        {"keys": "Shift", "action": "Sprint"},
+        {"keys": "Mouse on menus", "action": "Hover selects, left click is A, right click is back, the wheel scrolls"}
       ],
       "cacheDir": "{runnerDir}/cache",
       "brokenVersions": ["2026.12.05"],
@@ -185,7 +229,7 @@
       "name": "larp (AMD)",
       "repo": "iceboerg00/larp-amd",
       "comments": [
-        "iceboerg00/larp-amd is a public GPL fork of gamingwithhomie/larp (itself an import of larp's source at commit 1c2a608) with fixes for AMD Radeon cards. Its releases are the author's own packages; the launcher installs v2026.12.05-amd-4.2, the release its author marks Latest (CAPA-137, ZOR-840).",
+        "iceboerg00/larp-amd is a public GPL fork of gamingwithhomie/larp (itself an import of larp's source at commit 1c2a608) with fixes for AMD Radeon cards. Its releases are the author's own packages; the launcher installs v2026.12.05-amd-4.2, the release its author marks Latest (CAPA-137, ZOR-840). Checked again on 2026-12-06: v2026.12.05-amd-4.2 is still Latest, and the only newer release, v2026.12.06-amd-4.3-test1, is a pre-release, which is never a pin.",
         "the package (larp-amd-fix-4.2.zip, 127,205,444 bytes) keeps everything under bin\\: larp.exe (BUILD.txt: built from commit f6954fc with Rust 1.98.1 and MSVC; the same larp.exe as the rdna2-test3 pre-release, as the release says), shader-replace\\ (154 files: 85 compiled replacement shaders, one for each .hlsl in the fork's shaders/replace, with 64 .views and 5 .interface files; made from one title's own shader programs, game-derived. The .views and .interface files are byte-identical to larp 2026.12.05.3's; all 85 .dxil differ, rebuilt by the fork, 72 of whose sources declare WaveSize(32)), D3D12\\ (the same Agility SDK D3D12Core.dll as larp 2026.12.05.3), fsr\\ (the same FidelityFX upscaler, frame generation and loader DLLs as larp 2026.12.05.3), dlss\\ (NVIDIA DLSS, unused on AMD cards), SDL3 and the VC++ runtime. Its root's configure.cmd, launcher.cmd, series-*.cmd, options.ini, bindings.ini, README.txt and BUILD.txt are the author's own launch scripts and notes; the launcher does not use them.",
         "the launch is the one bin\\launch.ps1 starts the game with: every LARP_* variable cleared but LARP_CACHE_DIR, LARP_DATA_DIR, LARP_FRAME_RATE (60 unless set), LARP_DLSS_PATH and LARP_FSR_PATH; run <exe> --execute, --console series-s for a Series S (series-x, larp's default, for a Series X), --stream-budget 2000 when chosen, then -- and -skipToIIS unless the intro is kept. Its options.ini switches the launcher offers: frame_rate (Frame rate), wave_lanes (LARP_HOST_MAX_WAVE), fsr_fg_version (LARP_FSR_FG_VERSION), heap_first_lane (LARP_HEAP_FIRST_LANE: 1 on, 0 off, unset for the card's default), darner_mouse (LARP_MNK=1) and gpu_debug (LARP_D3D12_DRED=1). Left out: mesh_counts, audio_gain, audio_reverb, byte_views and shader_replace, which this larp.exe does not read (they came after commit f6954fc) or which are test switches. The cache and data live in the runner's own folder, as for larp. clearEnvironment is every LARP_* name in the fork's source at f6954fc but those five.",
         "brokenVersions: v2026.12.05-amd-4 and v2026.12.05-amd-4.1 are withdrawn by their author (characters drawn as their hair alone, and some PCs could not start); the v2026.12.05-amd-rdna2-test, -test2 and -test3 pre-releases are test builds that ship only larp.exe (and launch.ps1). scripts/pin_runners.py never moves a pin to a pre-release or to a version listed here, and each release so far renames its zip (larp-amd-fix-<n>.zip), which the daily bump reports as a layout change for a person to move.",
@@ -435,16 +479,17 @@
         "larp (GIMZZY) is GIMZZY's modified larp, version 2.0.0 (2026-12-06), GPL-3.0-or-later with an additional section 7(b) term that keeps the attribution \"GIMZZY\" in its own material (COPYRIGHT-GIMZZY.txt). Its notes say it builds on the CNF larp source of 2026-12-06, with frame generation through NVIDIA Streamline, mouse look and key prompts ported from Darner (GPL-3.0) and two fixes from DelusionFix (GPL-3.0-or-later). It has no public Git home: its author shares the package as a download (Gimzzy-Larp_3.zip, sha256 6d066be8...c25a). XSEmu hosts it in its R2 bucket xsemu-runners under gimzzy/{tag}/ as Gimzzy-Larp_3-xsemu.zip (ZOR-852, on the user's word of 2026-12-06): the author's package less two third-party mods it carried without their licences, bin\\mfg\\MFGUnlocker.dll and bin\\ultrawide\\dxgi.dll, which its own notes say are not included, plus XSEMU-PACKAGE.txt saying so. Every other file is byte-identical, GIMZZY's attribution included. Its notes name a gimzzy-larp-src zip, but the author published no source with this build (the user, 2026-12-06), so XSEmu hosts the build only, with no source entry in index.json.",
         "the package (170,610,782 bytes) wraps everything in one folder, Gimzzy-Larp1\\, so the executable and every path below name it (the install would find the executable one level down on its own, but {installDir} stays the unpacked folder). Under bin\\: larp.exe, and an older copy of it, larp.exe.pre-2035caf.bak, which nothing starts; shader-replace\\ (154 files: 85 compiled replacement shaders with 64 .views and 5 .interface files, made from one title's own shader programs, game-derived, as larp's); D3D12\\ (the Agility SDK beside the exe); dlss\\ and streamline\\ (NVIDIA DLSS, frame generation, Reflex and Streamline, each with its NVIDIA licence text); fsr\\ (AMD FidelityFX); mfg\\ and ultrawide\\, empty here (the author's scripts look there for the two mods); SDL3 and the VC++ runtime. The root's .cmd files, options.ini and the notes, and bin\\'s menu.ps1, configure.ps1, launch.ps1, fix-gpu.ps1 and nvidia-profile.ps1, are the author's own scripts; the launcher does not run them.",
         "the launch is the one bin\\launch.ps1 starts the title with: every LARP_* variable cleared, then LARP_CACHE_DIR, LARP_DATA_DIR, LARP_FRAME_RATE (60 unless set), LARP_DLSS_PATH and LARP_FSR_PATH, and LARP_RESOLUTION, which the author's menu always passes (1920x1080 unless another size is picked); run <exe> --execute, --console series-s for a Series S, --stream-budget 2000 when chosen, then -- and -skipToIIS unless the intro is kept. Its options.ini switches, each set only off its default as the script does: keyboard (on: LARP_MNK_BINDINGS names bin\\bindings.ini), shader_wait (skip: LARP_PIPELINE_WAIT=0), recording_threads (5 to 8: LARP_SUBRENDER_WORKERS), ray_tracing (reduced or off: LARP_RAY_TRACING) and graphics (ultra: LARP_GRAPHICS). The script also sets LARP_MFG_UNLOCKER when mfg\\MFGUnlocker.dll is there, which it is not in this package. clearEnvironment is every LARP_* name in larp (AMD)'s source and in this larp.exe's strings but the six set here, since the script clears them all. The cache and data live in the runner's own folder, not in the folder the script asks for and %APPDATA%\\GimzzyLarp, so saves from the author's own scripts do not show here.",
-        "not taken over: nvidia-profile.cmd, which the author's menu offers once as needed against crashes, sets NVIDIA driver setting 0x001abc0f to 0x40000000 for larp.exe in a driver profile through nvapi64.dll, with administrator rights; the launcher never changes driver settings, and the card's note points at the script. fix-gpu.cmd checks Windows and the GPU and can set Windows' graphics preference; the ultrawide option of the author's menu downloads a third-party dxgi.dll beside larp.exe.",
+        "the NVIDIA driver setting: bin\\nvidia-profile.ps1 (run by nvidia-profile.cmd, which the author's menu offers once, 'NEEDED TO FIX CRASHES') sets NVIDIA driver setting 0x001abc0f to 0x40000000 for larp.exe through nvapi64.dll: in a profile \"cnf\" it makes, or in the profile that already holds larp.exe, keeping the old value in nvidia-profile-backup.txt beside bin\\ (a larger value is left as it is). -Status only reads (exit 0 set or no NVIDIA driver, 1 not set); a write or -Remove exits 0, or 2 on any error, a write without administrator rights included (NVAPI -137). setup runs -Status as the player before Play until it says set, then the script itself as administrator through Windows' prompt on the player's word (elevate always: it only works as one, as the author's .cmd elevates first), and -Remove the same way for its undo. Its larp.exe also has larp's nvprofile; the launcher uses the author's script so its undo finds its own backup. Not taken over: fix-gpu.cmd checks Windows and the GPU and can set Windows' graphics preference; the ultrawide option of the author's menu downloads a third-party dxgi.dll beside larp.exe, and bin\\uw-options.ini only sets that mod, which this package does not carry; change-cache.cmd picks the cache folder, which is LARP_CACHE_DIR in the runner's own folder here (the Runners page moves it).",
         "warm-up: none. The first run compiles every pipeline while the title waits at its menu (its notes: about 13 minutes on an RTX 4070 Ti SUPER, a cache of about 4 GB, then about 20 seconds to the menu); launch.ps1 never runs larp precompile. That subcommand is in this larp.exe (files or folders to translate, --used-only), but it prints plain 'precompile:' lines with no count that any of the launcher's progress parsers reads, so a warm-up hook would need a new parser in the launcher. shader_wait = skip plays at once instead.",
-        "the cache is laid out as larp's (LARP_CACHE_DIR: shaders\\, pipelines\\, dstorage\\, images\\), so clearOnVersionChange empties the translated shaders and the pipeline blobs when the installed version changes, as for larp."
+        "the cache is laid out as larp's (LARP_CACHE_DIR: shaders\\, pipelines\\, dstorage\\, images\\), so clearOnVersionChange empties the translated shaders and the pipeline blobs when the installed version changes, as for larp.",
+        "cardBudget: larp.exe run's own --card-budget <MB>, as for larp, through runnerArguments. keys: the package's KEYBOARD.txt and bin\\bindings.ini (the mouse and keyboard switch), and CHANGES.txt (F2). Its MFG switch (LARP_MFG_UNLOCKER) needs mfg\\MFGUnlocker.dll, which this package does not carry, so it is not offered. Its larp.exe's other subcommand for players, precompile (--used-only, --if-needed), prints no count a launcher parser reads (see warm-up)."
       ],
       "summary": "GIMZZY's larp: Streamline frame generation, ultrawide and 16:10 sizes, ray-tracing and graphics presets, a mouse and keyboard layout, and fixes for crashes, memory growth and blocky effects.",
       "badge": "NVIDIA",
       "recommendFor": "nvidia",
       "recommendWhy": "GIMZZY's notes list an NVIDIA GPU with a current driver as a requirement",
       "licence": "GPL-3.0-or-later",
-      "note": "Its author's package, hosted by XSEmu less two third-party mods it carried without their licences; its author published no source with this build. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS and Streamline files under NVIDIA's own licence. The first start compiles every pipeline at the title's menu: about 13 minutes, once. Against crashes its author also offers nvidia-profile.cmd in its folder, which changes an NVIDIA driver setting with administrator rights; the launcher does not run it.",
+      "note": "Its author's package, hosted by XSEmu less two third-party mods it carried without their licences; its author published no source with this build. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS and Streamline files under NVIDIA's own licence. The first start compiles every pipeline at the title's menu: about 13 minutes, once. Against crashes it needs one NVIDIA driver setting: the launcher checks it before Play and sets it with its author's script on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove puts it back).",
       "windowsOnly": true,
       "install": "release",
       "releaseTag": "2.0.0",
@@ -764,7 +809,65 @@
             {"label": "8", "value": "8"}
           ],
           "variable": "LARP_SUBRENDER_WORKERS"
+        },
+        {
+          "key": "cardBudget",
+          "label": "Card memory budget",
+          "description": "--card-budget: the video memory larp goes by, in place of the card's own where that is more: for a card other programs share, or to play as a smaller card. Default: the card's own.",
+          "choices": [
+            {"label": "Default (the card's)", "value": ""},
+            {"label": "4 GB", "value": "4096"},
+            {"label": "6 GB", "value": "6144"},
+            {"label": "8 GB", "value": "8192"},
+            {"label": "10 GB", "value": "10240"},
+            {"label": "12 GB", "value": "12288"}
+          ],
+          "runnerArguments": ["--card-budget", "{value}"]
         }
+      ],
+      "setup": [
+        {
+          "key": "nvidiaProfile",
+          "label": "NVIDIA driver profile",
+          "description": "The driver setting larp (GIMZZY) needs on an NVIDIA card (0x001ABC0F with bit 0x40000000, a larger heap for shaders), which its author's notes call needed against crashes. Its own nvidia-profile.ps1 puts it into a driver profile for larp.exe as administrator, and keeps the old value so Remove can put it back.",
+          "action": "Set NVIDIA driver profile",
+          "undoAction": "Remove NVIDIA driver profile",
+          "gpu": "nvidia",
+          "program": "Gimzzy-Larp1/bin/nvidia-profile.ps1",
+          "check": {"args": ["-Status"], "exitCodes": {"0": "done", "1": "notDone"}},
+          "apply": {"args": [], "exitCodes": {"0": "done", "2": "needsAdmin"}},
+          "undo": {"args": ["-Remove"], "exitCodes": {"0": "done", "2": "needsAdmin"}},
+          "elevate": "always"
+        }
+      ],
+      "keys": [
+        {
+          "keys": "F10",
+          "action": "The settings menu: the upscaler (DLSS or FSR) with its mode and sharpening, frame generation and Reflex, kept for the next launch"
+        },
+        {"keys": "F9", "action": "The performance panel: frame rate, frame time and memory"},
+        {"keys": "F2", "action": "Frees the mouse pointer and cuts the mouse from the game"},
+        {"keys": "Alt+Enter", "action": "Borderless window"},
+        {
+          "keys": "W A S D",
+          "action": "Move (with mouse and keyboard on; bin\\bindings.ini in the runner's folder holds every key)"
+        },
+        {"keys": "Left Shift", "action": "Sprint, while moving"},
+        {"keys": "Space", "action": "Jump"},
+        {"keys": "Left Ctrl or C", "action": "Crouch"},
+        {"keys": "Q", "action": "Cover"},
+        {"keys": "Right mouse button", "action": "Aim, lock on"},
+        {"keys": "Left mouse button", "action": "Fire, melee"},
+        {"keys": "R", "action": "Reload, melee"},
+        {"keys": "G", "action": "Grenade"},
+        {"keys": "Tab or mouse wheel", "action": "Weapon wheel"},
+        {"keys": "F", "action": "Enter or leave a vehicle"},
+        {"keys": "E", "action": "Interact, horn"},
+        {"keys": "V", "action": "Camera view"},
+        {"keys": "Middle click", "action": "Look behind"},
+        {"keys": "Arrow keys", "action": "Phone, radio"},
+        {"keys": "Esc", "action": "Pause"},
+        {"keys": "Enter, Backspace", "action": "Menus: confirm, back"}
       ],
       "cacheDir": "{runnerDir}/cache",
       "clearOnVersionChange": ["{runnerDir}/cache/shaders", "{runnerDir}/cache/pipelines"],
@@ -773,312 +876,298 @@
       "embed": "docked"
     },
     {
-      "id": "victory-7900xtx",
-      "name": "7900 XTX fork",
+      "id": "larp-community",
+      "name": "larp (Community)",
+      "repo": "gamingwithhomie/larp",
       "comments": [
-        "Third-party runners, read from each repository at the pinned commit or release. Both VIctory forks publish no releases: they are built on this PC from the pinned commit (we never redistribute builds). Neither may be reparented: the game's top-level window lives on its game thread, which stalls for seconds, and keyboard input is gated on it being the foreground window. Both read [paths] from VICTORY_CONFIG and stop when it names a file that is not there, and both refuse keys they do not know: only game_dir, cache_dir and data_dir are written. The cache and data sit beside the install (bin\\), so they move with the runner.",
-        "the fork's GitHub repository and its author's account are gone (HTTP 404), and upstream VIctory is under a DMCA block (HTTP 451, 2026-12-01): its home is now the copy on the community mirror",
-        "the fork's copy first, then the copy of fxceless/victory-fork (also under the DMCA block), which carries the same commit; the community mirror's copy of upstream VIctory does not",
-        "runs with VICTORY_PIPELINE_BOOK=1 write every pipeline the title creates to known-pipelines.bin, and the library lists those it drew with in early-pipelines.txt; \"warm --used\" builds keys in both",
-        "the speed profile its author runs it with: scripts/play.ps1:15-25 sets these on every run (lines 21-25 the three that -Safe leaves out, which the Safe mode switch below turns off again). Its VICTORY_AMBIENT (play.ps1:19) is the light switch; VICTORY_D3D12_DRED=light is a diagnostics switch.",
-        "its source reads the size the title renders at (victory-loader resolution.rs, the title's own five modes), the render scale, the frame interval and the stand-in light of ambient.rs; none has any interface but the environment, and no file of its own keeps them",
-        "play.ps1:19 sets VICTORY_AMBIENT=0.8 on every run, so the light is on unless switched off; it sets no VICTORY_AMBIENT_AIR. Its -Safe (play.ps1:21-25) and -RayTracing (play.ps1:26) are switches too."
+        "larp (Community) is gamingwithhomie/larp, a public GPL-3.0-or-later fork of larp that calls itself larp's Community Enhanced Fork. Its first commit (85b5b41, 2026-12-05) imports CNF larp's source at commit 1c2a608, kept untouched on its stock-original branch and tag v1c2a608-stock-original; the commits after it, from many contributors, add parts ported from Darner (GPL-3.0-or-later: DualSense, button prompts, nv-profile, HDR10, the direct mouse camera) and their own fixes. It shares no history with the CNF packages the larp entry installs (their commits 57b0877 and 67a25de are not in it, nor is CNF's own nvprofile command), so it is a runner of its own, not larp's home.",
+        "the pin is the newest release, v1.1.12 (2026-12-06), the one GitHub marks Latest: larp-v1.1.12-windows-nvidia-FULL.zip, 133,081,458 bytes, whose SHA-256 is the release's own digest and was checked by downloading it. Its BUILD.txt says larp.exe was built from main at 0890fd3 (the v1.1.12 tag) and gives larp.exe's SHA-256, e5a98abc...4b6c, which the file in the zip matches. Each release publishes a FULL zip (the whole package) and an UPDATE zip (to unpack over an existing folder) for Windows NVIDIA and for Linux/Proton; the AMD builds (v1.1.x-amd) and test builds are pre-releases. The launcher installs the Windows FULL zip; each release renames it with its version, which scripts/pin_runners.py moves along, and pre-releases are never a pin.",
+        "the zip keeps everything in one Larp\\ folder, so the executable and the paths below name it: bin\\larp.exe, shader-replace\\ (86 compiled replacement shaders with 64 .views and 7 .interface files, a build of each for a 2 MiB view heap under heap-2097152\\, and a -Od build of one under nvidia-od\\ that larp picks on RTX 50 cards with drivers 616 to 620; made from one title's own shader programs, game-derived), D3D12\\ (Agility SDK 1.620.2), dlss\\ (NVIDIA DLSS 310.9.16 with its ray reconstruction and frame generation DLLs), fsr\\ (AMD FidelityFX's loader, upscaler and frame generation) and the VC++ runtime. Its root's configure.cmd, series-*.cmd, options.ini, controls.example.ini, README.txt, BUILD.txt and an optional Windows Defender exclusion script, and bin\\'s configure.ps1 and launch.ps1, are its maintainers' scripts and notes; the launcher does not run them.",
+        "the launch is the one bin\\launch.ps1 starts the game with: every LARP_* variable cleared, then LARP_CACHE_DIR, LARP_DATA_DIR, LARP_FRAME_RATE (60 unless set: options.ini's frame_rate), LARP_DLSS_PATH and LARP_FSR_PATH (bin\\dlss and bin\\fsr), LARP_DS_TRIGGERS=1 (DualSense adaptive triggers), LARP_PROMPTS=auto (the button style, picked at start) and LARP_TRAINER=1 (a page shared with an in-game mod menu, unused without one); run <exe> --execute, --console series-s for a Series S (series-x, larp's default, for a Series X), --stream-budget 2000 when chosen (options.ini's stream_budget), then -- and -skipToIIS unless the intro is kept. The script's two commented-out switches, LARP_HDR=1 and LARP_MFG_UNLOCKER=1, are switches here, off. The upscaler, frame generation, Reflex and the controls are set in larp's F10 menu and kept in its data. The cache, the data and controls.ini live in the runner's own folder, not the package's as the script has them, so they outlive updates: LARP_CONTROLS_INI names {runnerDir}/controls.ini, which larp reads first and saves its F10 controls page to (larp-hle gameinput/mouse.rs). The working directory is bin\\ (the script's is the package folder); larp looks for shader-replace, D3D12, dlss, fsr and mods beside its executable or its parent folder, so nothing changes. clearEnvironment is every LARP_* name in the fork's source at v1.1.12 but the nine set here.",
+        "the NVIDIA driver setting: against device removals (0x887A0005) the fork's notes say to raise NVIDIA's shader heap (driver setting 0x001ABC0F, profile \"Larp (shader heap)\") once, from an administrator PowerShell: larp.exe nv-profile --mb 2048, or --mb 1024; the only sizes it takes (apps/larp/src/main.rs NvProfile and nvprofile.rs at v1.1.12, ported from Darner). nv-profile alone shows the setting, --remove takes the profile away, and --exe adds executable names beside larp.exe. The F10 menu can start it elevated, and the startup advisor logs when the heap is at the driver's default 512 MiB. setup runs nv-profile --mb 2048 as administrator through Windows' prompt on the player's word (elevate always: it writes the driver's settings, which only an administrator can) and nv-profile --remove the same way for its undo; each exits 0 when done and 1 on any error (main returns its anyhow error), no NVIDIA driver included. nv-profile alone always exits 0 whatever the heap is, so it is no check: Play asks until the apply has answered done once, and that answer is kept for the runner. 2048 is the size its notes give for 12 GB cards and up and what the user ran. Where larp.exe is already in another profile (one larp or larp (GIMZZY) made), the fork sets the heap there and --remove leaves that one, as its own output says.",
+        "no clearOnVersionChange: the fork's translated shaders are keyed by the translator's own sources and settings (larp-gpu shader_cache.rs), and its pipeline blobs by adapter and driver (cache\\pipelines\\blobs-windows-v1-<adapter>-<driver>-plain, docs/releases.md), so a new version reuses what still fits and starts anew where it does not. Each release's notes label the change to the cache NONE, PARTIAL or FULL, and patch releases aim for NONE; emptying the cache at every update would force the whole first-start compile again for nothing.",
+        "recommendFor: its Windows release is its NVIDIA build (AMD cards have larp (AMD)). It comes after larp and larp (GIMZZY) in the list, so it is NVIDIA's pick only where neither can be installed."
       ],
-      "author": "avatarmanz",
-      "forge": "https://git.gtahub.st",
-      "repo": "github/avatarmanz--VIctory-7900XTX",
-      "summary": "Community-runtime fork with code paths for Radeon GPUs.",
-      "badge": "AMD",
-      "licence": "GPL-3.0",
-      "note": "Needs 64 GB of RAM. Its GitHub repository was deleted; XSEmu Launcher builds the audited commit from a copy of it on the community mirror.",
+      "summary": "larp's community fork: DLSS and FSR with frame generation, HDR10, DualSense triggers and button prompts, mouse and keyboard with controls profiles in the F10 menu, and frequent fixes from many contributors.",
+      "badge": "NVIDIA",
+      "recommendFor": "nvidia",
+      "recommendWhy": "larp (Community) publishes its Windows release for NVIDIA GPUs",
+      "licence": "GPL-3.0-or-later",
+      "note": "Its maintainers' release package, unchanged. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS files under NVIDIA's own licence. Against the game stopping with a removed device on an NVIDIA card it needs the driver's shader heap raised once: the launcher asks before the first Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove takes it away). The first start translates every shader and builds the pipelines; later runs and most updates reuse them, so keep the cache.",
       "windowsOnly": true,
-      "recommendFor": "amd",
-      "recommendWhy": "the 7900 XTX fork has code paths written for Radeon GPUs",
-      "recommendMinRamGiB": 64,
-      "install": "source",
-      "commit": "c9c932cbcc38defd8f1683d62dd298187f565031",
-      "tree": "2c208def544ad8df2b06a6da082522554b73f8cf",
-      "remotes": [
-        "https://git.gtahub.st/github/avatarmanz--VIctory-7900XTX.git",
-        "https://git.gtahub.st/github/fxceless--victory-fork.git"
-      ],
-      "toolchains": ["git", "msvc", "rust"],
-      "buildSteps": [["cargo", "build", "--locked", "--profile", "diag", "-p", "victory", "--features", "diagnostics"]],
-      "artifacts": [{"from": "diag/victory.exe", "to": "victory.exe"}],
-      "buildNote": "The 7900 XTX fork is built from source on this PC. It needs Git, Rust and the Visual Studio C++ build tools (installed if missing) and can take a while; build times have not been measured yet.",
-      "executable": "victory.exe",
+      "install": "release",
+      "releaseTag": "v1.1.12",
+      "assetName": "larp-v1.1.12-windows-nvidia-FULL.zip",
+      "assetSha256": "26eab6af6213767b671ca43051541e0bad38ee9a826b1352a8aa4a9d1e2b02bd",
+      "executable": "Larp/bin/larp.exe",
       "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
       "environment": [
-        "VICTORY_CONFIG={runnerDir}/data/victory.toml",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_PIPELINE_BOOK=1",
-        "VICTORY_LOG=warn",
-        "VICTORY_TEXTURE_NO_WAIT=1",
-        "VICTORY_RELAY=2",
-        "VICTORY_WIDE_BACK=1",
-        "VICTORY_CARD_REHASH_RUNS=1",
-        "VICTORY_JOIN_COPIES=1",
-        "VICTORY_INDIRECT_WINDOW=1",
-        "VICTORY_RELAY_COPY=1",
-        "VICTORY_CARD_STEPS=2",
-        "VICTORY_INDIRECT_BATCH=2",
-        "VICTORY_MAP_THREADS=1",
-        "VICTORY_TITLE_PRIORITIES=0",
-        "VICTORY_CARD_AWAKE=1",
-        "VICTORY_SHOW_AFTER=1",
-        "VICTORY_THIN=1",
-        "VICTORY_JOIN_PARTS=8",
-        "VICTORY_UPLOAD_AHEAD=1"
+        "LARP_CACHE_DIR={runnerDir}/cache",
+        "LARP_DATA_DIR={runnerDir}/data",
+        "LARP_CONTROLS_INI={runnerDir}/controls.ini",
+        "LARP_FRAME_RATE=60",
+        "LARP_DLSS_PATH={installDir}\\Larp\\bin\\dlss",
+        "LARP_FSR_PATH={installDir}\\Larp\\bin\\fsr",
+        "LARP_DS_TRIGGERS=1",
+        "LARP_PROMPTS=auto",
+        "LARP_TRAINER=1"
+      ],
+      "clearEnvironment": [
+        "LARP_ADS_SENS",
+        "LARP_AFTERMATH",
+        "LARP_AFTERMATH_PATH",
+        "LARP_AGILITY",
+        "LARP_ALIAS_POOL_DUMP",
+        "LARP_ALIAS_SHARE",
+        "LARP_AMD_GLASS_PREPASS",
+        "LARP_ASK_WHY",
+        "LARP_AUDIO_LOCK",
+        "LARP_BCPACK_OLD_BC7",
+        "LARP_BORDERLESS_COMPOSED",
+        "LARP_BORDERLESS_EXACT",
+        "LARP_BYTE_VIEWS",
+        "LARP_CAPTURE",
+        "LARP_CAPTURE_FRAMES",
+        "LARP_CAPTURE_WORLD",
+        "LARP_CAPTURE_WORLD_EVERY",
+        "LARP_CARD_TIMES",
+        "LARP_CONTROLS",
+        "LARP_CORES",
+        "LARP_CVV",
+        "LARP_D3D12_DEBUG",
+        "LARP_D3D12_DRED",
+        "LARP_D3D12_GBV",
+        "LARP_DARK_TITLE",
+        "LARP_DISPLAY_MODE",
+        "LARP_DITTOSR_PATH",
+        "LARP_DLSS_JITTER",
+        "LARP_DLSS_LOG",
+        "LARP_DLSS_PRESET",
+        "LARP_DOF",
+        "LARP_DSTORAGE_CACHE_CHECK",
+        "LARP_DSTORAGE_CACHE_GB",
+        "LARP_DSTORAGE_STAGING_MB",
+        "LARP_DSTORAGE_WORKERS",
+        "LARP_DS_LIGHTBAR",
+        "LARP_DUALSENSE",
+        "LARP_DUMP_DRAW_BYTES",
+        "LARP_DUMP_TARGETS",
+        "LARP_DXC_JOBS",
+        "LARP_DXIL",
+        "LARP_EMIT_DUMP",
+        "LARP_EXPERIMENTAL_VIRTUAL_HUD",
+        "LARP_EXPOSURE",
+        "LARP_FAST_HEAP_TABLES",
+        "LARP_FG_BACKEND",
+        "LARP_FG_HUDLESS",
+        "LARP_FG_PACE_MADE",
+        "LARP_FIRST_PERSON",
+        "LARP_FRAME_GENERATION",
+        "LARP_FRAME_GENERATOR",
+        "LARP_FSR_AUTO_EXPOSURE",
+        "LARP_FSR_PRE_EXPOSURE",
+        "LARP_GAME_DIR",
+        "LARP_GPU_TIMING",
+        "LARP_GUARD_HOT",
+        "LARP_HDR",
+        "LARP_HDR_MAX_NITS",
+        "LARP_HDR_PAPER_WHITE",
+        "LARP_HEAP_CHECK",
+        "LARP_HELPER_PRIORITY",
+        "LARP_HOST_MAX_WAVE",
+        "LARP_HOST_NAME",
+        "LARP_HOST_RAM_FLOOR_MB",
+        "LARP_HUD_PLACEMENT",
+        "LARP_HUD_SCALE",
+        "LARP_IME_DETACH",
+        "LARP_INPUT_SCRIPT",
+        "LARP_KEEP_DRAWN_PIPELINES",
+        "LARP_KEEP_GAME_TAA",
+        "LARP_KEEP_GRAPHICS_PIPELINES",
+        "LARP_KEPT_CHECK",
+        "LARP_KEPT_MIPS_MB",
+        "LARP_KEYBOARD_DRIVING",
+        "LARP_LANGUAGE",
+        "LARP_LEAVE_OUT",
+        "LARP_LIST_BENCH_DIR",
+        "LARP_LMB_MELEE",
+        "LARP_LOG",
+        "LARP_LOOP_REPORT",
+        "LARP_MAP_DRAG_INVERT",
+        "LARP_MAP_DRAG_SENS",
+        "LARP_MAP_MOUSE",
+        "LARP_MAP_WHEEL_INVERT",
+        "LARP_MEMORY_ORPHANS",
+        "LARP_MENU_SHOT",
+        "LARP_MESH_EDGE_FLAGS",
+        "LARP_MFG_UNLOCKER",
+        "LARP_MFG_UNLOCKER_DLL",
+        "LARP_MOUSE_CAMERA",
+        "LARP_MOUSE_CAMERA_SENS",
+        "LARP_MOUSE_INVERT_Y",
+        "LARP_MOUSE_SENS",
+        "LARP_MVFG_OFF",
+        "LARP_NAME_OBJECTS",
+        "LARP_NATIVE_OUTPUT",
+        "LARP_NATIVE_SIZE",
+        "LARP_NOTE_BUFFERS",
+        "LARP_NO_ADVISOR",
+        "LARP_NO_MODS",
+        "LARP_NO_TEARING",
+        "LARP_NVIDIA_SHADOW_REPLACE",
+        "LARP_ONE_QUEUE",
+        "LARP_OPT_COPY_BATCH",
+        "LARP_OPT_LIST_REUSE",
+        "LARP_OPT_RELEASE_HELD",
+        "LARP_OPT_VIEW_MIRROR",
+        "LARP_OWNERLESS_VIEWS",
+        "LARP_PERF_OVERLAY",
+        "LARP_PIPELINE_BLOBS",
+        "LARP_PIPELINE_CACHE_DIR",
+        "LARP_PIPELINE_HOLD_PRIORITY",
+        "LARP_PIPELINE_WAIT_MS",
+        "LARP_PIX",
+        "LARP_PRELOAD",
+        "LARP_PRELOAD_CPU",
+        "LARP_PRELOAD_FLUSH_S",
+        "LARP_PRELOAD_THREADS",
+        "LARP_RECORD",
+        "LARP_RECORD_BACKLOG_MB",
+        "LARP_RECORD_CHUNK_MB",
+        "LARP_RECORD_CONSTANTS",
+        "LARP_RECORD_COPIES",
+        "LARP_RECORD_CROP",
+        "LARP_RECORD_DEPTH",
+        "LARP_RECORD_FIRST",
+        "LARP_RECORD_FLASH",
+        "LARP_RECORD_POOL_MB",
+        "LARP_RECORD_RING_MB",
+        "LARP_RECORD_TOGGLE_GB",
+        "LARP_REFLEX",
+        "LARP_REFLEX_SLEEP",
+        "LARP_RELAUNCHED_FROM",
+        "LARP_RESOLUTION",
+        "LARP_RT_POSITIONS_MB",
+        "LARP_RT_WHOLE",
+        "LARP_SDL_PATH",
+        "LARP_SHADER_LOOP_LIMIT",
+        "LARP_SHADER_NAMES",
+        "LARP_SHADER_OPT",
+        "LARP_SHADER_REPLACE",
+        "LARP_SHADER_SAVE",
+        "LARP_SHARPENING",
+        "LARP_SKIP_BINK",
+        "LARP_SKIP_INTRO",
+        "LARP_SKIP_PIPELINES",
+        "LARP_SL_BUFFERS",
+        "LARP_STACKS",
+        "LARP_STACKS_AT_KILL",
+        "LARP_STALL_S",
+        "LARP_STREAMED_FINAL_CHECK",
+        "LARP_STREAMLINE_DIR",
+        "LARP_STREAMLINE_LOG",
+        "LARP_STREAMLINE_VERIFY",
+        "LARP_STRETCH",
+        "LARP_SUBRENDER_WORKERS",
+        "LARP_TEXTURE_DETAIL",
+        "LARP_TITLE_WATCHDOG",
+        "LARP_TRACY_FINE",
+        "LARP_TRACY_WAIT",
+        "LARP_UPSCALER",
+        "LARP_UPSCALER_SCALE",
+        "LARP_VEHICLE_AUTO_CENTER",
+        "LARP_VIEW_HEAP_SIZE",
+        "LARP_VIEW_LIMIT",
+        "LARP_VOICE_LOG",
+        "LARP_WALK_KEY",
+        "LARP_WALK_SCALE",
+        "LARP_WARP",
+        "LARP_WATCH_PICKS",
+        "LARP_WCHEAP_FINAL_CHECK",
+        "LARP_WHEEL_SCROLL_INVERT",
+        "LARP_WHEEL_SENS",
+        "LARP_WINE_NO_SPARSE",
+        "LARP_WORKER_STACK_MB",
+        "LARP_WRITERS",
+        "LARP_XMA_DUMP",
+        "LARP_XMA_PRIORITY",
+        "LARP_XMA_REFERENCE",
+        "LARP_XMA_STREAMS"
       ],
       "options": [
         {
-          "key": "ambient",
-          "label": "Author's light estimate",
-          "description": "A stand-in for the indirect light the title traces rays for (VICTORY_AMBIENT=0.8, as its play.ps1 sets on every run). Off, rooms with no lamp are black. Not the game's own lighting.",
+          "key": "streamBudget",
+          "label": "Lower stream budget (2000 MB)",
+          "description": "--stream-budget 2000: the title's budget for streamed textures and geometry, for a card whose memory fills (the VRAM row of the F9 panel). The title's own is 6236 MB as a Series X and 3977 MB as a Series S; it drops texture detail to fit. Off, this fork lowers it by itself on cards with less than 10 GB.",
+          "on": false,
+          "arguments": ["--stream-budget", "2000"]
+        },
+        {
+          "key": "hdr",
+          "label": "HDR10",
+          "description": "LARP_HDR=1: HDR10 output while Windows HDR is on (the package's launch script has it commented out).",
+          "on": false,
+          "environment": ["LARP_HDR=1"]
+        },
+        {
+          "key": "mfgUnlocker",
+          "label": "Multi frame generation unlocker",
+          "description": "LARP_MFG_UNLOCKER=1: larp's own unlocker for DLSS multi frame generation (2x to 6x on RTX 40 and 50 cards), the same as the MFG Unlocker toggle in the F10 menu, which also loads an unlocker DLL from an mfg\\ folder when one is there.",
+          "on": false,
+          "environment": ["LARP_MFG_UNLOCKER=1"]
+        },
+        {
+          "key": "skipIntro",
+          "label": "Skip intro videos",
+          "description": "Starts at the title's first interactive screen (its own -skipToIIS argument), as the package's launch script does unless asked to keep the intro.",
           "on": true,
-          "environment": ["VICTORY_AMBIENT=0.8"]
-        },
-        {
-          "key": "safe",
-          "label": "Safe mode",
-          "description": "Its author's first thing to try when something is wrong (play.ps1 -Safe): leaves out the newest, faster paths (VICTORY_UNDER_WIDE, VICTORY_LAND_ECHO, VICTORY_THIN, VICTORY_JOIN_PARTS and VICTORY_UPLOAD_AHEAD).",
-          "on": false,
-          "environment": [
-            "VICTORY_UNDER_WIDE=0",
-            "VICTORY_LAND_ECHO=0",
-            "VICTORY_THIN=0",
-            "VICTORY_JOIN_PARTS=1",
-            "VICTORY_UPLOAD_AHEAD=0"
-          ]
-        },
-        {
-          "key": "rayTracing",
-          "label": "Ray tracing",
-          "description": "The title's own ray-traced indirect light (VICTORY_BVH_BUILDER=1): lit interiors, about a third slower. The light estimate turns itself off while it runs.",
-          "on": false,
-          "environment": ["VICTORY_BVH_BUILDER=1"]
-        },
-        {
-          "key": "panel",
-          "label": "Performance panel (F3)",
-          "description": "The run's frame rate, memory and texture numbers on the picture (VICTORY_PANEL=1); F3 hides and shows it in the game.",
-          "on": false,
-          "environment": ["VICTORY_PANEL=1"]
+          "arguments": ["--", "-skipToIIS"]
         }
       ],
       "settings": [
         {
-          "key": "output",
-          "label": "Output size",
-          "description": "VICTORY_OUTPUT: the size the title renders at, from its own list of display modes. Sharper and slower as it grows.",
-          "choices": [
-            {"label": "Default (the title's)", "value": ""},
-            {"label": "720p", "value": "1280x720"},
-            {"label": "1664x936", "value": "1664x936"},
-            {"label": "1080p", "value": "1920x1080"},
-            {"label": "1440p", "value": "2560x1440"},
-            {"label": "4K", "value": "3840x2160"}
-          ],
-          "variable": "VICTORY_OUTPUT"
-        },
-        {
-          "key": "renderScale",
-          "label": "Render scale",
-          "description": "VICTORY_RENDER_SCALE: how large the 3D scene is drawn before the title's upscaler (Series X profile). Tested at 1.0.",
-          "choices": [
-            {"label": "Default (the title's 2/3)", "value": ""},
-            {"label": "0.5", "value": "0.5"},
-            {"label": "0.75", "value": "0.75"},
-            {"label": "1.0 (full)", "value": "1.0"}
-          ],
-          "variable": "VICTORY_RENDER_SCALE"
-        },
-        {
-          "key": "fps",
+          "key": "frameRate",
           "label": "Frame rate",
-          "description": "VICTORY_FRAME_INTERVAL_MS: lets the title run above its own 30 frames a second; the game clock stays right. Menus and videos reach 60.",
+          "description": "LARP_FRAME_RATE: the frames a second the title aims for (its own is 30). It wins over the frame-rate cap in larp's F10 menu.",
           "choices": [
-            {"label": "Default (the title's 30)", "value": ""},
-            {"label": "40", "value": "25"},
-            {"label": "60", "value": "16.667"}
+            {"label": "Default (60)", "value": ""},
+            {"label": "30", "value": "30"},
+            {"label": "40", "value": "40"},
+            {"label": "60", "value": "60"}
           ],
-          "variable": "VICTORY_FRAME_INTERVAL_MS"
+          "variable": "LARP_FRAME_RATE"
         },
         {
-          "key": "textures",
-          "label": "Texture loading",
-          "description": "VICTORY_LEVELS_ON_DEMAND: detail levels fetched as they are shown, for a card short of memory. Needs tiled resources tier 2.",
-          "choices": [{"label": "Default (all detail)", "value": ""}, {"label": "On demand (less VRAM)", "value": "1"}],
-          "variable": "VICTORY_LEVELS_ON_DEMAND"
-        },
-        {
-          "key": "windowMax",
-          "label": "Window size limit",
-          "description": "VICTORY_WINDOW_MAX: the largest size the game's window opens at; the picture keeps the size the title renders at.",
+          "key": "resolution",
+          "label": "Resolution",
+          "description": "LARP_RESOLUTION: the size the title renders at, chosen at its start; unset, it keeps the size its own settings hold. Below 3840x2160 a Series X needs less video memory.",
           "choices": [
-            {"label": "Default (fits the screen)", "value": ""},
-            {"label": "1280x720", "value": "1280x720"},
+            {"label": "Default", "value": ""},
+            {"label": "3840x2160", "value": "3840x2160"},
+            {"label": "2560x1440", "value": "2560x1440"},
             {"label": "1920x1080", "value": "1920x1080"},
-            {"label": "2560x1440", "value": "2560x1440"}
+            {"label": "1664x936", "value": "1664x936"},
+            {"label": "1280x720", "value": "1280x720"}
           ],
-          "variable": "VICTORY_WINDOW_MAX"
+          "variable": "LARP_RESOLUTION"
         }
       ],
-      "precache": [
+      "setup": [
         {
-          "label": "Translating shaders",
-          "args": ["shaders", "--jobs", "{jobs}", "{gameDir}"],
-          "parser": "victory-shaders"
-        },
-        {
-          "label": "Building pipelines",
-          "args": ["warm", "--used", "--jobs", "{jobs}"],
-          "parser": "victory-warm",
-          "needs": ["{cacheDir}/pipelines/known-pipelines.bin", "{cacheDir}/pipelines/early-pipelines.txt"],
-          "nothingNote": "Play once with the 7900 XTX fork to record pipelines; the next warm-up builds them."
+          "key": "nvidiaProfile",
+          "label": "NVIDIA driver profile",
+          "description": "The driver setting larp (Community) needs on an NVIDIA card against crashes with the graphics device removed: a 2048 MiB shader heap (0x001ABC0F) in the driver's profile for larp.exe. Its own larp.exe nv-profile --mb 2048 writes it as administrator into a profile \"Larp (shader heap)\", and nv-profile --remove deletes that profile.",
+          "action": "Set NVIDIA driver profile",
+          "undoAction": "Remove NVIDIA driver profile",
+          "gpu": "nvidia",
+          "apply": {"args": ["nv-profile", "--mb", "2048"], "exitCodes": {"0": "done", "1": "failed"}},
+          "undo": {"args": ["nv-profile", "--remove"], "exitCodes": {"0": "done", "1": "failed"}},
+          "elevate": "always"
         }
       ],
-      "precacheMethod": "Shaders + warm --used",
-      "precacheNote": "Translates every shader in the game, then builds the pipelines earlier runs used. Its warm-up wants 64 GB of RAM.",
       "cacheDir": "{runnerDir}/cache",
-      "configFile": "{runnerDir}/data/victory.toml",
-      "configPaths": [
-        {"key": "game_dir", "value": "{gameDir}"},
-        {"key": "cache_dir", "value": "{runnerDir}/cache", "create": true},
-        {"key": "data_dir", "value": "{runnerDir}/data", "create": true}
-      ],
       "stop": "sysCommandClose",
-      "embed": "docked"
-    },
-    {
-      "id": "victory-dexnom",
-      "name": "DexNom fork",
-      "comments": [
-        "DexNom/VIctory and upstream Marvisak/VIctory are under the DMCA block (HTTP 451, 2026-12-01): the copy of the fork on the community mirror is the one source left that carries 64bd58f",
-        "its `run --console series-s` is wired through (run.rs:120-124), but its author tested Series X only and its 1440p output refuses Series S (run.rs:67), so a game that uses it starts as Series X",
-        "Its own victory-play passes each choice to `victory run` as a variable (play_launcher.rs:182-282), and run reads ray tracing from VICTORY_RAY_TRACING unless --rt or --no-rt is passed (main.rs:140-160, config.rs:87-91), so it is off here as a variable that the game's choice can replace. Its warm-up reads the same (translate.rs:313), so it translates for the mode the game runs in. victory-play itself logs at warn (play_launcher.rs:215-219).",
-        "the 7900 XTX's switches are not this fork's: 64bd58f has no VICTORY_OUTPUT and its light is VICTORY_AMBIENT_FALLBACK. Its own are victory-play's flags, as the variables they become.",
-        "the BCPack format tables the build embeds, from the commit of upstream VIctory its own setup script fetches them from, now out of the community mirror's copy of that repository"
-      ],
-      "author": "DexNom",
-      "forge": "https://git.gtahub.st",
-      "repo": "github/DexNom--VIctory",
-      "summary": "Community-runtime fork tested on a Radeon RX 7900 XTX.",
-      "badge": "AMD (tested on RX 7900 XTX)",
-      "licence": "GPL-3.0",
-      "note": "Runs as Series X only: its author tested only Series X, and its 1440p output refuses a Series S, so games that use it always start as Series X.",
-      "consoleOnly": "anaconda",
-      "windowsOnly": true,
-      "recommendFor": "amd",
-      "recommendWhy": "the DexNom fork is tested on a Radeon RX 7900 XTX",
-      "install": "source",
-      "commit": "64bd58f5fb794216894bc0e33e03a3a64d19c347",
-      "tree": "34844940e7b4325f8c7cc5a202b29460d29cfa74",
-      "toolchains": ["git", "msvc", "rust"],
-      "fetches": [
-        {
-          "url": "https://git.gtahub.st/github/Marvisak--VIctory/raw/commit/2849477415a46f5a079c85cf3e64a3dff32f713c/crates/victory-formats/src/bcpack-tables.bin",
-          "sha256": "1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b",
-          "to": "crates/victory-formats/src/bcpack-tables.bin"
-        }
-      ],
-      "buildSteps": [
-        [
-          "cargo",
-          "build",
-          "--locked",
-          "--release",
-          "-p",
-          "victory",
-          "--features",
-          "diagnostics",
-          "--bins",
-          "--target",
-          "x86_64-pc-windows-msvc"
-        ]
-      ],
-      "artifacts": [{"from": "x86_64-pc-windows-msvc/release/victory.exe", "to": "victory.exe"}],
-      "buildNote": "The DexNom fork is built from source on this PC. It needs Git, Rust and the Visual Studio C++ build tools (installed if missing) and can take a while; build times have not been measured yet.",
-      "executable": "victory.exe",
-      "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
-      "environment": [
-        "VICTORY_CONFIG={runnerDir}/data/victory.toml",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_RAY_TRACING=0",
-        "VICTORY_LOG=warn"
-      ],
-      "options": [
-        {
-          "key": "localGpuMemory",
-          "label": "GPU upload heap",
-          "description": "The title's GPU inputs in the card's own memory where the card and driver offer it, over resizable BAR (VICTORY_LOCAL_GPU_INPUTS=1). Part of its author's FSR Quality profile.",
-          "on": false,
-          "environment": ["VICTORY_LOCAL_GPU_INPUTS=1"]
-        },
-        {
-          "key": "hud",
-          "label": "Performance HUD",
-          "description": "A small desktop HUD over the game's window with its frame numbers (VICTORY_DEBUG_HUD=1), on as its own victory-play starts it.",
-          "on": true,
-          "environment": ["VICTORY_DEBUG_HUD=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "rayTracing",
-          "label": "Ray tracing",
-          "description": "VICTORY_RAY_TRACING: experimental. Its author's tested Radeon profile has it on, and frame times can reach seconds. Static BVH traces the prebuilt world only.",
-          "choices": [
-            {"label": "Default (off)", "value": ""},
-            {"label": "On (experimental)", "value": "1"},
-            {"label": "Static BVH (partial)", "value": "static-bvh"}
-          ],
-          "variable": "VICTORY_RAY_TRACING"
-        },
-        {
-          "key": "ambientFill",
-          "label": "Ambient fill",
-          "description": "VICTORY_AMBIENT_FALLBACK: with ray tracing off, a light diffuse fill from each material's base colour keeps interiors from going black.",
-          "choices": [{"label": "Default (on)", "value": ""}, {"label": "Off", "value": "0"}],
-          "variable": "VICTORY_AMBIENT_FALLBACK"
-        },
-        {
-          "key": "output",
-          "label": "Output size",
-          "description": "VICTORY_NATIVE_1440P: 2560x1440 in place of the Series X's 4K, lighter on the card. Needs an unmodified game executable.",
-          "choices": [{"label": "Default (the title's 4K)", "value": ""}, {"label": "2560x1440", "value": "1"}],
-          "variable": "VICTORY_NATIVE_1440P"
-        },
-        {
-          "key": "scene1080",
-          "label": "1080p scene",
-          "description": "VICTORY_RENDER_1080P: draws the scene at 1080p and shows it at 2560x1440, which it sets up on its own. Needs an unmodified game executable.",
-          "choices": [{"label": "Default (off)", "value": ""}, {"label": "1080p scene, 1440p output", "value": "1"}],
-          "variable": "VICTORY_RENDER_1080P"
-        },
-        {
-          "key": "textures",
-          "label": "Texture loading",
-          "description": "VICTORY_LEVELS_ON_DEMAND: detail levels fetched as they are shown, as its author's FSR Quality profile does. Needs tiled resources tier 2.",
-          "choices": [{"label": "Default (all detail)", "value": ""}, {"label": "On demand (less VRAM)", "value": "1"}],
-          "variable": "VICTORY_LEVELS_ON_DEMAND"
-        }
-      ],
-      "precache": [
-        {"label": "Translating shaders", "args": ["warm", "--jobs", "{jobs}", "{gameDir}"], "parser": "victory-dexnom"}
-      ],
-      "precacheMethod": "victory.exe warm",
-      "precacheNote": "Translates the game's shaders and builds its compute pipelines.",
-      "cacheDir": "{runnerDir}/cache",
-      "configFile": "{runnerDir}/data/victory.toml",
-      "configPaths": [
-        {"key": "game_dir", "value": "{gameDir}"},
-        {"key": "cache_dir", "value": "{runnerDir}/cache", "create": true},
-        {"key": "data_dir", "value": "{runnerDir}/data", "create": true}
-      ],
-      "stop": "sysCommandClose",
+      "stopGraceMs": 10000,
       "embed": "docked"
     },
     {
@@ -1531,568 +1620,6 @@
       "embed": "docked"
     },
     {
-      "id": "victory-nvidia",
-      "name": "TrustNo1 NVIDIA",
-      "comments": [
-        "VIctory-NVIDIA's GitHub repository answers HTTP 451 since 2026-12-01, so its release can no longer be downloaded: Darner takes its place. Its home here is the copy on the community mirror, which kept its history but not this release's victory.exe (HTTP 404, 2026-12-03). A copy already installed keeps running.",
-        "The prebuilt executable asks Windows for the Agility SDK from D3D12 beside it. Provision that folder during install/update as well as at Play, so a warm-up never starts on Windows 10's shader-model-6.5 inbox runtime.",
-        "`victory play` clears every other VICTORY_* variable it was started with, so a switch has to be an argument. Its F1 menu saves VICTORY_MENU_* choices to victory-settings.txt and reads them over its own --fps/--dlss/--framegen flags, so only what wins over that file is offered here: `--set` is applied after the saved choices (play.rs, settings()). DLSS and frame generation stay in its F1 menu, which is where the file those two live in is written."
-      ],
-      "forge": "https://git.gtahub.st",
-      "repo": "github/trustno1-coder--VIctory-NVIDIA",
-      "summary": "Community-runtime fork for NVIDIA RTX, with DLSS and optional frame generation. Replaced by Darner.",
-      "badge": "NVIDIA RTX",
-      "licence": "GPL-3.0",
-      "note": "Starts in Series S mode. DLSS needs NVIDIA's files, which this release does not include. The runner can fetch optional graphics components itself, including the Direct3D 12 runtime on Windows 10. Its GitHub release is no longer available: Darner, the same project under its new name, replaces it. A copy already installed keeps working.",
-      "replacedBy": "darner",
-      "windowsOnly": true,
-      "recommendFor": "nvidia",
-      "recommendWhy": "TrustNo1 NVIDIA is tuned for NVIDIA RTX GPUs",
-      "install": "release",
-      "releaseTag": "v2026.11.30.03",
-      "assetName": "victory.exe",
-      "assetSha256": "d178c927334740e0b49fdd81f0c12a332c29fe41c938ac5f6dd8412fcfea3711",
-      "executable": "victory.exe",
-      "runtimeFile": "D3D12/D3D12Core.dll",
-      "runtimeHint": "Run victory.exe get-d3d12 in the D3D12 folder named above, or put Microsoft's D3D12Core.dll there. The fork's getter fetches the Agility SDK version it was tested with (1.614.1).",
-      "runtimeFetchArgs": ["get-d3d12"],
-      "launchArgs": ["play", "{gameExe}", "--series-s"],
-      "environment": [
-        "VICTORY_HOME={runnerDir}",
-        "VICTORY_GAME_DIR={gameExeDir}",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_PIPELINE_BOOK=1",
-        "VICTORY_HOST_WAVE=32"
-      ],
-      "clearEnvironment": ["VICTORY_CONFIG", "VICTORY_KEYS"],
-      "settings": [
-        {
-          "key": "fps",
-          "label": "Frame rate cap",
-          "description": "VICTORY_FRAME_INTERVAL_US: the rate frames begin at, over whatever the F1 menu saved. 30 is the title's own rate.",
-          "choices": [
-            {"label": "Default (no cap)", "value": ""},
-            {"label": "30", "value": "33333"},
-            {"label": "60", "value": "16667"},
-            {"label": "120", "value": "8333"}
-          ],
-          "arguments": ["--set", "VICTORY_FRAME_INTERVAL_US={value}"]
-        }
-      ],
-      "precache": [
-        {
-          "label": "Building pipelines",
-          "args": ["warm"],
-          "parser": "victory-warm",
-          "needs": ["{cacheDir}/pipelines/known-pipelines.bin"],
-          "nothingNote": "Play once with TrustNo1 NVIDIA to record pipelines, then warm up."
-        }
-      ],
-      "precacheMethod": "victory.exe warm",
-      "precacheNote": "Builds pipelines recorded while playing with TrustNo1 NVIDIA. Play once before starting a pre-cache.",
-      "cacheDir": "{runnerDir}/cache",
-      "stop": "closeWindow",
-      "embed": "docked"
-    },
-    {
-      "id": "kelvaroq",
-      "name": "Kelvaroq",
-      "comments": [
-        "stellarr-studio/kelvaroq v0.2.0 (0a3c30d): vendor-neutral and capability-probed, measured on an RTX 5080. Its keyboard input needs its own top-level window in the foreground and its swap chain binds to the first visible top-level window, so it is never reparented: it keeps its own window.",
-        "the engine runs on its own limits: Kelvaroq.exe's Automatic profile (src/launcher/Hardware.cs) and its --experimental-render (src/native.rs) only set variables before starting it, so both are here",
-        "mirrors: the copy on the community mirror (under the repository's former owner) serves the pinned zip with the same SHA-256 (checked 2026-12-03)"
-      ],
-      "repo": "stellarr-studio/kelvaroq",
-      "mirrors": [{"forge": "https://git.gtahub.st", "repo": "github/fablinoo--kelvaroq"}],
-      "summary": "Vendor-neutral; its authors measured it on a GeForce RTX 5080.",
-      "badge": "Vendor-neutral · tuned on RTX 5080",
-      "licence": "GPL-3.0",
-      "note": "Kelvaroq doesn't check the console licence and always runs offline.",
-      "windowsOnly": true,
-      "recommendFor": "nvidia",
-      "recommendWhy": "Kelvaroq is vendor-neutral and was tuned on an RTX 5080",
-      "install": "release",
-      "releaseTag": "v0.2.0",
-      "assetName": "Kelvaroq-0.2.0-windows-x64.zip",
-      "assetSha256": "c2f99a3cdaab06bcf025d0f5a1b0c25143dd8ce7edfd4362edbfd84f9d1d5885",
-      "fileSha256": {"native/kelvaroq-engine.exe": "1b3efe68185bd2dc8c7bf36fa8c087c6459dacb09dc61db4881970c9c84d6eae"},
-      "copyFiles": [{"from": "vcruntime140.dll", "to": "native/vcruntime140.dll"}],
-      "executable": "native/kelvaroq-engine.exe",
-      "launchArgs": ["run", "{gameExe}", "--console", "{console}", "--execute"],
-      "environment": [
-        "VICTORY_GAME_DIR={gameExeDir}",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_LOG=info"
-      ],
-      "options": [
-        {
-          "key": "smallPc",
-          "label": "Smaller-PC memory limits",
-          "description": "Kelvaroq's own limits for a card under 10 GB or a PC under 16 GB of RAM (VICTORY_TEXTURE_STAGE_MB, VICTORY_CARD_BUFFERS_MB, VICTORY_QUEUE2_LANDING_MB): smaller texture uploads and GPU buffers per frame. Off keeps the engine's own limits.",
-          "on": false,
-          "environment": ["VICTORY_TEXTURE_STAGE_MB=64", "VICTORY_CARD_BUFFERS_MB=256", "VICTORY_QUEUE2_LANDING_MB=32"]
-        },
-        {
-          "key": "experimentalRender",
-          "label": "Experimental memory profile",
-          "description": "Kelvaroq's older test profile (--experimental-render): larger windows for VRAM transfers and small read-only resources. Its authors found it no faster on an RTX 5080.",
-          "on": false,
-          "environment": [
-            "VICTORY_GPU_UPLOAD_READONLY_MB=256",
-            "VICTORY_CARD_READONLY_MB=128",
-            "VICTORY_RECYCLE_COMPARE_SLOTS=1",
-            "VICTORY_GPU_CONSTANT_FILLS=1",
-            "VICTORY_TEXTURE_NO_WAIT=1",
-            "VICTORY_TEXTURE_SCOPED_REMAP=1",
-            "VICTORY_DESCRIPTOR_SYNC_BATCH=1",
-            "VICTORY_ROOT_BIND_CACHE=1",
-            "VICTORY_RELAY_COPY_RUNS=1",
-            "VICTORY_PIPELINE_EARLY_WITHOUT_LIBRARY=1",
-            "VICTORY_SCOPED_CARD_BARRIERS=1"
-          ]
-        }
-      ],
-      "precache": [
-        {
-          "label": "Checking what to build",
-          "args": ["precompile", "--check"],
-          "parser": "kelvaroq",
-          "check": true,
-          "nothingNote": "Play once with Kelvaroq, then warm up."
-        },
-        {"label": "Building pipelines", "args": ["precompile"], "parser": "kelvaroq", "cancel": "closeStdin"}
-      ],
-      "precacheMethod": "Shader preload",
-      "precacheNote": "Kelvaroq learns which pipelines a game needs while it plays, so its pre-cache has work only after the game ran once with it.",
-      "cacheDir": "{runnerDir}/cache",
-      "windowReadyLine": "presenting to a window",
-      "stop": "sysCommandClose",
-      "stopGraceMs": 10000,
-      "embed": "docked"
-    },
-    {
-      "id": "percyscarlett",
-      "name": "PercyScarlett",
-      "comments": [
-        "rpatty-dev/PercyScarlett v1.0.0: a VIctory-lineage runtime (credits fxceless's victory-fork, ScarlettPort and XCL) for an 8 GB NVIDIA card, measured on an RTX 2060 SUPER. The release is a zip with one top-level folder and Windows-style separators; its play.bat is the documented entry and the command line below is that bat's, verbatim. It declares no pre-cache: its first visit to a scene compiles that scene's pipelines, and the cache is reused after that (its `victory.exe warm` needs a hash list from a prior run, so wiring it needs a run first).",
-        "its runtime defaults its cache and its persistent title storage to %LOCALAPPDATA%\\victory, which would leave them behind when the runner is moved: these two put them in the runner's own folder, the way every other runner here does, and its own build errors out asking for them by name if it cannot find a user directory",
-        "two of the switches its guide lists (docs/PROLOGUE.md, \"Useful switches\"); play.bat sets the first"
-      ],
-      "repo": "rpatty-dev/PercyScarlett",
-      "summary": "Community-runtime fork for 8 GB NVIDIA cards, at a few frames a second.",
-      "badge": "NVIDIA · 8 GB card",
-      "licence": "GPL-3.0",
-      "note": "PercyScarlett always runs the game as a Series S, whatever the game's console setting (its play.bat passes --console series-s). Its first visit to a scene compiles that scene's pipelines, so the picture can be dark or incomplete for the first minutes; the cache is kept for later runs. It doesn't check the console licence.",
-      "windowsOnly": true,
-      "recommendFor": "nvidia",
-      "recommendWhy": "PercyScarlett was tuned on an 8 GB RTX 2060 SUPER",
-      "recommendMinRamGiB": 16,
-      "install": "release",
-      "releaseTag": "v1.0.0",
-      "assetName": "PercyScarlett_v1.0.0_runtime_Win64.zip",
-      "assetSha256": "776770c03bed58b58141b59f97dc6062b6e252804eca91454871996a97531fad",
-      "fileSha256": {"victory.exe": "45a8140d3bde7ce45c436d300406b1b8b4ea54f28ed115f340e007eea8702531"},
-      "executable": "victory.exe",
-      "launchArgs": ["run", "{gameExe}", "--execute", "--console", "series-s"],
-      "environment": [
-        "VICTORY_GAME_DIR={gameExeDir}",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data"
-      ],
-      "clearEnvironment": ["VICTORY_LEVELS_ON_DEMAND", "VICTORY_TEXTURE_BUDGET_MB"],
-      "options": [
-        {
-          "key": "levelsOnDemand",
-          "label": "Load texture detail on demand",
-          "description": "Loads texture levels as the game needs them (VICTORY_LEVELS_ON_DEMAND): about 3 GB less VRAM, which an 8 GB card needs. Turn it off only on a card with more memory.",
-          "on": true,
-          "environment": ["VICTORY_LEVELS_ON_DEMAND=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "textureBudget",
-          "label": "Texture memory cap",
-          "description": "VICTORY_TEXTURE_BUDGET_MB: a fixed cap on texture memory instead of following the card's budget. More shows more texture detail, but is slower once the card runs out and spills into the PC's memory.",
-          "choices": [
-            {"label": "Default (follows the card)", "value": ""},
-            {"label": "6 GB", "value": "6144"},
-            {"label": "8 GB", "value": "8192"}
-          ],
-          "variable": "VICTORY_TEXTURE_BUDGET_MB"
-        }
-      ],
-      "cacheDir": "{runnerDir}/cache",
-      "stop": "closeWindow",
-      "stopGraceMs": 10000,
-      "embed": "docked"
-    },
-    {
-      "id": "xvalkyrie",
-      "name": "XValkyrie",
-      "comments": [
-        "`xvboot exec TITLE [--mute] [--backend B] [--api A] [--console MODEL] [--fullscreen MODE] [--set SECTION.KEY=VALUE] ...`: each flag overrides its window's saved settings (config.ini and the profile) for that run only, so a choice left at its default passes nothing and the saved one applies. The game's console is passed; the network mode is always offline (its default is xbox_live, which sends a title's other web requests to the real network).",
-        "--api, not --backend: a Graphics API saved in its window beats --backend, and --api beats both (backend.cpp, effective_backend). The key stays \"backend\", so choices made before keep working."
-      ],
-      "repo": "sammwyy/xvalkyrie",
-      "summary": "Xbox One and Series compatibility layer. Untested with this launcher.",
-      "badge": "Experimental",
-      "licence": "GPL-3.0",
-      "windowsOnly": true,
-      "install": "release",
-      "releaseTag": "0.1.0",
-      "assetName": "XValkyrie-Win-x86_64-Portable.zip",
-      "assetSha256": "ca819a7ae293a23e95059b5323a4cf3c88c2fde2b2c951a192eaf9b9f89864c6",
-      "executable": "xvboot.exe",
-      "launchArgs": ["exec", "{gameExe}", "--console", "{consoleModel}", "--set", "console.network_mode=offline"],
-      "options": [
-        {
-          "key": "mute",
-          "label": "Mute",
-          "description": "Runs the game without sound (--mute).",
-          "on": false,
-          "arguments": ["--mute"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "backend",
-          "label": "Graphics API",
-          "description": "--api: overrides both Graphics choices in XValkyrie's own Options for this game's runs. Without it, what was saved there applies (Direct3D 11 if nothing was).",
-          "choices": [
-            {"label": "Default (its own window's choice)", "value": ""},
-            {"label": "Direct3D 11", "value": "d3d11"},
-            {"label": "Direct3D 12", "value": "d3d12"},
-            {"label": "Vulkan", "value": "vulkan"}
-          ],
-          "arguments": ["--api", "{value}"]
-        },
-        {
-          "key": "fullscreen",
-          "label": "F11 full screen",
-          "description": "--fullscreen: what F11 does, borderless (the window as large as the display) or native (the display handed to the game). Without it, its own window's choice applies (borderless if nothing was saved).",
-          "choices": [
-            {"label": "Default (its own window's choice)", "value": ""},
-            {"label": "Borderless", "value": "borderless"},
-            {"label": "Native", "value": "native"}
-          ],
-          "arguments": ["--fullscreen", "{value}"]
-        }
-      ],
-      "stop": "closeWindow",
-      "embed": "docked"
-    },
-    {
-      "id": "openscarlett",
-      "name": "OpenScarlett",
-      "comments": [
-        "`run <title> [--backend d3d12|vulkan]`: Direct3D 12 unless the backend is named. It reads the console from OPENSCARLETT_CONSOLE_TYPE (lockhart/anaconda), so the game's own console reaches it.",
-        "Its shader cache defaults to %TEMP%, so it goes in the runner's own folder, as every other runner's does. Its saves (S:) stay where it keeps them, beside its executable: moving them would hide the progress already made there. The title inherits run's environment.",
-        "OPENSCARLETT_ASYNC_PSO is not offered: a pipeline made before its shader compiles keeps a stand-in that draws nothing for the rest of the run (shader_cache.cpp), so a stray one is kept out too"
-      ],
-      "repo": "californiaAlmonds/OpenScarlett",
-      "summary": "Early alpha for Xbox Series titles. Untested with this launcher.",
-      "badge": "Experimental",
-      "licence": "MIT",
-      "windowsOnly": true,
-      "install": "release",
-      "releaseTag": "v0.6.0-alpha",
-      "assetName": "OpenScarlett-v0.6.0-alpha-win64.zip",
-      "assetSha256": "9d846a59db9cd2d87d9f531ff2d45b2ddb4b7bf0a6a9a47b3c907769e9090c14",
-      "executable": "openscarlett.exe",
-      "launchArgs": ["run", "{gameExe}"],
-      "environment": ["OPENSCARLETT_CONSOLE_TYPE={consoleType}", "OPENSCARLETT_SHADER_CACHE={runnerDir}/cache"],
-      "clearEnvironment": ["OPENSCARLETT_FCAP", "OPENSCARLETT_AUDIO_NULL", "OPENSCARLETT_ASYNC_PSO"],
-      "options": [
-        {
-          "key": "nullAudio",
-          "label": "No audio device",
-          "description": "Runs the game silent without opening an audio device (OPENSCARLETT_AUDIO_NULL). Try it if a game stops at start-up on audio.",
-          "on": false,
-          "environment": ["OPENSCARLETT_AUDIO_NULL=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "backend",
-          "label": "GPU backend",
-          "description": "--backend: Direct3D 12 unless named. Vulkan is the alternative its own release ships.",
-          "choices": [
-            {"label": "Default (Direct3D 12)", "value": ""},
-            {"label": "Direct3D 12", "value": "d3d12"},
-            {"label": "Vulkan", "value": "vulkan"}
-          ],
-          "arguments": ["--backend", "{value}"]
-        },
-        {
-          "key": "fpsCap",
-          "label": "Frame-rate cap",
-          "description": "OPENSCARLETT_FCAP: holds the game to this many frames a second. Default keeps the game's own pace.",
-          "choices": [
-            {"label": "Default (the game's pace)", "value": ""},
-            {"label": "30", "value": "30"},
-            {"label": "60", "value": "60"},
-            {"label": "Uncapped", "value": "0"}
-          ],
-          "variable": "OPENSCARLETT_FCAP"
-        }
-      ],
-      "cacheDir": "{runnerDir}/cache",
-      "stop": "closeWindow",
-      "embed": "docked"
-    },
-    {
-      "id": "coolfox",
-      "name": "cool_fox (codec_d)",
-      "comments": [
-        "codec_d's cool_fox at f4b48ad (tree 832b1ea), audited 2026-11-26: avatarmanz's VIctory 7900 XTX plus six commits for a 32 GB RTX 5090 box. The GitHub original is gone, so three copies of the same commit are tried in turn and the commit and tree ids are checked. Built from source only: never its README's prebuilt exe or its Play-VIctory.cmd, whose environment (lines 20-37, less the ambient light, which is a switch here) is set below. It reads paths from the environment and no config file, and VICTORY_KEYS (scripted key presses) is never passed on.",
-        "codec-d/cool_fox is gone from GitHub (HTTP 404): its home is now the copy on the community mirror",
-        "Play-VIctory.cmd:18,32 sets the light on every run, so it is on unless switched off. Ray tracing is upstream play.ps1's -RayTracing (VICTORY_BVH_BUILDER, pipeline.rs:333), which its README still names.",
-        "its environment's VICTORY_LEVELS_ON_DEMAND=1 (Play-VIctory.cmd:36; tiles.rs:81 wants \"1\") and the window cap of lifecycle.rs:182, per game",
-        "DoubleGhosty/cool_fox is gone from GitHub too (HTTP 404, 2026-12-03): its copy on the community mirror stays, and carries f4b48ad with its tree"
-      ],
-      "author": "codec-d",
-      "forge": "https://git.gtahub.st",
-      "repo": "github/codec-d--cool_fox",
-      "summary": "Community-runtime fork tuned on a GeForce RTX 5090 with 32 GB of RAM; 64 GB recommended.",
-      "badge": "NVIDIA · tuned on RTX 5090 (32 GB RAM)",
-      "licence": "GPL-3.0",
-      "note": "cool_fox doesn't check the console licence. It signs the DXIL it makes without validating it, and skips some of the title's ray-tracing shaders by name. It always runs the game as a Series S, whatever the game's console setting. Its GitHub repository was deleted; XSEmu Launcher builds the audited commit. Needs 32 GB of RAM.",
-      "windowsOnly": true,
-      "recommendMinRamGiB": 32,
-      "install": "source",
-      "commit": "f4b48ad766ddbec1a1867022cd42f7645b0dd55e",
-      "tree": "832b1ea59576e5e2688d49c2530b67f0efae43bc",
-      "remotes": [
-        "https://github.com/cputroll/cgbj-reupload.git",
-        "https://git.gtahub.st/github/codec-d--cool_fox.git",
-        "https://git.gtahub.st/github/DoubleGhosty--cool_fox.git"
-      ],
-      "toolchains": ["git", "msvc", "rust"],
-      "buildSteps": [["cargo", "build", "--release", "--locked", "-p", "victory"]],
-      "artifacts": [{"from": "release/victory.exe", "to": "victory.exe"}],
-      "buildNote": "cool_fox is built from source on this PC, from a commit that was checked for malware. It needs Git, Rust and the Visual Studio C++ build tools (installed if missing) and can take a while; build times have not been measured yet.",
-      "executable": "victory.exe",
-      "launchArgs": ["run", "{gameExe}", "--console", "series-s", "--execute"],
-      "environment": [
-        "VICTORY_GAME_DIR={gameDir}",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_LOG=warn",
-        "VICTORY_PIPELINE_BOOK=1",
-        "VICTORY_TEXTURE_NO_WAIT=1",
-        "VICTORY_RELAY=2",
-        "VICTORY_WIDE_BACK=1",
-        "VICTORY_CARD_REHASH_RUNS=1",
-        "VICTORY_JOIN_COPIES=1",
-        "VICTORY_INDIRECT_WINDOW=1",
-        "VICTORY_RELAY_COPY=1",
-        "VICTORY_CARD_STEPS=2",
-        "VICTORY_INDIRECT_BATCH=2",
-        "VICTORY_MAP_THREADS=1",
-        "VICTORY_CARD_AWAKE=1",
-        "VICTORY_SHOW_AFTER=1",
-        "VICTORY_THIN=1",
-        "VICTORY_JOIN_PARTS=8",
-        "VICTORY_UPLOAD_AHEAD=1",
-        "VICTORY_LEVELS_ON_DEMAND=1",
-        "VICTORY_CARD_BUFFERS_MIN_KB=64"
-      ],
-      "clearEnvironment": ["VICTORY_KEYS", "VICTORY_CONFIG", "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR"],
-      "options": [
-        {
-          "key": "ambient",
-          "label": "Author's ambient light",
-          "description": "The stand-in light codec_d plays with (VICTORY_AMBIENT=0.8, VICTORY_AMBIENT_AIR=1.5), as its play script sets on every run. Off, rooms with no lamp are black. Not the game's own lighting.",
-          "on": true,
-          "environment": ["VICTORY_AMBIENT=0.8", "VICTORY_AMBIENT_AIR=1.5"]
-        },
-        {
-          "key": "rayTracing",
-          "label": "Ray tracing",
-          "description": "The title's own ray-traced indirect light (VICTORY_BVH_BUILDER=1): lit interiors, about a third slower, and this fork skips some of its ray-tracing shaders. The light estimate turns itself off while it runs.",
-          "on": false,
-          "environment": ["VICTORY_BVH_BUILDER=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "textures",
-          "label": "Texture loading",
-          "description": "VICTORY_LEVELS_ON_DEMAND: its launcher fetches detail levels as they are shown (less VRAM). All detail is sharper and needs more card memory.",
-          "choices": [{"label": "Default (on demand)", "value": ""}, {"label": "All detail", "value": "0"}],
-          "variable": "VICTORY_LEVELS_ON_DEMAND"
-        },
-        {
-          "key": "windowMax",
-          "label": "Window size limit",
-          "description": "VICTORY_WINDOW_MAX: the largest size the game's window opens at; the picture keeps the size the title renders at.",
-          "choices": [
-            {"label": "Default (fits the screen)", "value": ""},
-            {"label": "1280x720", "value": "1280x720"},
-            {"label": "1920x1080", "value": "1920x1080"},
-            {"label": "2560x1440", "value": "2560x1440"}
-          ],
-          "variable": "VICTORY_WINDOW_MAX"
-        }
-      ],
-      "precache": [
-        {
-          "label": "Translating shaders",
-          "args": ["shaders", "--jobs", "{jobs}", "{gameDir}"],
-          "parser": "coolfox-shaders"
-        },
-        {
-          "label": "Building pipelines",
-          "args": ["warm", "--used", "--jobs", "{jobs}"],
-          "parser": "victory-warm",
-          "needs": ["{cacheDir}/pipelines/known-pipelines.bin"],
-          "nothingNote": "Play once with cool_fox to record pipelines; the next warm-up builds them."
-        }
-      ],
-      "precacheMethod": "Shaders + warm --used",
-      "precacheNote": "Translates every shader in the game (about 26,000), then builds the pipelines earlier runs drew with.",
-      "cacheDir": "{runnerDir}/cache",
-      "stop": "sysCommandClose",
-      "embed": "docked"
-    },
-    {
-      "id": "mandy",
-      "name": "Mandy",
-      "comments": [
-        "ProjectLeonida/mandy (the continuation of ItsNotRexed/Leonida, with its full history): a console title's code run natively, its graphics programs translated for Direct3D 12. The playable program is the d3d12/ cargo workspace (leonida.exe, from trustno1-coder/VIctory-NVIDIA and the VIctory forks). Build.bat/make_game.py is the separate shader-and-asset pipeline (about 400 GB of work space and several SDKs) and is not needed to play: its own README says so, and the runtime translates the game's shaders itself. So the runner builds d3d12/ alone, from the checkout root with --manifest-path (the launcher runs build steps there, and cargo does not read the d3d12/rust-toolchain.toml pin from outside it: this builds with the launcher's Rust stable).",
-        "Windows 10's own Direct3D 12 stops at shader model 6.5 and refuses its translated pipelines; its own Get-D3D12.cmd fetches Microsoft's Agility runtime into this folder (-To takes the folder)",
-        "GitHub first; the community mirror's copy (under the repository's former name) carries the same commit",
-        "runs with it write every pipeline the title creates, which `warm --used` reads",
-        "switches of its play-nvidia.ps1 and F1 menu that hold on their own, at leonida.exe's defaults; leonida.exe never reads the file the F1 menu saves, so these are not overridden by it",
-        "its script translates the title's shader archive when that file is beside the executable and the game's folder otherwise; the folder always works, and a step that needed the archive would stop the warm-up and with it the pipelines after it",
-        "vix0e0e/VIctory-LITE (v5.3, built on codec-d/cool_fox): the same VIctory runtime tuned for a 4 GB VRAM and 16 GB RAM PC. It publishes no releases, so it is built from the pinned commit. The environment is the profile its Play-4GB-VRAM.cmd sets (its author measured 6.9 frames a second on a GTX 1650 4 GB); the four switches below are the ones players change, and a game's choice replaces the script's value. Its own warning: mesh shaders are required (GTX 16xx and later).",
-        "mirrors: the copy on the community mirror (under the repository's former name) carries the pinned commit and tree (checked 2026-12-03); the update check asks it when GitHub fails"
-      ],
-      "repo": "ProjectLeonida/mandy",
-      "summary": "Direct3D 12 runner, tuned on its author's RTX 4060 Ti.",
-      "badge": "Direct3D 12 · tuned on RTX 4060 Ti",
-      "licence": "GPL-3.0",
-      "note": "Nothing goes online. The first setup is a long build, and its first start translates every shader in the game before the title runs. On Windows 10, copy the Direct3D 12 runtime from its own d3d12\\Get-D3D12.cmd into a D3D12 folder beside its executable first: Windows 10's own Direct3D 12 refuses the game's shader model 6.6 pipelines, and this launcher does not fetch it.",
-      "windowsOnly": true,
-      "install": "source",
-      "commit": "b589e0fe0b627cb39402c30d60a7b17da66e8023",
-      "tree": "f64cf5171ad3c9d6e51bda77796e2b21f31318ff",
-      "remotes": [
-        "https://github.com/ProjectLeonida/mandy.git",
-        "https://git.gtahub.st/github/ubiquitarianism--leonida.git"
-      ],
-      "mirrors": [{"forge": "https://git.gtahub.st", "repo": "github/ubiquitarianism--leonida"}],
-      "toolchains": ["git", "msvc", "rust"],
-      "buildSteps": [
-        [
-          "cargo",
-          "build",
-          "--locked",
-          "--profile",
-          "diag",
-          "-p",
-          "leonida",
-          "--features",
-          "diagnostics,mimalloc",
-          "--manifest-path",
-          "d3d12/Cargo.toml"
-        ]
-      ],
-      "artifacts": [{"from": "diag/leonida.exe", "to": "leonida.exe"}],
-      "buildNote": "Mandy is built from source on this PC: the first setup compiles its Direct3D 12 runtime (a long build) and needs Git, Rust and the Visual Studio C++ build tools (installed if missing). Build and shader-translation times have not been measured yet.",
-      "executable": "leonida.exe",
-      "runtimeFile": "D3D12/D3D12Core.dll",
-      "runtimeHint": "Run its own d3d12\\Get-D3D12.cmd -To the D3D12 folder named above once (it fetches Microsoft's runtime, about 22 MB), or copy that folder from a PC that already has it.",
-      "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
-      "environment": [
-        "LEONIDA_CONFIG={runnerDir}/data/leonida.toml",
-        "LEONIDA_GAME_DIR={gameDir}",
-        "LEONIDA_CACHE_DIR={runnerDir}/cache",
-        "LEONIDA_DATA_DIR={runnerDir}/data",
-        "LEONIDA_PIPELINE_BOOK=1"
-      ],
-      "clearEnvironment": [
-        "VICTORY_CONFIG",
-        "VICTORY_KEYS",
-        "LEONIDA_RELAY",
-        "LEONIDA_CARD_STEPS",
-        "LEONIDA_VIPATCH_NO_VIGNETTE",
-        "LEONIDA_FPS_CAP",
-        "LEONIDA_ASPECT"
-      ],
-      "options": [
-        {
-          "key": "quality",
-          "label": "Fewer stretched bodies",
-          "description": "Mandy's -Quality: fewer stretched or jumping bodies, slower.",
-          "on": false,
-          "environment": ["LEONIDA_RELAY=1", "LEONIDA_CARD_STEPS=0"]
-        },
-        {
-          "key": "noVignette",
-          "label": "No vignette",
-          "description": "Removes the dark screen edges when aiming or driving fast.",
-          "on": false,
-          "environment": ["LEONIDA_VIPATCH_NO_VIGNETTE=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "fpsCap",
-          "label": "Frame-rate cap",
-          "description": "The frame-rate cap the game starts with. The F1 menu can still change it while playing.",
-          "choices": [
-            {"label": "Default (60)", "value": ""},
-            {"label": "30", "value": "30"},
-            {"label": "120", "value": "120"},
-            {"label": "Uncapped", "value": "0"}
-          ],
-          "variable": "LEONIDA_FPS_CAP"
-        },
-        {
-          "key": "aspect",
-          "label": "Window shape",
-          "description": "The window's shape. The game still draws 16:9, shown with black bars.",
-          "choices": [
-            {"label": "Default (16:9)", "value": ""},
-            {"label": "21:9", "value": "21:9"},
-            {"label": "32:9", "value": "32:9"},
-            {"label": "The screen's", "value": "auto"}
-          ],
-          "variable": "LEONIDA_ASPECT"
-        }
-      ],
-      "precache": [
-        {
-          "label": "Translating shaders",
-          "args": ["shaders", "--jobs", "{jobs}", "{gameDir}"],
-          "parser": "victory-shaders"
-        },
-        {
-          "label": "Building pipelines",
-          "args": ["warm", "--used", "--jobs", "{jobs}"],
-          "parser": "victory-warm",
-          "needs": ["{cacheDir}/pipelines/known-pipelines.bin"],
-          "nothingNote": "Play once with Mandy to record pipelines; the next warm-up builds them."
-        }
-      ],
-      "precacheMethod": "Shaders + warm --used",
-      "precacheNote": "Translates every shader in the game, then builds the pipelines earlier runs drew with, so the title starts seconds after instead of minutes.",
-      "cacheDir": "{runnerDir}/cache",
-      "configFile": "{runnerDir}/data/leonida.toml",
-      "configPaths": [
-        {"key": "game_dir", "value": "{gameDir}"},
-        {"key": "cache_dir", "value": "{runnerDir}/cache", "create": true},
-        {"key": "data_dir", "value": "{runnerDir}/data", "create": true}
-      ],
-      "stop": "closeWindow",
-      "stopGraceMs": 10000,
-      "embed": "docked"
-    },
-    {
       "id": "victory-lite",
       "name": "LITE 4 GB",
       "comments": [
@@ -2382,592 +1909,6 @@
         {"key": "data_dir", "value": "{runnerDir}/data", "create": true}
       ],
       "stop": "sysCommandClose",
-      "embed": "docked"
-    },
-    {
-      "id": "foxhound",
-      "name": "Foxhound",
-      "comments": [
-        "the rest of its launcher's Settings.Options (Launcher.cs:449-505) and what they set (Environment_, Launcher.cs:574-650). Its own Display default is fullscreen; here the window is docked, so the default leaves the title's window as it made it (lifecycle.rs:262-284).",
-        "a choice replaces the variable, so it repeats the profile's two programs (Launcher.cs:603 appends)",
-        "its base, cool_fox, ignores a close request: the window's own close command ends it",
-        "The Whiplash team's two VIctory forks (GPL-3.0-or-later): Whiplash-AMD (victory.exe) and Whiplash-NVIDIA (whiplash-nvidia.exe, by way of VIctory-NVIDIA), audited 2026-11-30 (CAPA-110). They have no Git home: the team hands out one zip, so each tree is mirrored as a source archive on files.zortos.me (scripts/whiplash_mirror.py), pinned by its SHA-256 and built here with cargo in the archive's root, never from a prebuilt program. Their PowerShell launcher is not used: its firewall rules duplicate what the runtime's HLE already does (off-machine connections, DNS and proxies refused in victory-hle's net.rs), and what it sets for a run is set below. scripts/pin_runners.py moves both pins along the mirror's index.json.",
-        "its launcher's Preload shaders, as it runs them: shaders over the game, then warm --used",
-        "mirrors: the copy on the community mirror serves the pinned zip with the same SHA-256 (checked 2026-12-03)"
-      ],
-      "repo": "readmet3xt-lab/foxhound",
-      "mirrors": [{"forge": "https://git.gtahub.st", "repo": "github/readmet3xt-lab--foxhound"}],
-      "summary": "Community-runtime fork (from cool_fox) tuned for NVIDIA RTX: DLSS, frame generation and a 1440p output.",
-      "badge": "NVIDIA RTX · DLSS",
-      "licence": "GPL-3.0",
-      "note": "Nothing goes online. It doesn't check the console licence; ray tracing is off (an estimate stands in). The programs are unsigned, so SmartScreen warns once; official downloads are this repository's releases only. DLSS and Frame Generation need NVIDIA's Streamline SDK, which is not shipped: unpack it so that runners\\foxhound\\streamline\\bin\\x64\\sl.interposer.dll exists. On Windows 10 run victory.exe get-d3d12 once first (the card says how). The first start translates the game's shaders (minutes) unless you warm up first. Needs an RTX 20xx or later (mesh shaders and shader model 6.6) and 32 GB of RAM; the 1440p output and DLSS need an unmodified game executable.",
-      "windowsOnly": true,
-      "recommendFor": "nvidia",
-      "recommendWhy": "Foxhound is tuned on an NVIDIA RTX 4070 SUPER with DLSS and needs an RTX 20xx or later for mesh shaders",
-      "recommendMinRamGiB": 30,
-      "recommendMinVramGiB": 8,
-      "recommendNeedsMeshShaders": true,
-      "install": "release",
-      "releaseTag": "v0.8.3.5",
-      "assetName": "foxhound-windows-x64.zip",
-      "assetSha256": "ee8459b799fb3400f403bb8d399684d39684f19eb61b76182994b40e52af53d4",
-      "executable": "victory.exe",
-      "runtimeFile": "D3D12/D3D12Core.dll",
-      "runtimeHint": "On Windows 10, run victory.exe get-d3d12 once from the install folder (it fetches Microsoft's runtime from nuget.org and keeps it only when Microsoft signed it), or copy the D3D12 folder from a PC that has one.",
-      "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
-      "environment": [
-        "VICTORY_GAME_DIR={gameDir}",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_STREAMLINE_DIR={runnerDir}/streamline/bin/x64",
-        "VICTORY_DLSS_MODE=quality",
-        "VICTORY_LOG=warn",
-        "VICTORY_HOST_WAVE=32",
-        "VICTORY_PIPELINE_BOOK=1",
-        "VICTORY_THIN=1",
-        "VICTORY_JOIN_PARTS=8",
-        "VICTORY_RELAY=2",
-        "VICTORY_RELAY_COPY=1",
-        "VICTORY_WIDE_BACK=1",
-        "VICTORY_CARD_REHASH_RUNS=1",
-        "VICTORY_JOIN_COPIES=1",
-        "VICTORY_CARD_STEPS=2",
-        "VICTORY_CARD_AWAKE=1",
-        "VICTORY_CARD_BUFFERS_MIN_KB=64",
-        "VICTORY_INDIRECT_WINDOW=1",
-        "VICTORY_INDIRECT_BATCH=2",
-        "VICTORY_UPLOAD_AHEAD=1",
-        "VICTORY_SHOW_AFTER=1",
-        "VICTORY_MAP_THREADS=1",
-        "VICTORY_WC_NO_BACK=1",
-        "VICTORY_WC_NO_BACK_MIN_KB=1024",
-        "VICTORY_SOFT_VIEWS=copies",
-        "VICTORY_TEXTURE_POOL=1",
-        "VICTORY_RIPE_BLOCKS=0",
-        "VICTORY_TEXTURE_NO_WAIT=1",
-        "VICTORY_TEXTURE_CATCHUP=0",
-        "VICTORY_TEXTURE_STAGE_MS=16",
-        "VICTORY_LEVELS_ON_DEMAND=0",
-        "VICTORY_PRELUDE_UPLOADS=1",
-        "VICTORY_SHOW_NEW_LATER=1",
-        "VICTORY_POOL_SMALL=0",
-        "VICTORY_TABLED_REREAD=1",
-        "VICTORY_QUEUE_HOST_TEXTURES=0",
-        "VICTORY_TEXSPK_PASS_MS=8",
-        "VICTORY_PASSES_HOT=1",
-        "VICTORY_SUBMIT_SPLIT=1",
-        "VICTORY_ASK_FIRST=1",
-        "VICTORY_OFF_LINE=1",
-        "VICTORY_FAULT_UNLOCKED=1",
-        "VICTORY_STORE_BESIDE=1",
-        "VICTORY_GUARD_HOT=50",
-        "VICTORY_HEAP_SYNC_FIRST=1",
-        "VICTORY_SYNC_IN_PLACE=1",
-        "VICTORY_SPANS_QUICK=1",
-        "VICTORY_SYNC_FINE=1",
-        "VICTORY_HEAP_SYNC_AT_SUBMIT=1",
-        "VICTORY_HELPER_PRIORITY=1",
-        "VICTORY_AMBIENT=0.8",
-        "VICTORY_AMBIENT_AIR=1.5",
-        "VICTORY_AMBIENT_SPECULAR=1",
-        "VICTORY_EARLY_DEPTH=1",
-        "VICTORY_LEAVE_OUT=02384a60fda6f2d0,731a39171b568298"
-      ],
-      "clearEnvironment": ["VICTORY_CONFIG", "VICTORY_KEYS", "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR"],
-      "options": [
-        {
-          "key": "dlss",
-          "label": "DLSS",
-          "description": "DLSS Super Resolution in place of the title's upscaling, through NVIDIA's Streamline: needs the SDK folder the card describes, and an RTX card.",
-          "on": true,
-          "environment": ["VICTORY_DLSS=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "native1440",
-          "label": "1440p output",
-          "description": "VICTORY_NATIVE_1440P: presents at 2560x1440 instead of the Series X's 4K, lighter on the card. Series X profile only; it stops a Series S run. Needs an unmodified game executable.",
-          "choices": [
-            {"label": "Default (the title's own output)", "value": ""},
-            {"label": "2560x1440 (Series X)", "value": "1"}
-          ],
-          "variable": "VICTORY_NATIVE_1440P"
-        },
-        {
-          "key": "dlssMode",
-          "label": "DLSS mode",
-          "description": "VICTORY_DLSS_MODE: the scene size DLSS renders at. Quality is the tested one; a smaller scene is faster and softer. Needs DLSS on.",
-          "choices": [
-            {"label": "Default (Quality)", "value": ""},
-            {"label": "DLAA (scene at full size)", "value": "dlaa"},
-            {"label": "Balanced (scene at 58%)", "value": "balanced"},
-            {"label": "Performance (scene at 50%)", "value": "performance"},
-            {"label": "Ultra Performance (scene at 33%)", "value": "ultraperformance"}
-          ],
-          "variable": "VICTORY_DLSS_MODE"
-        },
-        {
-          "key": "framegen",
-          "label": "Frame Generation",
-          "description": "VICTORY_FRAMEGEN: frames between the title's made by the card (RTX 40 or later, needs DLSS on and hardware GPU scheduling). Smoother, not more responsive.",
-          "choices": [{"label": "Default (off)", "value": ""}, {"label": "On", "value": "1"}],
-          "variable": "VICTORY_FRAMEGEN"
-        },
-        {
-          "key": "fps",
-          "label": "Frame rate",
-          "description": "VICTORY_FRAME_INTERVAL_MS: the interval frames begin at, whatever the title asks (its own is 30). 30 is the stable choice.",
-          "choices": [
-            {"label": "Default (the title's 30)", "value": ""},
-            {"label": "40", "value": "25"},
-            {"label": "60", "value": "16.667"}
-          ],
-          "variable": "VICTORY_FRAME_INTERVAL_MS"
-        },
-        {
-          "key": "vram",
-          "label": "VRAM limit",
-          "description": "VICTORY_VRAM_BUDGET_MB: the most video memory the layer plans with; Auto is what Windows reports for the card.",
-          "choices": [
-            {"label": "Auto", "value": ""},
-            {"label": "6 GB", "value": "6144"},
-            {"label": "8 GB", "value": "8192"},
-            {"label": "10 GB", "value": "10240"},
-            {"label": "12 GB", "value": "12288"},
-            {"label": "16 GB", "value": "16384"},
-            {"label": "20 GB", "value": "20480"},
-            {"label": "24 GB", "value": "24576"}
-          ],
-          "variable": "VICTORY_VRAM_BUDGET_MB"
-        },
-        {
-          "key": "textures",
-          "label": "Texture loading",
-          "description": "VICTORY_LEVELS_ON_DEMAND: detail levels fetched as they are shown, for a card short of memory; the default loads every level (sharp).",
-          "choices": [{"label": "Default (all detail)", "value": ""}, {"label": "On demand (less VRAM)", "value": "1"}],
-          "variable": "VICTORY_LEVELS_ON_DEMAND"
-        },
-        {
-          "key": "display",
-          "label": "Display",
-          "description": "VICTORY_DISPLAY: how the game's window is shown. Full screen fills the monitor without a frame; borderless keeps the picture's size. Exclusive full screen is not available.",
-          "choices": [
-            {"label": "Default (the title's window)", "value": ""},
-            {"label": "Full screen (borderless)", "value": "fullscreen"},
-            {"label": "Borderless window", "value": "borderless"}
-          ],
-          "variable": "VICTORY_DISPLAY"
-        },
-        {
-          "key": "ambient",
-          "label": "Dark areas",
-          "description": "VICTORY_AMBIENT: ray tracing is off, so an estimate stands in for indirect light. A higher share lifts dark rooms and shadows.",
-          "choices": [
-            {"label": "Default (0.8, as tested)", "value": ""},
-            {"label": "Darker (0.6)", "value": "0.6"},
-            {"label": "Brighter (1.0)", "value": "1.0"},
-            {"label": "Bright (1.3)", "value": "1.3"},
-            {"label": "Brightest (1.6)", "value": "1.6"}
-          ],
-          "variable": "VICTORY_AMBIENT"
-        },
-        {
-          "key": "water",
-          "label": "Water",
-          "description": "VICTORY_LEAVE_OUT: leaves out the two water-light programs that show black patches on NVIDIA. No patches, darker and bluer water, about 15 ms less a frame in water scenes.",
-          "choices": [
-            {"label": "Default (with its light)", "value": ""},
-            {"label": "No dark patches", "value": "02384a60fda6f2d0,731a39171b568298,5dc3b25986622949,6f225b641c5b0708"}
-          ],
-          "variable": "VICTORY_LEAVE_OUT"
-        },
-        {
-          "key": "multiFrameGen",
-          "label": "Multi Frame Generation",
-          "description": "VICTORY_FRAMEGEN_FRAMES: frames shown for each one the title makes, with Frame Generation on. RTX 50 only, and untested by its author.",
-          "choices": [
-            {"label": "Default (2x)", "value": ""},
-            {"label": "3x", "value": "3"},
-            {"label": "4x", "value": "4"}
-          ],
-          "variable": "VICTORY_FRAMEGEN_FRAMES"
-        },
-        {
-          "key": "scene1080",
-          "label": "1080p scene",
-          "description": "VICTORY_RENDER_1080P: draws the scene at 1080p and presents it at 2560x1440. Series X profile only; it stops a Series S run. DLSS sets the scene's size while it is on.",
-          "choices": [{"label": "Default (off)", "value": ""}, {"label": "1080p scene, 1440p output", "value": "1"}],
-          "variable": "VICTORY_RENDER_1080P"
-        },
-        {
-          "key": "adapter",
-          "label": "Graphics card",
-          "description": "VICTORY_ADAPTER: on a PC with two graphics cards, the one to run on, by part of its name. Default is the card with the most memory of its own, which a name that matches no card also gets.",
-          "choices": [
-            {"label": "Default (most VRAM)", "value": ""},
-            {"label": "NVIDIA", "value": "NVIDIA"},
-            {"label": "AMD", "value": "AMD"},
-            {"label": "Intel", "value": "Intel"}
-          ],
-          "variable": "VICTORY_ADAPTER"
-        },
-        {
-          "key": "tearing",
-          "label": "Tearing",
-          "description": "VICTORY_TEARING: off waits for the screen's refresh before a frame is shown, with no tearing and a little more delay.",
-          "choices": [{"label": "Default (allowed)", "value": ""}, {"label": "Off (wait for refresh)", "value": "0"}],
-          "variable": "VICTORY_TEARING"
-        }
-      ],
-      "precache": [
-        {
-          "label": "Translating shaders",
-          "args": ["shaders", "--jobs", "{jobs}", "{gameDir}"],
-          "parser": "coolfox-shaders"
-        },
-        {
-          "label": "Building pipelines",
-          "args": ["warm", "--used", "--jobs", "{jobs}"],
-          "parser": "victory-warm",
-          "needs": ["{cacheDir}/pipelines/known-pipelines.bin"],
-          "nothingNote": "Play once with Foxhound to record pipelines; the next warm-up builds them."
-        }
-      ],
-      "precacheMethod": "Shaders + warm --used",
-      "precacheNote": "Translates every shader in the game, then builds the pipelines earlier runs drew with, so the title starts seconds after instead of minutes.",
-      "cacheDir": "{runnerDir}/cache",
-      "stop": "sysCommandClose",
-      "embed": "docked"
-    },
-    {
-      "id": "whiplash-amd",
-      "name": "Whiplash (AMD)",
-      "comments": [
-        "its launcher's Team default preset (lib/Core.ps1, Get-TeamSwitches), less the ambient light, which is a switch here, and the log at warn, as its launcher keeps it while run logs are off",
-        "its launcher starts the runtime with no VICTORY_* variable but its own: none that a switch here leaves unset may come from the launcher's environment",
-        "its launcher hands the game only its own set; VICTORY_FSR_4K would even abort runs",
-        "its launcher's Resolution list is these two variables together (lib/Core.ps1, Get-WhiplashResolutions)",
-        "whiplash-nvidia.exe play is VIctory-NVIDIA's: it clears every VICTORY_* variable but its paths and log (play.rs, KEPT) and starts from its own switch set, and its F1 menu saves choices to victory-settings.txt in VICTORY_HOME. Its DLSS, frame generation, console and resolution are read from that file over its flags, so they stay in the F1 menu (only --series-s, for a game set to Series S, is passed until the menu saves a console). Every other switch it offers is set with --set, which wins over the file: the toggles and choices below are its F1 menu's Graphics, Lighting, Overlay and Input rows (host/menu.rs), with its defaults; its Advanced rows are left to the F1 menu."
-      ],
-      "author": "the Whiplash team",
-      "summary": "The Whiplash team's community-runtime fork for Radeon GPUs, built from its mirrored source.",
-      "badge": "AMD Radeon",
-      "licence": "GPL-3.0-or-later",
-      "note": "Built on this PC from the team's own source, mirrored on files.zortos.me and checked against its SHA-256 before anything is built; no prebuilt program is ever downloaded. It doesn't check the console licence and keeps the game offline by itself. Its own launcher's firewall rules are not added: they need administrator approval, and the runtime already refuses every off-machine connection.",
-      "windowsOnly": true,
-      "recommendFor": "amd",
-      "recommendWhy": "Whiplash (AMD) is the Whiplash team's fork for Radeon GPUs",
-      "install": "source",
-      "releaseTag": "2026.11.30",
-      "assetName": "whiplash-amd-source.zip",
-      "assetSha256": "fd915f09763d0aae072e6ca3af4490d22b74abf20e59ddecf21eac5c24588b15",
-      "assetUrl": "https://files.zortos.me/whiplash/{tag}/whiplash-amd-source.zip",
-      "toolchains": ["msvc", "rust"],
-      "buildSteps": [
-        ["cargo", "build", "--locked", "--release", "-p", "victory", "--bins", "--target", "x86_64-pc-windows-msvc"]
-      ],
-      "artifacts": [{"from": "x86_64-pc-windows-msvc/release/victory.exe", "to": "victory.exe"}],
-      "buildNote": "Whiplash (AMD) is built from source on this PC. It needs Rust and the Visual Studio C++ build tools (installed if missing), and cargo fetches its crates during the build; build times have not been measured yet.",
-      "executable": "victory.exe",
-      "runtimeFile": "D3D12/D3D12Core.dll",
-      "runtimeHint": "The launcher fetches Microsoft's D3D12 Agility SDK into the D3D12 folder named above on Windows 10. If that fails, put Microsoft's D3D12Core.dll there by hand.",
-      "runtimeFetchFromNuget": true,
-      "launchArgs": ["run", "{gameExe}", "--console", "{console}", "--execute"],
-      "environment": [
-        "VICTORY_GAME_DIR={gameExeDir}",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_LOG=warn",
-        "VICTORY_TEXTURE_NO_WAIT=1",
-        "VICTORY_RELAY=2",
-        "VICTORY_WIDE_BACK=1",
-        "VICTORY_CARD_REHASH_RUNS=1",
-        "VICTORY_JOIN_COPIES=1",
-        "VICTORY_INDIRECT_WINDOW=1",
-        "VICTORY_RELAY_COPY=1",
-        "VICTORY_CARD_STEPS=2",
-        "VICTORY_INDIRECT_BATCH=2",
-        "VICTORY_MAP_THREADS=1",
-        "VICTORY_TITLE_PRIORITIES=0",
-        "VICTORY_CARD_AWAKE=1",
-        "VICTORY_SHOW_AFTER=1",
-        "VICTORY_THIN=1",
-        "VICTORY_JOIN_PARTS=8",
-        "VICTORY_UPLOAD_AHEAD=1"
-      ],
-      "clearEnvironment": [
-        "VICTORY_CONFIG",
-        "VICTORY_KEYS",
-        "VICTORY_BVH_BUILDER",
-        "VICTORY_AMBIENT",
-        "VICTORY_PIPELINE_BOOK",
-        "VICTORY_UNDER_WIDE",
-        "VICTORY_LAND_ECHO",
-        "VICTORY_OUTPUT",
-        "VICTORY_RENDER_SCALE",
-        "VICTORY_FSR_4K",
-        "VICTORY_FIDELITYFX_DIR",
-        "VICTORY_FFX_SCALE",
-        "VICTORY_DISPLAY_MODE",
-        "VICTORY_LEVELS_ON_DEMAND"
-      ],
-      "options": [
-        {
-          "key": "rayTracing",
-          "label": "Ray tracing",
-          "description": "Builds the game's ray-tracing structures on the GPU (VICTORY_BVH_BUILDER=1). On in Whiplash's Team default; off is faster.",
-          "on": true,
-          "environment": ["VICTORY_BVH_BUILDER=1"]
-        },
-        {
-          "key": "ambient",
-          "label": "Ambient light estimate",
-          "description": "The team's stand-in for light the title traces rays for (VICTORY_AMBIENT=0.8). Off, rooms with no lamp go dark.",
-          "on": true,
-          "environment": ["VICTORY_AMBIENT=0.8"]
-        },
-        {
-          "key": "safeMode",
-          "label": "Team safe mode",
-          "description": "Whiplash's safe preset: without the newer, faster submission paths (thin lists, joined parts, uploads ahead). Try it if a scene breaks.",
-          "on": false,
-          "environment": [
-            "VICTORY_UNDER_WIDE=0",
-            "VICTORY_LAND_ECHO=0",
-            "VICTORY_THIN=0",
-            "VICTORY_JOIN_PARTS=1",
-            "VICTORY_UPLOAD_AHEAD=0"
-          ]
-        },
-        {
-          "key": "recordPipelines",
-          "label": "Record pipelines",
-          "description": "Writes down every pipeline the game makes (VICTORY_PIPELINE_BOOK=1), so a warm-up can build them before the next start.",
-          "on": false,
-          "environment": ["VICTORY_PIPELINE_BOOK=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "output",
-          "label": "Output size",
-          "description": "VICTORY_OUTPUT: the picture the title renders to. Unset it is the Series X's 4K, drawn at two thirds of it.",
-          "choices": [
-            {"label": "Default (4K)", "value": ""},
-            {"label": "720p", "value": "1280x720"},
-            {"label": "1080p", "value": "1920x1080"},
-            {"label": "1440p", "value": "2560x1440"}
-          ],
-          "variable": "VICTORY_OUTPUT"
-        },
-        {
-          "key": "renderScale",
-          "label": "Render scale",
-          "description": "VICTORY_RENDER_SCALE: how much of the output the world is drawn at. Native draws every pixel: sharper and slower.",
-          "choices": [{"label": "Default (two thirds)", "value": ""}, {"label": "Native", "value": "1.0"}],
-          "variable": "VICTORY_RENDER_SCALE"
-        },
-        {
-          "key": "log",
-          "label": "Log detail",
-          "description": "VICTORY_LOG: warnings only, or info, which adds the frame rate and loading lines to the run log.",
-          "choices": [{"label": "Default (warnings)", "value": ""}, {"label": "Info", "value": "info"}],
-          "variable": "VICTORY_LOG"
-        }
-      ],
-      "precache": [
-        {"label": "Translating shaders", "args": ["shaders", "{gameDir}"], "parser": "victory-shaders"},
-        {
-          "label": "Building pipelines",
-          "args": ["warm", "--used"],
-          "parser": "victory-warm",
-          "needs": ["{cacheDir}/pipelines/known-pipelines.bin"],
-          "nothingNote": "Play once with Whiplash (AMD) with pipelines recorded, then warm up."
-        }
-      ],
-      "precacheMethod": "Shaders + warm --used",
-      "precacheNote": "Translates every shader in the game, then builds the pipelines earlier runs recorded (turn on Record pipelines and play once first).",
-      "cacheDir": "{runnerDir}/cache",
-      "stop": "sysCommandClose",
-      "embed": "docked"
-    },
-    {
-      "id": "whiplash-nvidia",
-      "name": "Whiplash (NVIDIA)",
-      "comments": [
-        "VICTORY_HOME puts its F1 menu's file, its logs and the nvidia-sdk folder in the runner's own folder",
-        "a non-empty WHIPLASH_X is copied over VICTORY_X at its start (main.rs), so a global one would win over these paths",
-        "only the side away from Whiplash's default passes a --set: the F1 menu saves only rows changed in a run, so a --set passed at every start would undo such a change at the next one"
-      ],
-      "author": "the Whiplash team",
-      "summary": "The Whiplash team's TrustNo1 NVIDIA fork for GeForce GPUs, with an F1 settings menu, built from its mirrored source.",
-      "badge": "NVIDIA GeForce",
-      "licence": "GPL-3.0-or-later",
-      "note": "Built on this PC from the team's own source, mirrored on files.zortos.me and checked against its SHA-256 before anything is built; no prebuilt program is ever downloaded. DLSS, frame generation, console and the Series S resolution are chosen in its F1 menu in the game (Series X always renders at 3840x2160 in this build); DLSS needs NVIDIA's Streamline files in the nvidia-sdk folder of this runner's folder, which it never downloads. It doesn't check the console licence and keeps the game offline by itself, so its own launcher's firewall rules are not added.",
-      "windowsOnly": true,
-      "recommendFor": "nvidia",
-      "recommendWhy": "Whiplash (NVIDIA) is the Whiplash team's fork for GeForce GPUs",
-      "install": "source",
-      "releaseTag": "2026.11.30",
-      "assetName": "whiplash-nvidia-source.zip",
-      "assetSha256": "7e73b51eee094225e1a9fd2a3acf89557b5bbc3dba7c24e4abd5b880662f36bf",
-      "assetUrl": "https://files.zortos.me/whiplash/{tag}/whiplash-nvidia-source.zip",
-      "toolchains": ["msvc", "rust"],
-      "buildSteps": [
-        ["cargo", "build", "--locked", "--release", "-p", "victory", "--bins", "--target", "x86_64-pc-windows-msvc"]
-      ],
-      "artifacts": [{"from": "x86_64-pc-windows-msvc/release/whiplash-nvidia.exe", "to": "whiplash-nvidia.exe"}],
-      "buildNote": "Whiplash (NVIDIA) is built from source on this PC. It needs Rust and the Visual Studio C++ build tools (installed if missing), and cargo fetches its crates during the build; build times have not been measured yet.",
-      "executable": "whiplash-nvidia.exe",
-      "runtimeFile": "D3D12/D3D12Core.dll",
-      "runtimeHint": "The launcher fetches Microsoft's D3D12 Agility SDK into the D3D12 folder named above on Windows 10. If that fails, put Microsoft's D3D12Core.dll there by hand.",
-      "runtimeFetchFromNuget": true,
-      "launchArgs": ["play", "{gameExe}", "{seriesS}"],
-      "environment": [
-        "VICTORY_HOME={runnerDir}",
-        "VICTORY_GAME_DIR={gameExeDir}",
-        "VICTORY_CACHE_DIR={runnerDir}/cache",
-        "VICTORY_DATA_DIR={runnerDir}/data",
-        "VICTORY_LOG=warn"
-      ],
-      "clearEnvironment": [
-        "VICTORY_CONFIG",
-        "VICTORY_KEYS",
-        "VICTORY_PRELOAD",
-        "WHIPLASH_PRELOAD",
-        "WHIPLASH_HOME",
-        "WHIPLASH_CONFIG",
-        "WHIPLASH_GAME_DIR",
-        "WHIPLASH_CACHE_DIR",
-        "WHIPLASH_DATA_DIR",
-        "WHIPLASH_LOG",
-        "WHIPLASH_STREAMLINE_DIR",
-        "WHIPLASH_FIDELITYFX_DIR"
-      ],
-      "options": [
-        {
-          "key": "fullscreen",
-          "label": "Borderless fullscreen",
-          "description": "A borderless window that covers the display (VICTORY_FULLSCREEN). Off in Whiplash. At Whiplash's default, its F1 menu's choice applies.",
-          "on": false,
-          "arguments": ["--set", "VICTORY_FULLSCREEN=1"]
-        },
-        {
-          "key": "bvh",
-          "label": "Full ray-tracing BVH",
-          "description": "Builds the game's whole ray-tracing structure (VICTORY_BVH_BUILDER). Experimental: a few frames a second for now. At Whiplash's default, its F1 menu's choice applies.",
-          "on": false,
-          "arguments": ["--set", "VICTORY_BVH_BUILDER=1"]
-        },
-        {
-          "key": "reflections",
-          "label": "Reflection fallback",
-          "description": "Approximate specular reflections where the title would trace rays (VICTORY_AMBIENT_SPECULAR). At Whiplash's default, its F1 menu's choice applies.",
-          "on": true,
-          "offArguments": ["--set", "VICTORY_AMBIENT_SPECULAR="]
-        },
-        {
-          "key": "water",
-          "label": "Water lighting",
-          "description": "The water's own tiled lighting passes (VICTORY_WATER_LIGHT). Off leaves them out. At Whiplash's default, its F1 menu's choice applies.",
-          "on": true,
-          "offArguments": ["--set", "VICTORY_WATER_LIGHT=0"]
-        },
-        {
-          "key": "skipHaze",
-          "label": "Skip heat haze and decal defrag",
-          "description": "Leaves out two effects that are expensive for now (VICTORY_LEAVE_OUT). On in Whiplash: faster. At Whiplash's default, its F1 menu's choice applies.",
-          "on": true,
-          "offArguments": ["--set", "VICTORY_LEAVE_OUT="]
-        },
-        {
-          "key": "fpsCounter",
-          "label": "FPS counter",
-          "description": "The frame rate in the top-left corner (VICTORY_FPS_LINE). At Whiplash's default, its F1 menu's choice applies.",
-          "on": true,
-          "offArguments": ["--set", "VICTORY_FPS_LINE=0"]
-        },
-        {
-          "key": "mouseCapture",
-          "label": "Lock cursor to window",
-          "description": "Confines the mouse cursor to the game window (VICTORY_MOUSE_CAPTURE). At Whiplash's default, its F1 menu's choice applies.",
-          "on": false,
-          "arguments": ["--set", "VICTORY_MOUSE_CAPTURE=1"]
-        },
-        {
-          "key": "englishKeys",
-          "label": "Force English keyboard layout",
-          "description": "Types with the English layout whatever the Windows input language is (VICTORY_IME_ENGLISH). At Whiplash's default, its F1 menu's choice applies.",
-          "on": false,
-          "arguments": ["--set", "VICTORY_IME_ENGLISH=1"]
-        }
-      ],
-      "settings": [
-        {
-          "key": "fps",
-          "label": "Frame rate cap",
-          "description": "VICTORY_FRAME_INTERVAL_US: the rate frames begin at, over the F1 menu's FPS limit. 30 is the console's own.",
-          "choices": [
-            {"label": "Default (the F1 menu's)", "value": ""},
-            {"label": "30", "value": "33333"},
-            {"label": "60", "value": "16667"},
-            {"label": "120", "value": "8333"}
-          ],
-          "arguments": ["--set", "VICTORY_FRAME_INTERVAL_US={value}"]
-        },
-        {
-          "key": "ambient",
-          "label": "Ambient light fallback",
-          "description": "VICTORY_AMBIENT: an approximate ambient light where the title would trace rays; the number is its strength. Default is 0.8.",
-          "choices": [
-            {"label": "Default (0.8)", "value": ""},
-            {"label": "Brighter (1.0)", "value": "1"},
-            {"label": "Dimmer (0.5)", "value": "0.5"},
-            {"label": "Off", "value": "0"}
-          ],
-          "arguments": ["--set", "VICTORY_AMBIENT={value}"]
-        },
-        {
-          "key": "fog",
-          "label": "Fog brightness clamp",
-          "description": "VICTORY_AMBIENT_AIR: how bright volumetric fog may get with the ambient fallback. Default is 1.5.",
-          "choices": [
-            {"label": "Default (1.5)", "value": ""},
-            {"label": "1", "value": "1"},
-            {"label": "2", "value": "2"}
-          ],
-          "arguments": ["--set", "VICTORY_AMBIENT_AIR={value}"]
-        },
-        {
-          "key": "dlssPreset",
-          "label": "DLSS model preset",
-          "description": "VICTORY_DLSS_PRESET: which DLSS model runs while DLSS is on in the F1 menu. Default lets the installed DLSS choose.",
-          "choices": [
-            {"label": "Default (DLSS's)", "value": ""},
-            {"label": "K", "value": "k"},
-            {"label": "J", "value": "j"},
-            {"label": "M", "value": "m"},
-            {"label": "L", "value": "l"}
-          ],
-          "arguments": ["--set", "VICTORY_DLSS_PRESET={value}"]
-        }
-      ],
-      "precache": [
-        {"label": "Translating shaders", "args": ["shaders", "{gameDir}"], "parser": "victory-shaders"},
-        {
-          "label": "Building pipelines",
-          "args": ["warm", "--used"],
-          "parser": "victory-warm",
-          "needs": ["{cacheDir}/pipelines/known-pipelines.bin"],
-          "nothingNote": "Play once with Whiplash (NVIDIA) with pipelines recorded, then warm up."
-        }
-      ],
-      "precacheMethod": "Shaders + warm --used",
-      "precacheNote": "Translates every shader in the game, then builds the pipelines earlier runs recorded (it records them while playing).",
-      "cacheDir": "{runnerDir}/cache",
-      "stop": "closeWindow",
-      "stopGraceMs": 10000,
       "embed": "docked"
     }
   ]

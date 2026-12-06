@@ -126,6 +126,7 @@ private slots:
     void everyAddressFailingKeepsTheListAndNamesEach();
     void theCommunityMirrorIsShownByItsName();
     void whatPeopleSeeOfABuiltInRunnerNeverShowsTheMirrorsHost();
+    void setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLeavesTheEntryOut();
 
 private:
     QTemporaryDir m_dir;
@@ -160,7 +161,7 @@ void TestRunnerCatalog::theBuiltInCatalogIsTheRepositoryFileWhole()
     QVERIFY2(built.usable(), qPrintable(built.error));
     QVERIFY2(built.skipped.isEmpty(), qPrintable(built.skipped.join(QLatin1Char('\n'))));
     QCOMPARE(built.runners.size(), QJsonDocument::fromJson(file).object().value(QStringLiteral("runners")).toArray().size());
-    for (const QString& id : {QStringLiteral("kelvaroq"), QStringLiteral("darner"), QStringLiteral("victory-dexnom"), QStringLiteral("whiplash-amd")})
+    for (const QString& id : {QStringLiteral("larp-amd"), QStringLiteral("darner"), QStringLiteral("victory-lite"), QStringLiteral("sandbar")})
         QVERIFY2(std::any_of(built.runners.begin(), built.runners.end(), [&id](const RunnerSpec& r) { return r.id == id; }), qPrintable(id));
 }
 
@@ -307,7 +308,7 @@ void TestRunnerCatalog::aStartUsesTheSavedCopyElseTheBuiltInOne()
 
     // a usable saved copy wins; an entry it leaves out keeps the built-in entry for that id
     const QByteArray saved = document({releaseRunner(QStringLiteral("saved")), with(releaseRunner(QStringLiteral("broken")), QStringLiteral("assetSha256"), QStringLiteral("x")),
-                                       with(releaseRunner(QStringLiteral("kelvaroq")), QStringLiteral("embed"), QStringLiteral("newmode"))});
+                                       with(releaseRunner(QStringLiteral("larp-amd")), QStringLiteral("embed"), QStringLiteral("newmode"))});
     QVERIFY(RunnerCatalog::save(saved));
     c = RunnerCatalog::atStart(&state, &read);
     QCOMPARE(state.source, RunnerCatalog::Source::Cache);
@@ -315,12 +316,12 @@ void TestRunnerCatalog::aStartUsesTheSavedCopyElseTheBuiltInOne()
     QCOMPARE(read, saved);
     QCOMPARE(c.runners.size(), 2);
     QCOMPARE(c.runners.at(0).id, QStringLiteral("saved"));
-    QCOMPARE(c.runners.at(1).id, QStringLiteral("kelvaroq"));
+    QCOMPARE(c.runners.at(1).id, QStringLiteral("larp-amd"));
     const QList<RunnerSpec> builtInList = RunnerCatalog::parse(RunnerCatalog::builtIn()).runners;
-    const auto builtInKelvaroq = std::find_if(builtInList.begin(), builtInList.end(), [](const RunnerSpec& r) { return r.id == QLatin1String("kelvaroq"); });
-    QVERIFY(builtInKelvaroq != builtInList.end());
-    QCOMPARE(c.runners.at(1).releaseTag, builtInKelvaroq->releaseTag);
-    QCOMPARE(c.runners.at(1).assetSha256, builtInKelvaroq->assetSha256);
+    const auto builtInLarpAmd = std::find_if(builtInList.begin(), builtInList.end(), [](const RunnerSpec& r) { return r.id == QLatin1String("larp-amd"); });
+    QVERIFY(builtInLarpAmd != builtInList.end());
+    QCOMPARE(c.runners.at(1).releaseTag, builtInLarpAmd->releaseTag);
+    QCOMPARE(c.runners.at(1).assetSha256, builtInLarpAmd->assetSha256);
     QCOMPARE(state.skipped.size(), 2);
 
     // saved under another built-in list (the launcher was updated since): the built-in list, until a fetch
@@ -369,7 +370,7 @@ void TestRunnerCatalog::onlyHttpsOrThisPcIsFetched()
 
 void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
 {
-    const RunnerSpec* before = Runners::find(QStringLiteral("kelvaroq"));
+    const RunnerSpec* before = Runners::find(QStringLiteral("larp-amd"));
     QVERIFY(before);
     const QString beforeName = before->name;
 
@@ -377,7 +378,7 @@ void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
     settings.setRunnerCatalogUrl(m_server.url().toString());
     RunnerManager manager;
     manager.setSettings(&settings);
-    m_server.body = document({releaseRunner(QStringLiteral("kelvaroq"), QStringLiteral("v9.0.0")), releaseRunner(QStringLiteral("brand-new")),
+    m_server.body = document({releaseRunner(QStringLiteral("larp-amd"), QStringLiteral("v9.0.0")), releaseRunner(QStringLiteral("brand-new")),
                               with(releaseRunner(QStringLiteral("bad")), QStringLiteral("assetUrl"), QStringLiteral("http://x/a.zip"))});
     QSignalSpy changed(&manager, &RunnerManager::catalogChanged);
     QSignalSpy done(&manager.catalogFetch(), &RunnerCatalogFetch::finished);
@@ -392,7 +393,7 @@ void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
     QVERIFY(Runners::find(QStringLiteral("brand-new")));
     QVERIFY(!Runners::find(QStringLiteral("bad")));
     QVERIFY(!Runners::find(QStringLiteral("darner")));
-    QCOMPARE(Runners::find(QStringLiteral("kelvaroq"))->releaseTag, QStringLiteral("v9.0.0"));
+    QCOMPARE(Runners::find(QStringLiteral("larp-amd"))->releaseTag, QStringLiteral("v9.0.0"));
     QCOMPARE(Runners::catalogState().source, RunnerCatalog::Source::Fetched);
     QCOMPARE(Runners::catalogState().skipped.size(), 1);
     QVERIFY(Runners::catalogState().skipped.first().startsWith(QStringLiteral("bad: ")));
@@ -402,7 +403,7 @@ void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
         ids << args.first().toString();
     QVERIFY(ids.contains(QStringLiteral("brand-new")));
     QVERIFY(ids.contains(QStringLiteral("darner")));
-    QVERIFY(ids.contains(QStringLiteral("kelvaroq")));
+    QVERIFY(ids.contains(QStringLiteral("larp-amd")));
     // a pointer into the old list still reads the old entry
     QCOMPARE(before->name, beforeName);
 
@@ -454,7 +455,7 @@ void TestRunnerCatalog::aRefusedOrFailedFetchKeepsTheList()
 
 void TestRunnerCatalog::aPinMovedInTheCatalogIsOfferedWithoutALauncherRelease()
 {
-    // Whiplash has no repository to ask, so a moved pin was its only update, and a pin compiled into
+    // A runner hosted on a mirror with no repository to ask (larp) has a moved pin as its only update, and a pin compiled into
     // the launcher reached players only with a launcher release. A fetched catalog moves it at once.
     AppSettings settings(m_dir.filePath(QStringLiteral("pin.ini")));
     settings.setRunnerCatalogUrl(m_server.url().toString());
@@ -923,6 +924,145 @@ void TestRunnerCatalog::whatPeopleSeeOfABuiltInRunnerNeverShowsTheMirrorsHost()
             QVERIFY2(!text.contains(host, Qt::CaseInsensitive), qPrintable(r.id + QStringLiteral(": ") + text));
     }
     QVERIFY(anyOnTheMirror); // the catalog still fetches from it
+}
+
+
+void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLeavesTheEntryOut()
+{
+    const auto command = [](const QJsonArray& args, const QJsonObject& codes) { return QJsonObject{{QStringLiteral("args"), args}, {QStringLiteral("exitCodes"), codes}}; };
+    const QJsonObject step{{QStringLiteral("key"), QStringLiteral("driverSetting")},
+                           {QStringLiteral("label"), QStringLiteral("Driver setting")},
+                           {QStringLiteral("action"), QStringLiteral("Set driver setting")},
+                           {QStringLiteral("undoAction"), QStringLiteral("Remove driver setting")},
+                           {QStringLiteral("gpu"), QStringLiteral("nvidia")},
+                           {QStringLiteral("program"), QStringLiteral("bin/setting.ps1")},
+                           {QStringLiteral("check"), command({QStringLiteral("-Status")}, {{QStringLiteral("0"), QStringLiteral("done")}, {QStringLiteral("1"), QStringLiteral("notDone")}})},
+                           {QStringLiteral("apply"), command({}, {{QStringLiteral("0"), QStringLiteral("done")}, {QStringLiteral("2"), QStringLiteral("needsAdmin")}, {QStringLiteral("3"), QStringLiteral("notApplicable")}})},
+                           {QStringLiteral("undo"), command({QStringLiteral("-Remove")}, {{QStringLiteral("0"), QStringLiteral("done")}})},
+                           {QStringLiteral("elevate"), QStringLiteral("always")},
+                           {QStringLiteral("checkEveryPlay"), true}};
+    const QJsonObject setting{{QStringLiteral("key"), QStringLiteral("budget")},
+                              {QStringLiteral("label"), QStringLiteral("Budget")},
+                              {QStringLiteral("runnerArguments"), QJsonArray{QStringLiteral("--budget"), QStringLiteral("{value}")}},
+                              {QStringLiteral("choices"), QJsonArray{QJsonObject{{QStringLiteral("label"), QStringLiteral("Default")}, {QStringLiteral("value"), QString()}},
+                                                                     QJsonObject{{QStringLiteral("label"), QStringLiteral("4 GB")}, {QStringLiteral("value"), QStringLiteral("4096")}}}}};
+    QJsonObject entry = with(releaseRunner(QStringLiteral("set-up")), QStringLiteral("setup"), QJsonArray{step});
+    entry = with(entry, QStringLiteral("keys"), QJsonArray{QJsonObject{{QStringLiteral("keys"), QStringLiteral("F10")}, {QStringLiteral("action"), QStringLiteral("The settings menu")}}});
+    entry = with(entry, QStringLiteral("settings"), QJsonArray{setting});
+    const auto broken = [&step](const QString& id, const QString& key, const QJsonValue& value) {
+        QJsonObject s = step;
+        if (value.isUndefined())
+            s.remove(key);
+        else
+            s.insert(key, value);
+        return with(releaseRunner(id), QStringLiteral("setup"), QJsonArray{s});
+    };
+    const QList<QPair<QJsonObject, QString>> bad = {
+        {broken(QStringLiteral("no-apply"), QStringLiteral("apply"), QJsonValue::Undefined), QStringLiteral("setup[].apply is missing")},
+        {broken(QStringLiteral("odd-outcome"), QStringLiteral("apply"), command({}, {{QStringLiteral("0"), QStringLiteral("fine")}})), QStringLiteral("not an exit code and an outcome")},
+        {broken(QStringLiteral("odd-code"), QStringLiteral("apply"), command({}, {{QStringLiteral("zero"), QStringLiteral("done")}})), QStringLiteral("not an exit code and an outcome")},
+        {broken(QStringLiteral("no-codes"), QStringLiteral("apply"), QJsonObject{{QStringLiteral("args"), QJsonArray{}}}), QStringLiteral("setup[].apply.exitCodes is missing")},
+        {broken(QStringLiteral("outside"), QStringLiteral("program"), QStringLiteral("../other.exe")), QStringLiteral("setup[].program is outside the install")},
+        {broken(QStringLiteral("undo-unnamed"), QStringLiteral("undoAction"), QJsonValue::Undefined), QStringLiteral("names undo and undoAction together, or neither")},
+        {broken(QStringLiteral("new-elevate"), QStringLiteral("elevate"), QStringLiteral("sometimes")), QStringLiteral("setup[].elevate")},
+        {broken(QStringLiteral("no-action"), QStringLiteral("action"), QJsonValue::Undefined), QStringLiteral("setup[].action is missing")},
+        {with(releaseRunner(QStringLiteral("twice")), QStringLiteral("setup"), QJsonArray{step, step}), QStringLiteral("setup[].key is used by another step")},
+        {with(releaseRunner(QStringLiteral("keyless")), QStringLiteral("keys"), QJsonArray{QJsonObject{{QStringLiteral("action"), QStringLiteral("x")}}}), QStringLiteral("keys[].keys is missing")},
+    };
+    QJsonArray runners{entry};
+    for (const auto& [e, why] : bad)
+        runners << e;
+    const RunnerCatalog c = RunnerCatalog::parse(document(runners));
+    QVERIFY2(c.usable(), qPrintable(c.error));
+    QCOMPARE(c.runners.size(), 1);
+    QCOMPARE(c.skipped.size(), bad.size());
+    for (int i = 0; i < bad.size(); ++i)
+        QVERIFY2(c.skipped.at(i).contains(bad.at(i).second), qPrintable(c.skipped.at(i)));
+
+    using O = RunnerSpec::SetupStep::Outcome;
+    const RunnerSpec& r = c.runners.first();
+    QCOMPARE(r.setup.size(), 1);
+    const RunnerSpec::SetupStep& st = r.setup.first();
+    QCOMPARE(st.key, QStringLiteral("driverSetting"));
+    QCOMPARE(st.gpu, RunnerSpec::Vendor::Nvidia);
+    QCOMPARE(st.program, QStringLiteral("bin/setting.ps1"));
+    QCOMPARE(st.elevate, RunnerSpec::SetupStep::Elevate::Always);
+    QVERIFY(st.checkEveryPlay);
+    QVERIFY(st.check && st.undo);
+    QCOMPARE(st.check->args, QStringList{QStringLiteral("-Status")});
+    QCOMPARE(st.check->outcome(1), O::NotDone);
+    QCOMPARE(st.apply.outcome(2), O::NeedsAdmin);
+    QCOMPARE(st.apply.outcome(3), O::NotApplicable);
+    QCOMPARE(st.apply.outcome(7), O::Failed); // a code not listed
+    QCOMPARE(st.undoAction, QStringLiteral("Remove driver setting"));
+    QCOMPARE(r.keys.size(), 1);
+    QCOMPARE(r.keys.first().keys, QStringLiteral("F10"));
+    QCOMPARE(r.settings.first().runnerArguments, (QStringList{QStringLiteral("--budget"), QStringLiteral("{value}")}));
+    // the runner's own arguments go before the game's, whatever came first; at the end when there is no "--"
+    RunnerSpec withTitle = r;
+    withTitle.launchArgs = {QStringLiteral("run")};
+    RunnerSpec::Option intro;
+    intro.key = QStringLiteral("skipIntro");
+    intro.on = true;
+    intro.arguments = {QStringLiteral("--"), QStringLiteral("-skip")};
+    withTitle.options = {intro};
+    const QVariantMap chosen{{QStringLiteral("budget"), QStringLiteral("4096")}};
+    QCOMPARE(withTitle.runArguments({}, {}, chosen),
+             (QStringList{QStringLiteral("run"), QStringLiteral("--budget"), QStringLiteral("4096"), QStringLiteral("--"), QStringLiteral("-skip")}));
+    QCOMPARE(withTitle.runArguments({}, {{QStringLiteral("skipIntro"), false}}, chosen), (QStringList{QStringLiteral("run"), QStringLiteral("--budget"), QStringLiteral("4096")}));
+    QCOMPARE(withTitle.runArguments({}, {}, {}), (QStringList{QStringLiteral("run"), QStringLiteral("--"), QStringLiteral("-skip")}));
+
+    // the curated larp family: larp checks with its own nvprofile before every Play and runs it as
+    // administrator once it says so; GIMZZY's script checks with -Status and only works as administrator
+    const RunnerCatalog built = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    const auto find = [&built](const QString& id) -> const RunnerSpec* {
+        for (const RunnerSpec& s : built.runners) {
+            if (s.id == id)
+                return &s;
+        }
+        return nullptr;
+    };
+    const RunnerSpec* larp = find(QStringLiteral("larp"));
+    const RunnerSpec* gimzzy = find(QStringLiteral("larp-gimzzy"));
+    QVERIFY(larp && gimzzy);
+    QCOMPARE(larp->setup.size(), 1);
+    QCOMPARE(larp->setup.first().apply.args, QStringList{QStringLiteral("nvprofile")});
+    QCOMPARE(larp->setup.first().elevate, RunnerSpec::SetupStep::Elevate::NeedsAdmin);
+    QVERIFY(!larp->setup.first().check && !larp->setup.first().undo && larp->setup.first().checkEveryPlay);
+    QCOMPARE(larp->setup.first().apply.outcome(2), O::NeedsAdmin);
+    QCOMPARE(larp->setup.first().apply.outcome(3), O::NotApplicable);
+    QCOMPARE(gimzzy->setup.size(), 1);
+    QCOMPARE(gimzzy->setup.first().program, QStringLiteral("Gimzzy-Larp1/bin/nvidia-profile.ps1"));
+    QCOMPARE(gimzzy->setup.first().elevate, RunnerSpec::SetupStep::Elevate::Always);
+    QVERIFY(gimzzy->setup.first().check && gimzzy->setup.first().undo);
+    QCOMPARE(gimzzy->setup.first().undo->args, QStringList{QStringLiteral("-Remove")});
+    // larp (Community)'s nv-profile always exits 0 alone, so it has no check: its apply runs as administrator
+    // on the player's word, and its answer is kept
+    const RunnerSpec* community = find(QStringLiteral("larp-community"));
+    QVERIFY(community);
+    QCOMPARE(community->setup.size(), 1);
+    const RunnerSpec::SetupStep& heap = community->setup.first();
+    QCOMPARE(heap.apply.args, (QStringList{QStringLiteral("nv-profile"), QStringLiteral("--mb"), QStringLiteral("2048")}));
+    QCOMPARE(heap.elevate, RunnerSpec::SetupStep::Elevate::Always);
+    QCOMPARE(heap.gpu, RunnerSpec::Vendor::Nvidia);
+    QVERIFY(!heap.check && heap.undo && !heap.checkEveryPlay);
+    QCOMPARE(heap.undo->args, (QStringList{QStringLiteral("nv-profile"), QStringLiteral("--remove")}));
+    QCOMPARE(heap.apply.outcome(0), O::Done);
+    QCOMPARE(heap.apply.outcome(1), O::Failed);
+    QVERIFY(heap.program.isEmpty()); // its own Larp/bin/larp.exe
+    for (const RunnerSpec* spec : {larp, gimzzy}) {
+        QVERIFY(!spec->keys.isEmpty());
+        const auto budget = std::find_if(spec->settings.cbegin(), spec->settings.cend(), [](const RunnerSpec::Setting& s) { return s.key == QLatin1String("cardBudget"); });
+        QVERIFY(budget != spec->settings.cend());
+        QCOMPARE(budget->runnerArguments, (QStringList{QStringLiteral("--card-budget"), QStringLiteral("{value}")}));
+        QVERIFY(budget->arguments.isEmpty()); // an older launcher passes nothing for it
+        // it reaches larp before the game's own arguments
+        const QStringList args = spec->runArguments({{QStringLiteral("gameExe"), QStringLiteral("g.exe")}, {QStringLiteral("console"), QStringLiteral("series-s")}}, {},
+                                                    {{QStringLiteral("cardBudget"), QStringLiteral("6144")}});
+        QVERIFY2(args.indexOf(QStringLiteral("--card-budget")) >= 0 && args.indexOf(QStringLiteral("--card-budget")) < args.indexOf(QStringLiteral("--")), qPrintable(args.join(QLatin1Char(' '))));
+        QCOMPARE(args.at(args.indexOf(QStringLiteral("--card-budget")) + 1), QStringLiteral("6144"));
+        QCOMPARE(args.last(), QStringLiteral("-skipToIIS"));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestRunnerCatalog)

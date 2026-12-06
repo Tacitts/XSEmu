@@ -482,6 +482,47 @@ pub fn read_known(r: &mut Reader<'_>) -> Option<Known> {
     })
 }
 
+/// A bind's [`crate::xs::binder::Facts`].
+pub fn facts(w: &mut Writer, f: &crate::xs::binder::Facts) {
+    let crate::xs::binder::Facts { tables, resource_heap, static_tables, volatile, images_common, words, extents } = f;
+    w.list(tables, |w, &(slot, t)| {
+        w.u32(slot);
+        w.u64(t);
+    });
+    w.u64(*resource_heap);
+    w.list(static_tables, |w, &b| w.bool(b));
+    w.u8(u8::from(*volatile) | u8::from(*images_common) << 1);
+    w.list(words, |w, &(at, v)| {
+        w.u64(at);
+        w.u32(v);
+    });
+    w.list(extents, |w, &(at, bytes)| {
+        w.u64(at);
+        w.u64(bytes);
+    });
+}
+
+/// What [`facts`] wrote.
+pub fn read_facts(r: &mut Reader<'_>) -> Option<crate::xs::binder::Facts> {
+    let tables = r.list(12, |r| Some((r.u32()?, r.u64()?)))?;
+    let resource_heap = r.u64()?;
+    let static_tables = r.list(1, |r| r.bool())?;
+    let flags = r.u8().filter(|&bits| bits <= 3)?;
+    let words = r.list(12, |r| Some((r.u64()?, r.u32()?)))?;
+    let extents = r.list(16, |r| Some((r.u64()?, r.u64()?)))?;
+    let sorted = |v: &[u64]| v.windows(2).all(|p| p[0] < p[1]);
+    let at: (Vec<u64>, Vec<u64>) = (words.iter().map(|w| w.0).collect(), extents.iter().map(|e| e.0).collect());
+    (sorted(&at.0) && sorted(&at.1)).then_some(crate::xs::binder::Facts {
+        tables,
+        resource_heap,
+        static_tables,
+        volatile: flags & 1 != 0,
+        images_common: flags & 2 != 0,
+        words,
+        extents,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

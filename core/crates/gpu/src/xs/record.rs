@@ -1,7 +1,8 @@
 //! The pipeline record (L3, docs/core/ARCHITECTURE.md section 7): per title, each pipeline a run built, in the order its
 //! first draw or dispatch bound it, with everything its build translated (each program as its pipeline took it, the
-//! graphics state and the V# words the bind read), and each static sampler where the run placed it. `xsemu-core
-//! warm-up` builds from it outside the game, and the next run places the samplers where the record says before the
+//! graphics state, the shape the bind gave each program and what it read to give it), and each static sampler where the
+//! run placed it. `xsemu-core warm-up` builds from it outside the game, each shape derived again from what was read so a
+//! change in how the Core derives shapes leaves the record good, and the next run places the samplers where the record says before the
 //! title makes any, so a program translates to the same DXIL in both and every cache keyed on that DXIL hits.
 //!
 //! One file per title in the run's sandbox, only ever appended to: a frame per program, pipeline and sampler, each
@@ -16,7 +17,8 @@
 //!                    u8 whether it traces rays
 //!        2 pipeline: u64 its place in bind order (taken when the bind asks for its build, after every place the
 //!                    record held when the run opened it), u8 0 compute (program digest, threads) or 1 graphics (state, u8 serialized, stages and their
-//!                    program digests), then the shape: each program's known words
+//!                    program digests), then the shape: each program's known words, then (from runs that keep it) for
+//!                    each program whether its build was for none and what its bind read (`binder::Facts`)
 //!        3 sampler:  the S#'s 4 words and its sampler heap index
 //!        4 warmed:   a pipeline's digest (its frame's payload past its place) and the digest of the Core build, ray settings,
 //!                    adapter and driver a warm-up tried it for (built, kept or refused alike)
@@ -31,6 +33,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use xsemu_shader::container::NativeProgram;
+use xsemu_shader::container::native::RootParam;
 use xsemu_shader::dxil::md5::md5;
 use xsemu_shader::translate::{Attribute, Known};
 use xsemu_telemetry::Owner;
@@ -38,6 +41,7 @@ use xsemu_telemetry::alloc::owner_scope;
 
 use codec::{Reader, Writer};
 
+use super::binder::{Facts, Sought};
 use super::graphics::{Blend, Bytecode, DepthStencil, Face, Graphics, Rasterizer, Stage, TargetBlend};
 
 mod codec;
@@ -85,14 +89,41 @@ pub enum Of {
     },
 }
 
-/// A pipeline a run built, and the shape it was built for: each program's known words, in its order.
+/// A pipeline a run built, and the shape it was built for: each program's known words, in its order, and, where the
+/// run kept them, what each program's part of it was read from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pipeline {
     pub of: Of,
     pub shape: Vec<Known>,
+    /// One for each program, or none.
+    pub read: Vec<ReadFrom>,
+}
+
+/// What a bind read a program's part of a shape from, and whether the build was for none in its place instead (past
+/// the program's own shapes, `pipeline::PROGRAM_SHAPES`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadFrom {
+    pub facts: Facts,
+    pub none: bool,
 }
 
 impl Pipeline {
+    /// The shape a bind would give it now from what the bind that asked for its build read, its `programs`' root
+    /// layouts and analyses in order, each known run taking the next of the pipeline's as a bind's do; `None` where the
+    /// record kept only the shape.
+    pub fn derived<'a>(&self, programs: impl IntoIterator<Item = (&'a [RootParam], Sought<'a>)>) -> Option<Vec<Known>> {
+        let mut runs = Vec::new();
+        let shape: Vec<Known> = programs
+            .into_iter()
+            .zip(&self.read)
+            .map(|((layout, sought), r)| {
+                let known = r.facts.shape(layout, sought, &mut runs);
+                if r.none { Known::default() } else { known }
+            })
+            .collect();
+        (!self.read.is_empty() && shape.len() == self.read.len()).then_some(shape)
+    }
+
     /// Its programs' digests, in the order its shape holds them.
     pub fn programs(&self) -> Vec<Digest> {
         match &self.of {
@@ -330,6 +361,12 @@ fn pipeline_payload(order: u64, p: &Pipeline) -> Vec<u8> {
         }
     }
     w.list(&p.shape, codec::known);
+    if !p.read.is_empty() {
+        w.list(&p.read, |w, r| {
+            w.bool(r.none);
+            codec::facts(w, &r.facts);
+        });
+    }
     w.0
 }
 
@@ -350,7 +387,8 @@ fn read_pipeline(b: &[u8]) -> Option<Pipeline> {
         _ => return None,
     };
     let shape = r.list(9, codec::read_known)?;
-    r.done().then_some(Pipeline { of, shape })
+    let read = if r.done() { Vec::new() } else { r.list(26, |r| Some(ReadFrom { none: r.bool()?, facts: codec::read_facts(r)? }))? };
+    (r.done() && (read.is_empty() || read.len() == shape.len())).then_some(Pipeline { of, shape, read })
 }
 
 fn sampler_payload(words: &[u32; 4], index: u32) -> Vec<u8> {
@@ -645,7 +683,17 @@ pub fn host(identity: &[u8]) -> Digest {
 impl Record {
     /// Its pipelines no warm-up has tried for the Core build, adapter and driver `host` names.
     pub fn unwarmed(&self, host: &Digest) -> usize {
-        self.keys.iter().filter(|k| !self.warmed.contains(&(**k, *host))).count()
+        self.unwarmed_for(std::slice::from_ref(host))
+    }
+
+    /// Its pipelines no warm-up has tried for one or more of `hosts`.
+    pub fn unwarmed_for(&self, hosts: &[Digest]) -> usize {
+        self.keys.iter().filter(|k| hosts.iter().any(|h| !self.is_warmed(k, h))).count()
+    }
+
+    /// Whether a warm-up tried the pipeline of digest `pipeline` for `host`.
+    pub fn is_warmed(&self, pipeline: &Digest, host: &Digest) -> bool {
+        self.warmed.contains(&(*pipeline, *host))
     }
 }
 
@@ -762,8 +810,23 @@ mod tests {
             Pipeline {
                 of: Of::Graphics { g: a_graphics_state(), serialized: true, stages: vec![(Stage::Vertex, a), (Stage::Pixel, b)] },
                 shape: vec![known.clone(), Known::default()],
+                read: vec![
+                    ReadFrom {
+                        facts: Facts {
+                            tables: vec![(1, 0x2_0000_0040)],
+                            resource_heap: 0x3_0000_0000,
+                            static_tables: vec![false, true],
+                            volatile: true,
+                            images_common: false,
+                            words: vec![(0x2_0000_0048, 7), (0x2_0000_0054, 0x3004_DFAC)],
+                            extents: vec![(0x5_0000_0000, 0x1_0000)],
+                        },
+                        none: false,
+                    },
+                    ReadFrom { facts: Facts { images_common: true, ..Facts::default() }, none: true },
+                ],
             },
-            Pipeline { of: Of::Compute { program: b, threads: [64, 1, 1] }, shape: vec![] },
+            Pipeline { of: Of::Compute { program: b, threads: [64, 1, 1] }, shape: vec![], read: vec![] },
         ]
     }
 
@@ -787,6 +850,107 @@ mod tests {
         assert_eq!(record.pipelines, want, "in order, the root signature's address left out");
         assert_eq!(record.samplers, vec![([1, 2, 3, 4], 17)]);
         assert_eq!(record.unreadable, 0);
+    }
+
+    /// What a bind read, kept in the record, gives a warm-up the shapes the bind gave and so the keys its translations
+    /// were made under: two programs sharing the pipeline's known runs past their cap, V#s in a static table, in a
+    /// volatile one (guarded) and in no one run, T#s in a table and in the resource heap, an image pair and a table's
+    /// own run.
+    #[test]
+    fn a_warm_up_derives_from_the_record_the_shapes_and_keys_of_the_binds_that_recorded_them() {
+        use crate::xs::binder::{self, RootArgs, Roots, State};
+        use crate::xs::bindless::Directory;
+        use xsemu_shader::binding::KNOWN_RUNS;
+        use xsemu_shader::container::native::RootType;
+        use xsemu_shader::translate::ImagePair;
+
+        const P: u64 = 1 << 16;
+        let (table, volatile, heap) = (0x2000_0000u64, 0x2100_0000u64, 0x3000_0000u64);
+        let mut directory = Directory::new(8);
+        assert!(directory.map(0x1_0000_0000, 64 * P, 1, 2, 0));
+        assert!(directory.map(0x1_0100_0000, 2 * P, 3, 4, 0));
+        assert!(directory.map(table, P, 5, 6, 0));
+        let mut words = HashMap::new();
+        let mut put = |at: u64, v: &[u32]| v.iter().enumerate().for_each(|(i, &w)| _ = words.insert(at + 4 * i as u64, w));
+        for k in 0..40u32 {
+            put(table + 16 * u64::from(k), &[k * 0x1_0000, 1, 256, 3 << 28]);
+        }
+        put(table + 16 * 40, &[0, 1 | 4 << 16, 0x10_0000, 1 << 28]);
+        put(volatile, &[0, 0x101, 64, 3 << 28]);
+        put(table + 0x800, &[0, 0x49 << 20, 0, 0, 0, 0, 0, 0]);
+        put(heap + 0x40, &[0, 0x0D << 20, 0, 0, 0, 0, 0, 0]);
+        let read = |at: u64| words.get(&at).copied();
+
+        let param = |root, slot| RootParam { root, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: slot, slot };
+        let a_layout = [param(RootType::Table, 0), param(RootType::Table, 1), param(RootType::ResourceHeap, 2)];
+        let b_layout = [param(RootType::Table, 0)];
+        let a_places: Vec<BufferPlace> =
+            (0..=40).map(|k| BufferPlace { param: 0, offset: 16 * k }).chain([BufferPlace { param: 1, offset: 0 }]).collect();
+        let b_places = [BufferPlace { param: 0, offset: 16 }, BufferPlace { param: 0, offset: 32 }];
+        let pairs = [ImagePair { read: (0, 0x800), store: (2, 0x40) }];
+        let images = [(0, 0x800), (2, 0x40)];
+        let tables = [(0, 64, None)];
+        let a = Sought { places: &a_places, pairs: &pairs, images: &images, tables: &tables };
+        let b = Sought { places: &b_places, pairs: &[], images: &[], tables: &[] };
+
+        let mut args = RootArgs::default();
+        args.set_signature(1);
+        args.set_table(0, table);
+        args.set_table(1, volatile);
+        let roots = Roots { resource_heap: heap, ..Roots::default() };
+        let static_tables = [true, false, false];
+        let state = |images_common| State { args: &args, roots: &roots, static_tables: &static_tables, volatile: true, images_common };
+
+        let mut runs = Vec::new();
+        let mut bound = Vec::new();
+        let mut read_from = Vec::new();
+        for (layout, sought, common) in [(&a_layout[..], a, true), (&b_layout[..], b, false)] {
+            let run = |base: u64, bytes: u64, _| {
+                directory.run_covering(base, bytes)?;
+                (runs.len() < KNOWN_RUNS as usize).then(|| runs.push((base, bytes))).map(|()| runs.len() as u8 - 1)
+            };
+            bound.push(binder::shape(layout, sought, state(common), read, run, &mut Vec::new()));
+            let facts = binder::facts(layout, sought, state(common), read, |at| directory.run_extent(at));
+            read_from.push(ReadFrom { facts, none: false });
+        }
+        assert_eq!(runs.len(), KNOWN_RUNS as usize, "the runs ran out");
+        let [a_bound, b_bound] = &bound[..] else { unreachable!() };
+        assert_eq!((a_bound.buffer_word3.len(), a_bound.buffer_runs.len()), (42, 31), "one V# in no one run, the last past the runs");
+        assert_eq!((a_bound.buffer_guarded.len(), a_bound.image_classes.len(), a_bound.image_guarded.len()), (1, 2, 1));
+        assert_eq!(a_bound.table_runs, [(0, 0)]);
+        assert!(a_bound.images_apart && a_bound.images_common);
+        assert_eq!((b_bound.buffer_word3.len(), b_bound.buffer_runs.len()), (2, 0), "no runs left for the second program");
+
+        let (da, db) = ([1; 16], [2; 16]);
+        let recorded = Pipeline {
+            of: Of::Graphics { g: Graphics::default(), serialized: false, stages: vec![(Stage::Vertex, da), (Stage::Pixel, db)] },
+            shape: bound.clone(),
+            read: read_from,
+        };
+        let mut file = MAGIC.to_vec();
+        file.extend(frame(PIPELINE, &pipeline_payload(0, &recorded)));
+        let record = Record::parse(&file);
+        assert_eq!(record.pipelines, [recorded]);
+        let warmed = record.pipelines[0].derived([(&a_layout[..], a), (&b_layout[..], b)]).expect("the record kept what was read");
+        assert_eq!(warmed, bound);
+        let program = native(4);
+        for (w, k) in warmed.iter().zip(&bound) {
+            assert_eq!(xsemu_shader::cache::key(&program, None, &[], w), xsemu_shader::cache::key(&program, None, &[], k));
+        }
+    }
+
+    /// What a bind read can be the least a frame holds: no tables, words or runs, only the images' common case.
+    #[test]
+    fn a_pipeline_whose_bind_read_nothing_but_its_state_reads_back() {
+        let p = Pipeline {
+            of: Of::Compute { program: [3; 16], threads: [64, 1, 1] },
+            shape: vec![Known { images_common: true, ..Known::default() }],
+            read: vec![ReadFrom { facts: Facts { images_common: true, ..Facts::default() }, none: false }],
+        };
+        let mut file = MAGIC.to_vec();
+        file.extend(frame(PIPELINE, &pipeline_payload(0, &p)));
+        let record = Record::parse(&file);
+        assert_eq!((record.pipelines, record.unreadable), (vec![p], 0));
     }
 
     #[test]
@@ -837,6 +1001,24 @@ mod tests {
         file.extend(frame(WARMED, &[&record.keys[0][..], &this[..]].concat()));
         let record = Record::parse(&file);
         assert_eq!((record.unwarmed(&this), record.unwarmed(&other), record.unreadable), (1, 2, 0));
+    }
+
+    /// A pipeline is warmed for several hosts (a Core build, and a read-back under the executable's name) only once
+    /// a warm-up tried it for each.
+    #[test]
+    fn a_pipeline_is_warmed_for_several_hosts_only_once_tried_for_each() {
+        let mut file = MAGIC.to_vec();
+        for (order, p) in pipelines([1; 16], [2; 16]).iter().enumerate() {
+            file.extend(frame(PIPELINE, &pipeline_payload(order as u64, p)));
+        }
+        let (build, name) = (host(b"build"), host(b"read back under a name"));
+        let keys = Record::parse(&file).keys;
+        file.extend(frame(WARMED, &[&keys[0][..], &build[..]].concat()));
+        file.extend(frame(WARMED, &[&keys[1][..], &build[..]].concat()));
+        file.extend(frame(WARMED, &[&keys[1][..], &name[..]].concat()));
+        let record = Record::parse(&file);
+        assert_eq!((record.unwarmed_for(&[build, name]), record.unwarmed(&build), record.unwarmed(&name)), (1, 0, 1));
+        assert!(record.is_warmed(&keys[1], &name) && !record.is_warmed(&keys[0], &name));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 #include "core/Paths.h"
 #include "core/SaveArchive.h"
 #include "core/SaveImport.h"
+#include "core/SaveSync.h"
 #include "pages/settings/SettingsKit.h"
 #include "widgets/Badge.h"
 #include "widgets/Button.h"
@@ -288,6 +289,24 @@ void SavesPage::render(const QList<Inventory>& inventory)
         empty->setObjectName(QStringLiteral("savesNoGame"));
         m_rows->addWidget(empty);
         return;
+    }
+    if (const auto sync = SaveSync::last(*m_title, Paths::launcherDataDir())) {
+        const auto slot = [](const SaveSync::Outcome& o) { return o.display.isEmpty() ? o.container : QStringLiteral("%1 (%2)").arg(o.display, o.container); };
+        QStringList parts;
+        for (const SaveSync::Outcome& o : sync->copied)
+            parts << QStringLiteral("brought %1 over from %2%3").arg(slot(o), runnerName(o.from),
+                                                                     o.replaced ? QStringLiteral(", backing up the slot it replaced") : QString());
+        for (const SaveSync::Outcome& o : sync->kept)
+            parts << QStringLiteral("kept its own %1").arg(slot(o));
+        for (const SaveSync::Outcome& o : sync->deferred)
+            parts << QStringLiteral("left %1 for you to choose at Play (it changed in %2 too)").arg(slot(o), runnerName(o.from));
+        for (const QString& error : sync->errors)
+            parts << QStringLiteral("couldn't sync %1").arg(error);
+        if (!parts.isEmpty()) {
+            auto* note = new InfoNote(QStringLiteral("Automatic sync for %1, %2: %3.").arg(runnerName(sync->runner), when(sync->at), parts.join(QStringLiteral("; "))));
+            note->setObjectName(QStringLiteral("saveSyncNote"));
+            m_rows->addWidget(note);
+        }
     }
     for (const Inventory& runner : inventory) {
         const auto& target = runner.target;

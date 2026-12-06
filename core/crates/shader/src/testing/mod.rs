@@ -165,11 +165,28 @@ pub struct Pixels {
     /// With a console vertex program, one that loads [`draw::VERTICES`] and the attributes through its fetch from
     /// vertex buffers in the case's memory ([`draw::console_fetch`]).
     pub fetched: bool,
+    /// With a console vertex program, one its driver finalized, that loads [`draw::VERTICES`] and the attributes from
+    /// the vertex-buffer table itself and adds its base-vertex SGPR to its vertex index ([`draw::console_table`]).
+    pub table: bool,
+    /// The draw's first vertex: the vertex buffers hold the triangle from this vertex on.
+    pub first_vertex: u32,
     /// The attributes shaded flat (`SPI_PS_INPUT_CNTL.FLAT_SHADE`), a bit each.
     pub flat: u32,
     /// The attributes of two 16-bit halves a channel (`SPI_PS_INPUT_CNTL.FP16_INTERP_MODE`, both halves in one row), a
     /// bit each: each channel's fp32 value is the bits of its pair, the low half in its low 16 bits.
     pub fp16: u32,
+}
+
+impl Pixels {
+    /// The vertex buffers the console vertex program reads ([`draw::table_buffers`] or [`draw::fetch_buffers`]), if it
+    /// reads any.
+    pub fn vertex_buffers(&self) -> Vec<draw::VertexBuffer> {
+        match (self.table, self.fetched) {
+            (true, _) => draw::table_buffers(&self.attributes, self.first_vertex),
+            (false, true) => draw::fetch_buffers(&self.attributes, self.first_vertex),
+            (false, false) => Vec::new(),
+        }
+    }
 }
 
 impl Case {
@@ -268,20 +285,26 @@ impl Case {
         (known, runs)
     }
 
-    /// The console vertex program a pixel case is drawn with, if any: [`draw::console_cover`] or
-    /// [`draw::console_fetch`] with each attribute `param<k>` at its own row `k`.
+    /// The console vertex program a pixel case is drawn with, if any: [`draw::console_cover`], [`draw::console_fetch`]
+    /// or [`draw::console_table`], with each attribute `param<k>` at its own row `k`.
     pub fn vertex(&self) -> Option<NativeProgram> {
         let px = self.pixel.as_ref()?;
         let wave = px.console_vertex?;
         let n = px.attributes.len() as u8;
         let outputs =
             (0..n).map(|k| VsOutput { usage: Usage::Generic, row: k, param: k, per_primitive: false, fp16: false, pack2: false }).collect();
-        let (inputs, code) = match px.fetched {
-            true => {
+        let (inputs, code) = match (px.table, px.fetched) {
+            (true, _) => (Vec::new(), draw::console_table(px.attributes.len())),
+            (false, true) => {
                 let inputs = (0..=n).map(|k| VsInput { usage: Usage::Generic, row: k, mask: 0xF, vgpr: 4 + 4 * k }).collect();
                 (inputs, draw::console_fetch(px.attributes.len()))
             }
-            false => (Vec::new(), draw::console_cover(&px.attributes)),
+            (false, false) => (Vec::new(), draw::console_cover(&px.attributes)),
+        };
+        let param = |root, user_data, sgprs| RootParam { root, table_offset_dwords: 0, sgprs, base_register: 0, user_data, slot: 0 };
+        let layout = match px.table {
+            true => vec![param(RootType::VertexBuffers, 0, 2), param(RootType::BaseVertex, 2, 1)],
+            false => Vec::new(),
         };
         Some(NativeProgram {
             stage: HwStage::Vs,
@@ -289,7 +312,7 @@ impl Case {
             vgprs: 256,
             sgprs: 106,
             lds_bytes: 0,
-            layout: Vec::new(),
+            layout,
             used: Vec::new(),
             io: StageIo::Vs { inputs, outputs, clip_cntl: None },
             code,
@@ -314,7 +337,7 @@ impl Case {
         };
         let elements = (0..inputs.len() as u32).map(|k| if k == 0 { element("POSITION", 0, 0) } else { element("TEXCOORD", k - 1, k) });
         let signature = crate::container::Signature { elements: elements.collect() };
-        let fetched = self.pixel.as_ref().is_some_and(|px| px.fetched);
+        let fetched = self.pixel.as_ref().is_some_and(|px| px.fetched && !px.table);
         let layout = if fetched { draw::fetch_layout(outputs.len()) } else { Vec::new() };
         Some(crate::translate::attributes(&signature, inputs, &layout).and_then(|attributes| {
             let params: Vec<(u8, u8)> = outputs.iter().map(|o| (o.param, o.row)).collect();
@@ -322,12 +345,9 @@ impl Case {
         }))
     }
 
-    /// The V#s of the vertex buffers [`Case::vertex`]'s fetch reads, one per input-assembler slot.
+    /// The V#s of the vertex buffers [`Case::vertex`] reads, one per input-assembler slot.
     pub fn vertex_buffers(&self) -> Vec<[u32; 4]> {
-        match &self.pixel {
-            Some(px) if px.fetched => draw::fetch_buffers(&px.attributes).into_iter().map(|b| b.v).collect(),
-            _ => Vec::new(),
-        }
+        self.pixel.as_ref().map_or(Vec::new(), |px| px.vertex_buffers().into_iter().map(|b| b.v).collect())
     }
 
     pub fn layout(&self) -> Option<Layout> {
@@ -3200,19 +3220,32 @@ fn half_interpolation() -> Vec<Case> {
 /// wave is the host's). The barycentrics and the fixed-point position are seeded, and checked against the triangle's.
 /// Drawn with the host's vertex shader, a console vertex program of the other wave size, and console vertex programs
 /// of both sizes that load the vertices and attributes through their fetch from vertex buffers, with the second
-/// attribute shaded flat (the provoking vertex's at all three).
+/// attribute shaded flat (the provoking vertex's at all three). With a first vertex of 3, drawn again with the console
+/// vertex program of the other size, with one of 64 lanes through its fetch, and with ones of both sizes that read the
+/// vertex-buffer table themselves as the driver finalizes them: each finds the triangle from vertex 3 on.
 fn interpolation() -> Vec<Case> {
     use Operand::*;
     let attributes = vec![
         [[1.0, 2.0, -3.0, 0.25], [5.0, -6.0, 7.5, 8.0], [-9.0, 10.0, 11.0, -12.5]],
         [[0.5, 100.0, 3.0, -1.0], [2.5, 50.0, -3.0, 1.0], [4.5, 25.0, 9.0, 0.0]],
     ];
-    let vertices = [(None, false), (Some(Wave::W64), false), (Some(Wave::W32), false), (Some(Wave::W64), true), (Some(Wave::W32), true)];
+    let vertices = [
+        (None, false, false, 0),
+        (Some(Wave::W64), false, false, 0),
+        (Some(Wave::W32), false, false, 0),
+        (Some(Wave::W64), true, false, 0),
+        (Some(Wave::W32), true, false, 0),
+        (Some(Wave::W64), false, false, 3),
+        (Some(Wave::W32), false, false, 3),
+        (Some(Wave::W64), true, false, 3),
+        (Some(Wave::W64), false, true, 3),
+        (Some(Wave::W32), false, true, 3),
+    ];
     [Wave::W32, Wave::W64]
         .into_iter()
-        .flat_map(|wave| vertices.map(|(vs, fetched)| (wave, vs, fetched)))
-        .filter(|&(wave, vs, fetched)| fetched || vs != Some(wave))
-        .map(|(wave, console_vertex, fetched)| {
+        .flat_map(|wave| vertices.map(|(vs, fetched, table, first)| (wave, vs, fetched, table, first)))
+        .filter(|&(wave, vs, fetched, table, _)| fetched || table || vs != Some(wave))
+        .map(|(wave, console_vertex, fetched, table, first_vertex)| {
             let mut a = Asm::new();
             let interp = |a: &mut Asm, name: &str, vdst, vsrc, attr, chan| {
                 a.inst(op(name), Fields::Vintrp { vdst, vsrc, attr, chan });
@@ -3230,20 +3263,29 @@ fn interpolation() -> Vec<Case> {
                 interp(&mut a, "v_interp_mov_f32", 16 + k as u8, param, 1, (k + 1) as u8);
             }
             let dump: Vec<Operand> = (0..5).chain(8..19).map(Vgpr).collect();
+            let pixel = Pixels {
+                input_addr: 1 << 1 | 1 << 5 | 1 << 15,
+                attributes: attributes.clone(),
+                seeded: (0..5).collect(),
+                console_vertex,
+                fetched,
+                table,
+                first_vertex,
+                flat: if fetched || table { 0b10 } else { 0 },
+                ..Default::default()
+            };
+            let memory = pixel.vertex_buffers().into_iter().map(|b| (b.address, b.bytes)).collect();
+            let how = match (fetched, table) {
+                (true, _) => "-fetched",
+                (_, true) => "-table",
+                _ => "",
+            };
+            let first = if first_vertex == 0 { String::new() } else { format!("-first{first_vertex}") };
             Case {
-                pixel: Some(Pixels {
-                    input_addr: 1 << 1 | 1 << 5 | 1 << 15,
-                    attributes: attributes.clone(),
-                    seeded: (0..5).collect(),
-                    console_vertex,
-                    fetched,
-                    flat: if fetched { 0b10 } else { 0 },
-                    ..Default::default()
-                }),
-                name: match (console_vertex, fetched) {
-                    (Some(vs), true) => format!("interpolation-{}-vs{}-fetched", wave.lanes(), vs.lanes()),
-                    (Some(vs), false) => format!("interpolation-{}-vs{}", wave.lanes(), vs.lanes()),
-                    (None, _) => format!("interpolation-{}", wave.lanes()),
+                pixel: Some(pixel),
+                name: match console_vertex {
+                    Some(vs) => format!("interpolation-{}-vs{}{how}{first}", wave.lanes(), vs.lanes()),
+                    None => format!("interpolation-{}", wave.lanes()),
                 },
                 code: a.finish(),
                 wave,
@@ -3252,11 +3294,7 @@ fn interpolation() -> Vec<Case> {
                 user_data: Vec::new(),
                 floats: dump.iter().map(|o| matches!(o, Vgpr(8..=18))).collect(),
                 dump,
-                memory: if fetched {
-                    draw::fetch_buffers(&attributes).into_iter().map(|b| (b.address, b.bytes)).collect()
-                } else {
-                    Vec::new()
-                },
+                memory,
                 images: Vec::new(),
             }
         })

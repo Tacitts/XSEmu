@@ -574,7 +574,6 @@ mod resources {
         use crate::xs::pipeline::PipelineState;
         use crate::xs::pipeline_stats::STATS;
         use std::sync::atomic::Ordering;
-        use xsemu_shader::translate::Known;
 
         let Some(d) = title_device() else { return };
         // SAFETY: the title's device is ours.
@@ -588,15 +587,15 @@ mod resources {
         let pso = PipelineState::pending_for_tests(device, host, false);
         let skipped = STATS.skipped.load(Ordering::Relaxed);
         let started = std::time::Instant::now();
-        assert_eq!(pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0), Some(COMPILING));
+        assert_eq!(pso.bind(&crate::xs::pipeline::read_none, &std::cell::Cell::new(None)).err().map(|e| e.0), Some(COMPILING));
         assert!(started.elapsed() < Duration::from_secs(5), "not waited for");
         assert!(STATS.skipped.load(Ordering::Relaxed) > skipped, "counted");
         go.send(()).unwrap();
-        while pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0) == Some(COMPILING) {
+        while pso.bind(&crate::xs::pipeline::read_none, &std::cell::Cell::new(None)).err().map(|e| e.0) == Some(COMPILING) {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(
-            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0),
+            pso.bind(&crate::xs::pipeline::read_none, &std::cell::Cell::new(None)).err().map(|e| e.0),
             Some(E_FAIL),
             "the host's answer once compiled"
         );
@@ -625,7 +624,7 @@ mod resources {
         assert!(pso.may_issue(true), "a bind that waits runs it");
         go.send(()).unwrap();
         let done = std::time::Instant::now();
-        while pso.bind(&|_, _| xsemu_shader::translate::Known::default(), &std::cell::Cell::new(true)).is_ok()
+        while pso.bind(&crate::xs::pipeline::read_none, &std::cell::Cell::new(Some(crate::xs::compile::Level::feeds(0)))).is_ok()
             && done.elapsed() < Duration::from_secs(5)
         {}
         assert!(!pso.may_issue(false), "a failed compile runs nothing");
@@ -641,7 +640,6 @@ mod resources {
         use crate::xs::compile::{Need, Pending};
         use crate::xs::device::Device;
         use crate::xs::pipeline::PipelineState;
-        use xsemu_shader::translate::Known;
 
         let Some(d) = title_device() else { return };
         // SAFETY: the title's device is ours.
@@ -659,7 +657,7 @@ mod resources {
         })
         .unwrap();
         assert_eq!(
-            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0),
+            pso.bind(&crate::xs::pipeline::read_none, &std::cell::Cell::new(None)).err().map(|e| e.0),
             Some(E_FAIL),
             "the host's answer, waited for"
         );
@@ -674,7 +672,6 @@ mod resources {
         use crate::xs::compile::{Need, Pending};
         use crate::xs::device::Device;
         use crate::xs::pipeline::PipelineState;
-        use xsemu_shader::translate::Known;
 
         let Some(d) = title_device() else { return };
         // SAFETY: the title's device is ours.
@@ -692,7 +689,7 @@ mod resources {
         })
         .unwrap();
         assert_eq!(
-            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(true)).err().map(|e| e.0),
+            pso.bind(&crate::xs::pipeline::read_none, &std::cell::Cell::new(Some(crate::xs::compile::Level::feeds(0)))).err().map(|e| e.0),
             Some(E_FAIL),
             "the host's answer, waited for"
         );

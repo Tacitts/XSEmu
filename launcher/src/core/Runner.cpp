@@ -246,6 +246,18 @@ QStringList RunnerSpec::runArguments(const QList<QPair<QString, QString>>& token
         values << qMakePair(QStringLiteral("value"), value);
         out << expand(s.arguments, values);
     }
+    QStringList runner;
+    for (const Setting& s : settings) {
+        const QString value = settingValue(s, overrides);
+        if (s.runnerArguments.isEmpty() || value.isEmpty())
+            continue;
+        QList<QPair<QString, QString>> values = tokens;
+        values << qMakePair(QStringLiteral("value"), value);
+        runner << expand(s.runnerArguments, values);
+    }
+    const qsizetype title = out.indexOf(QStringLiteral("--"));
+    for (qsizetype i = 0; i < runner.size(); ++i)
+        out.insert(title < 0 ? out.size() : title + i, runner.at(i));
     return out;
 }
 

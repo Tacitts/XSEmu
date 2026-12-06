@@ -68,6 +68,22 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "telemetry.memory_spans",
+        group: "Telemetry",
+        label: "Memory in the Core's ranges",
+        help: "Walks every range the Core holds private memory in (xmem's reservations and pools, its regions, the D3D12 buffers it maps) for its committed private bytes, and writes them per owner, with the five ranges holding the most, beside the memory books at each grab and when the run stops: where the books' unnamed RAM sits. A diagnostic: each walk queries every view in the ranges.",
+        kind: Kind::Bool { default: false },
+        apply: Apply::Restart,
+    },
+    Def {
+        id: "warmup.restart_mb",
+        group: "Warm-up",
+        label: "New process every",
+        help: "Warm-up builds in processes of its own, starting the next where the last stopped each time the host's heaps grow this much past what they were once that process had settled: the driver keeps memory for every pipeline it refuses for lack of it, for the life of the process. 0 builds in one process.",
+        kind: Kind::Int { min: 0, max: 65536, default: 4096, unit: "MB" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "telemetry.grab",
         group: "Telemetry",
         label: "Frame grabs",

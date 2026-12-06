@@ -1,9 +1,12 @@
 #include "RunsWithPicker.h"
 
+#include "shell/LaunchErrors.h"
+
 #include "RunnerUi.h"
 #include "app/Services.h"
 #include "core/HardwareInfo.h"
 #include "core/LaunchConfig.h"
+#include "shell/LaunchErrors.h"
 #include "widgets/Badge.h"
 #include "widgets/Button.h"
 #include "widgets/Card.h"
@@ -429,6 +432,8 @@ void RunsWithSelector::openPicker()
             else
                 m_s.settings.setGameOverride(titleId, QStringLiteral("runner"), id);
             pop->close();
+            if (!m_s.emulator.isActive())
+                LaunchErrors::syncSaves(window(), m_s, m_game, {});
         };
         auto install = [this, pop, win, id] {
             pop->close();
