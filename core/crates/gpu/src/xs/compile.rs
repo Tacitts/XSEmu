@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
-use xsemu_telemetry::thread::{Role, spawn};
+use xsemu_telemetry::thread::{Role, spawn_with_stack};
 
 use super::pipeline_stats::STATS;
 
@@ -599,7 +599,7 @@ impl Pool {
         while q.threads < q.target {
             let k = q.started;
             q.started += 1;
-            match spawn(&format!("{}-{k}", self.name), Role::ShaderCompile, || self.run()) {
+            match spawn_with_stack(&format!("{}-{k}", self.name), Role::ShaderCompile, Some(stack_bytes()), || self.run()) {
                 Ok(_) => q.threads += 1,
                 Err(e) => {
                     eprintln!("xsemu-core: gpu.compile_threads: a compile thread didn't start: {e}");
@@ -866,6 +866,26 @@ fn below_normal() {
 }
 
 static CONFIGURED: AtomicUsize = AtomicUsize::new(0);
+static STACK_MB: AtomicUsize = AtomicUsize::new(64);
+
+/// Sets `gpu.compile_stack_mb`: the stack each compile thread started from now on reserves.
+pub fn set_stack_mb(mb: usize) {
+    STACK_MB.store(mb.max(2), Ordering::Relaxed);
+}
+
+/// The bytes of stack a compile thread reserves (`gpu.compile_stack_mb`), committed only as a compile touches them.
+pub fn stack_bytes() -> usize {
+    STACK_MB.load(Ordering::Relaxed) << 20
+}
+
+/// The bytes of stack the calling thread reserved.
+#[cfg(windows)]
+pub fn this_thread_stack() -> usize {
+    let (mut low, mut high) = (0usize, 0usize);
+    // SAFETY: two out pointers of ours.
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
+    high - low
+}
 static POOL: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS_CONFIGURED: AtomicUsize = AtomicUsize::new(0);
@@ -1022,6 +1042,17 @@ mod tests {
 
     fn gate_state() -> std::sync::MutexGuard<'static, ()> {
         GATE_STATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compile_threads_reserve_the_stack_the_setting_asks_for() {
+        assert_eq!(
+            *Pending::make_with(true, Need::Ahead, this_thread_stack).get(),
+            stack_bytes(),
+            "the stack the queue looks refusals up under"
+        );
+        assert_eq!(stack_bytes(), 64 << 20, "64 MB unless gpu.compile_stack_mb says otherwise");
     }
 
     #[test]
