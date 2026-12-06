@@ -180,15 +180,17 @@ impl HostBarriers {
         }
     }
 
-    /// Every host barrier, in order, for `gpu.frame_diag`.
-    pub(super) fn all(&self) -> Vec<&D3D12_RESOURCE_BARRIER> {
-        self.steps
-            .iter()
-            .flat_map(|s| match s {
-                Step::Barriers(run) => run.iter().collect(),
-                Step::Copy(_) => Vec::new(),
-            })
-            .collect()
+    /// Every host barrier, in order, and the resources the steps copy between, for `gpu.frame_diag`.
+    pub(super) fn all(&self) -> (Vec<&D3D12_RESOURCE_BARRIER>, Vec<usize>) {
+        let mut barriers = Vec::new();
+        let mut copied = Vec::new();
+        for s in &self.steps {
+            match s {
+                Step::Barriers(run) => barriers.extend(run.iter()),
+                Step::Copy(c) => copied.extend([c.to.as_raw() as usize, c.from.as_raw() as usize]),
+            }
+        }
+        (barriers, copied)
     }
 
     /// Records them on `l`, then under `gpu.frame_diag` copies each texture they move out of a write state, for the
@@ -196,7 +198,8 @@ impl HostBarriers {
     pub(super) fn record_for(&self, l: &ID3D12GraphicsCommandList, rec: &super::list::Recorder) {
         self.record(l);
         if super::frame_diag::recording() {
-            super::frame_diag::after_barriers(&rec.device().inner.gpu.device, l, rec as *const _ as usize, &self.all());
+            let (barriers, copied) = self.all();
+            super::frame_diag::after_barriers(&rec.device().inner.gpu.device, l, rec as *const _ as usize, &barriers, &copied);
         }
     }
 

@@ -135,6 +135,7 @@ impl Recorder {
             eprintln!("xsemu-core: d3d12_xs: a {} list was reset while still open; its open work is dropped", self.kind.label());
         }
         *r = Recording::default();
+        super::frame_diag::reset(self as *const _ as usize);
         match Segment::open(&self.device, self.kind, &allocator.inner.host) {
             Ok(s) => {
                 if super::probe::target().is_some() {

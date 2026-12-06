@@ -637,12 +637,12 @@ unsafe extern "system" fn present_x(p: This, count: u32, planes: *const PlanePar
         let value = q.presents.fetch_add(1, Ordering::AcqRel) + 1;
         PRESENTS.fetch_add(1, Ordering::Relaxed);
         let fence = q.present_fence.clone();
-        if super::frame_diag::armed() {
-            let resources: Vec<&windows::Win32::Graphics::Direct3D12::ID3D12Resource> = planes.iter().map(|p| &p.resource).collect();
+        let diagnosed: Option<Vec<_>> = super::frame_diag::armed().then(|| planes.iter().map(|p| p.resource.clone()).collect());
+        frames.presented(token, called);
+        q.send(Op::Present(ScreenFrame { token, planes, fence: fence.clone(), value }, q.device.clone()));
+        if let Some(resources) = diagnosed {
             super::frame_diag::present(&q.device.inner.gpu.device, p as usize, &resources, &fence, value);
         }
-        frames.presented(token, called);
-        q.send(Op::Present(ScreenFrame { token, planes, fence, value }, q.device.clone()));
         super::activity::add(super::activity::Count::Present, 1);
         S_OK
     })();

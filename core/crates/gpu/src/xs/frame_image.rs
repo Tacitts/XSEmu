@@ -1,4 +1,4 @@
-//! \`gpu.frame_diag\`'s pictures, plain Rust: a texture's bytes read back from the host, in its copy footprint's
+//! `gpu.frame_diag`'s pictures, plain Rust: a texture's bytes read back from the host, in its copy footprint's
 //! format, summed up per channel (min, max, mean, NaNs) and shrunk to a thumbnail, written as a PNG. A float or
 //! integer picture is scaled by its own largest colour value so a dark or HDR one still shows; a depth picture is
 //! stretched between its own min and max. Every format the frame's targets use in practice is read; any other is
@@ -7,11 +7,11 @@
 /// How a footprint format's texels read: the channels each holds and how each channel's bits become a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
-    /// \`n\` channels of \`bits\` each, as unsigned normalized values.
+    /// `n` channels of `bits` each, as unsigned normalized values.
     Unorm { n: u8, bits: u8 },
-    /// \`n\` channels of \`bits\` each, as unsigned integers.
+    /// `n` channels of `bits` each, as unsigned integers.
     Uint { n: u8, bits: u8 },
-    /// \`n\` IEEE channels, 16 or 32 bits each.
+    /// `n` IEEE channels, 16 or 32 bits each.
     Float { n: u8, bits: u8 },
     /// R10G10B10A2.
     Rgb10A2 { uint: bool },
@@ -143,7 +143,7 @@ pub fn half(h: u16) -> f32 {
     }
 }
 
-/// An unsigned float of 5 exponent bits and \`mantissa\` bits (R11G11B10's).
+/// An unsigned float of 5 exponent bits and `mantissa` bits (R11G11B10's).
 fn small_float(v: u32, mantissa: u32) -> f32 {
     let e = (v >> mantissa) as i32;
     let m = (v & ((1 << mantissa) - 1)) as f32 / (1u32 << mantissa) as f32;
@@ -170,7 +170,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// One line: \`min/max/mean\` of each channel the format has, zero and NaN counts.
+    /// One line: `min/max/mean` of each channel the format has, zero and NaN counts.
     pub fn line(&self) -> String {
         let names = ["r", "g", "b", "a"];
         let mut s = String::new();
@@ -181,13 +181,13 @@ impl Summary {
         s + &format!("(min/max/mean); {zero:.1}% zero, {} not finite, {} texels", self.not_finite, self.texels)
     }
 
-    /// Whether the picture is black: every colour channel at most \`1/255\`.
+    /// Whether the picture is black: every colour channel at most `1/255`.
     pub fn black(&self) -> bool {
         self.max.iter().take(self.channels.min(3)).all(|&v| v <= 1.0 / 255.0)
     }
 }
 
-/// A picture read back: \`rows\` rows of \`width\` texels, each row \`pitch\` bytes apart.
+/// A picture read back: `rows` rows of `width` texels, each row `pitch` bytes apart.
 pub struct Picture<'a> {
     pub layout: Layout,
     pub bytes: &'a [u8],
@@ -204,7 +204,7 @@ impl Picture<'_> {
         self.bytes.get(at..at + self.layout.bytes()).map(|t| self.layout.read(t))
     }
 
-    /// The summary over every texel, none when the bytes are short of \`height\` rows.
+    /// The summary over every texel, none when the bytes are short of `height` rows.
     pub fn summary(&self) -> Option<Summary> {
         let row = self.width as usize * self.layout.bytes();
         if self.height == 0 || self.width == 0 || self.bytes.len() < (self.height as usize - 1) * self.pitch + row {
@@ -246,7 +246,7 @@ impl Picture<'_> {
         })
     }
 
-    /// An RGBA8 thumbnail at most \`largest\` texels on its longer side, sampled nearest, with its size.
+    /// An RGBA8 thumbnail at most `largest` texels on its longer side, sampled nearest, with its size.
     pub fn thumbnail(&self, summary: &Summary, largest: u32) -> (u32, u32, Vec<u8>) {
         let step = self.width.max(self.height).div_ceil(largest.max(1)).max(1);
         let (w, h) = (self.width.div_ceil(step), self.height.div_ceil(step));
@@ -272,7 +272,7 @@ impl Picture<'_> {
     }
 }
 
-/// An 8-bit RGB PNG of RGBA rows, none when \`rgba\` isn't \`width\` × \`height\` pixels.
+/// An 8-bit RGB PNG of RGBA rows, none when `rgba` isn't `width` × `height` pixels.
 pub fn png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let row = width as usize * 4;
     if width == 0 || height == 0 || rgba.len() != row * height as usize {

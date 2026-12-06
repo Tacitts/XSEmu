@@ -1,13 +1,13 @@
-//! \`gpu.frame_diag\` (diagnostics, off by default): what one frame the title presents is made of, at chosen times.
-//! From the first present at or after \`gpu.frame_diag_at\` seconds to the next present on that queue, every draw and
+//! `gpu.frame_diag` (diagnostics, off by default): what one frame the title presents is made of, at chosen times.
+//! From the first present at or after `gpu.frame_diag_at` seconds to the next present on that queue, every draw and
 //! dispatch the title records is logged with its list, its programs, its render and depth targets and whether it ran,
-//! was skipped while its pipeline compiles, was skipped because it traces rays with \`gpu.raytracing\` off, or was
-//! dropped (and why); every clear, PIX event and \`ExecuteCommandLists\` with it. Each texture a barrier moves out of a
+//! was skipped while its pipeline compiles, was skipped because it traces rays with `gpu.raytracing` off, or was
+//! dropped (and why); every clear, PIX event and `ExecuteCommandLists` with it. Each texture a barrier moves out of a
 //! write state (render target, unordered access, depth write, copy or resolve destination) is copied at that point in
 //! its list, where its state is the barrier's after state, into a readback buffer; the presented planes are copied
 //! once the queue's work before the present is done. A thread of its own then writes each as a thumbnail PNG with
-//! min, max and mean per channel into \`xsemu-frame-diag/frame-<n>/\` in the sandbox, and \`frame.txt\` walks the
-//! frame list by list. Repeats every \`gpu.frame_diag_every\` seconds, \`gpu.frame_diag_count\` frames in all.
+//! min, max and mean per channel into `xsemu-frame-diag/frame-<n>/` in the sandbox, and `frame.txt` walks the
+//! frame list by list. Repeats every `gpu.frame_diag_every` seconds, `gpu.frame_diag_count` frames in all.
 
 use std::fmt::Write as _;
 use std::mem::ManuallyDrop;
@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
-use xsemu_telemetry::Owner;
 use xsemu_telemetry::alloc::owner_scope;
 use xsemu_telemetry::thread::{Role, spawn};
+use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use super::com::Hresult;
 use super::frame_image::{Layout, Picture, pix_text, png};
@@ -66,11 +66,13 @@ enum Event {
     Pix { list: usize, begin: Option<bool>, text: String },
     Snap { list: usize, index: usize },
     Execute { queue: usize, kind: &'static str, lists: Vec<usize> },
+    Reset { list: usize },
 }
 
 struct Copy {
     resource: usize,
     buffer: ID3D12Resource,
+    _charge: Charge,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     bytes: u64,
     format: u32,
@@ -102,7 +104,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Diag>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Turns the diagnosis on (\`at\` seconds from now, \`count\` frames \`every\` seconds apart) into \`folder\`, or off.
+/// Turns the diagnosis on (`at` seconds from now, `count` frames `every` seconds apart) into `folder`, or off.
 pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32) {
     let _scope = owner_scope(Owner::Telemetry);
     let mut s = lock();
@@ -145,7 +147,7 @@ fn push(c: &mut Capture, e: Event) {
     }
 }
 
-/// A draw or dispatch the list \`list\` recorded, or didn't, with its programs and targets.
+/// A draw or dispatch the list `list` recorded, or didn't, with its programs and targets.
 pub fn call(
     list: usize,
     kind: &'static str,
@@ -163,14 +165,14 @@ pub fn call(
     with_capture(|c| push(c, Event::Call { list, kind, outcome, programs, targets, depth }));
 }
 
-/// A clear of \`resource\`'s view.
+/// A clear of `resource`'s view.
 pub fn clear(list: usize, what: &'static str, resource: usize, value: [f32; 4]) {
     if recording() {
         with_capture(|c| push(c, Event::Clear { list, what, resource, value }));
     }
 }
 
-/// A PIX event begun (\`Some(true)\`), ended (\`Some(false)\`) or a marker (\`None\`), with its payload.
+/// A PIX event begun (`Some(true)`), ended (`Some(false)`) or a marker (`None`), with its payload.
 pub fn pix(list: usize, begin: Option<bool>, payload: &[u8]) {
     if recording() {
         let text = pix_text(payload);
@@ -178,7 +180,14 @@ pub fn pix(list: usize, begin: Option<bool>, payload: &[u8]) {
     }
 }
 
-/// \`ExecuteCommandLists\` on a queue.
+/// A list reset for a new recording: its events after this are another recording's.
+pub fn reset(list: usize) {
+    if recording() {
+        with_capture(|c| push(c, Event::Reset { list }));
+    }
+}
+
+/// `ExecuteCommandLists` on a queue.
 pub fn execute(queue: usize, kind: &'static str, lists: Vec<usize>) {
     if recording() {
         with_capture(|c| push(c, Event::Execute { queue, kind, lists }));
@@ -191,7 +200,7 @@ fn transition(r: &ID3D12Resource, before: i32, after: i32) -> D3D12_RESOURCE_BAR
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
             Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-                // SAFETY: a bitwise copy without AddRef, used while \`r\` lives and never dropped as an owner.
+                // SAFETY: a bitwise copy without AddRef, used while `r` lives and never dropped as an owner.
                 pResource: unsafe { std::mem::transmute_copy(r) },
                 Subresource: 0,
                 StateBefore: D3D12_RESOURCE_STATES(before),
@@ -201,7 +210,7 @@ fn transition(r: &ID3D12Resource, before: i32, after: i32) -> D3D12_RESOURCE_BAR
     }
 }
 
-/// A readback buffer for \`r\`'s first subresource, its first and last words set to [\`SENTINEL\`].
+/// A readback buffer for `r`'s first subresource, its first and last words set to [`SENTINEL`].
 fn readback(
     device: &ID3D12Device,
     r: &ID3D12Resource,
@@ -215,13 +224,13 @@ fn readback(
     let mut total = 0u64;
     // SAFETY: a valid description and out pointers.
     unsafe { device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total)) };
-    if total == 0 || total == u64::MAX {
-        return Err(format!("no copyable footprint (format {})", desc.Format.0));
+    if total < 8 || total == u64::MAX {
+        return Err(format!("no copyable footprint of 8 bytes or more (format {}, {total} bytes)", desc.Format.0));
     }
     let buffer = crate::d3d::buffer(device, D3D12_HEAP_TYPE_READBACK, total, D3D12_RESOURCE_STATE_COPY_DEST)
         .map_err(|e| format!("no readback buffer: {e}"))?;
     let mut p = std::ptr::null_mut();
-    // SAFETY: a readback buffer of \`total\` bytes, mapped, written at both ends and unmapped.
+    // SAFETY: a readback buffer of `total` bytes, mapped, written at both ends and unmapped.
     unsafe {
         if buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut p)).is_ok() && !p.is_null() {
             let words = p.cast::<u32>();
@@ -255,21 +264,51 @@ fn is_depth(format: DXGI_FORMAT) -> bool {
     matches!(format.0, 19 | 20 | 21 | 39 | 40 | 44 | 45 | 46 | 55)
 }
 
-/// After the host barriers \`l\` just recorded for list \`list\`: each texture one moved out of a write state, whole
+/// After the host barriers `l` just recorded for list `list`: each texture one moved out of a write state, whole
 /// or its first subresource, copied at this point.
-pub fn after_barriers(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, barriers: &[&D3D12_RESOURCE_BARRIER]) {
+///
+/// A texture's state after them all is its last transition's after state; one the steps also copy (a depth target and
+/// its shadow), one a split barrier moves, or one whose transitions name other subresources, is left alone.
+pub fn after_barriers(
+    device: &ID3D12Device,
+    l: &ID3D12GraphicsCommandList,
+    list: usize,
+    barriers: &[&D3D12_RESOURCE_BARRIER],
+    copied: &[usize],
+) {
+    struct Moved<'a> {
+        r: &'a ID3D12Resource,
+        wrote: Option<i32>,
+        after: i32,
+        plain: bool,
+    }
+    let mut moved: Vec<Moved> = Vec::new();
     for &b in barriers {
-        if b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || b.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE {
+        if b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION {
             continue;
         }
         // SAFETY: a transition barrier's union member.
         let t = unsafe { &b.Anonymous.Transition };
-        let (before, after) = (t.StateBefore.0, t.StateAfter.0);
-        if before & WRITES == 0 || (t.Subresource != 0 && t.Subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
-            continue;
-        }
         let Some(r) = t.pResource.as_ref() else { continue };
-        snap(device, l, list, r, before, after);
+        let id = windows::core::Interface::as_raw(r) as usize;
+        let plain = b.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE
+            && (t.Subresource == 0 || t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES)
+            && !copied.contains(&id);
+        let (before, after) = (t.StateBefore.0, t.StateAfter.0);
+        let wrote = (before & WRITES != 0).then_some(before);
+        match moved.iter_mut().find(|m| windows::core::Interface::as_raw(m.r) as usize == id) {
+            Some(m) => {
+                m.wrote = m.wrote.or(wrote);
+                m.after = after;
+                m.plain &= plain;
+            }
+            None => moved.push(Moved { r, wrote, after, plain }),
+        }
+    }
+    for m in moved {
+        if let (Some(before), true) = (m.wrote, m.plain) {
+            snap(device, l, list, m.r, before, m.after);
+        }
     }
 }
 
@@ -284,7 +323,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     match readback(device, r) {
         Ok((buffer, footprint, bytes, desc)) if c.copy_bytes + bytes <= MOST_BYTES => {
             let moves = after & COPY_SOURCE == 0;
-            // SAFETY: a recording list; the texture's first subresource is in \`after\` here, and is put back in it.
+            // SAFETY: a recording list; the texture's first subresource is in `after` here, and is put back in it.
             unsafe {
                 if moves {
                     l.ResourceBarrier(&[transition(r, after, COPY_SOURCE)]);
@@ -299,6 +338,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
             c.copies.push(Copy {
                 resource: id,
                 buffer,
+                _charge: charge(Owner::Telemetry, Domain::Ram, bytes),
                 footprint,
                 bytes,
                 format: desc.Format.0 as u32,
@@ -319,20 +359,38 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     }
 }
 
-/// \`PresentX\` on queue \`queue\` of \`planes\`, the queue's work before it done once \`fence\` reaches \`value\`: opens a
+/// `PresentX` on queue `queue` of `planes`, the queue's work before it done once `fence` reaches `value`: opens a
 /// frame when one is due, or closes the open one, copies its planes and hands it to the drain thread.
-pub fn present(device: &ID3D12Device, queue: usize, planes: &[&ID3D12Resource], fence: &ID3D12Fence, value: u64) {
+///
+/// Called after the present is queued; once it closes a frame it returns only when its planes are copied (or after
+/// 10 s), so the title can't render into them again before.
+pub fn present(device: &ID3D12Device, queue: usize, planes: &[ID3D12Resource], fence: &ID3D12Fence, value: u64) {
     if !armed() {
         return;
     }
     let _scope = owner_scope(Owner::Telemetry);
+    let Some((done, n)) = open_or_close(device, queue, planes, fence, value) else { return };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // SAFETY: a live fence.
+    while unsafe { done.GetCompletedValue() } < n && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn open_or_close(
+    device: &ID3D12Device,
+    queue: usize,
+    planes: &[ID3D12Resource],
+    fence: &ID3D12Fence,
+    value: u64,
+) -> Option<(ID3D12Fence, u64)> {
     let mut s = lock();
-    let Some(d) = s.as_mut() else { return };
+    let d = s.as_mut()?;
     match d.capture.take() {
         None => {
             let at = d.start.elapsed();
             if d.left == 0 || at < d.next {
-                return;
+                return None;
             }
             d.taken += 1;
             d.capture = Some(Capture {
@@ -348,8 +406,12 @@ pub fn present(device: &ID3D12Device, queue: usize, planes: &[&ID3D12Resource], 
             });
             RECORDING.store(true, Ordering::Release);
             eprintln!("xsemu-core: gpu.frame_diag: frame {} opened at {:.1} s", d.taken, at.as_secs_f64());
+            None
         }
-        Some(c) if c.queue != queue => d.capture = Some(c),
+        Some(c) if c.queue != queue => {
+            d.capture = Some(c);
+            None
+        }
         Some(mut c) => {
             RECORDING.store(false, Ordering::Release);
             d.left -= 1;
@@ -360,20 +422,22 @@ pub fn present(device: &ID3D12Device, queue: usize, planes: &[&ID3D12Resource], 
             let done = copy_planes(device, d, &mut c, planes, fence, value);
             let folder = d.folder.join(format!("frame-{}", c.number));
             let name = format!("gpu.frame-diag-{}", c.number);
-            if let Err(e) = spawn(&name, Role::Telemetry, move || drain(c, folder, done)) {
+            let drained = done.clone();
+            if let Err(e) = spawn(&name, Role::Telemetry, move || drain(c, folder, drained)) {
                 eprintln!("xsemu-core: gpu.frame_diag: no drain thread: {e}");
             }
+            done
         }
     }
 }
 
-/// Copies the planes on the diagnosis's own queue once the title's queue reaches \`value\`; the fence and value the copy
+/// Copies the planes on the diagnosis's own queue once the title's queue reaches `value`; the fence and value the copy
 /// signals when done.
 fn copy_planes(
     device: &ID3D12Device,
     d: &mut Diag,
     c: &mut Capture,
-    planes: &[&ID3D12Resource],
+    planes: &[ID3D12Resource],
     fence: &ID3D12Fence,
     value: u64,
 ) -> Option<(ID3D12Fence, u64)> {
@@ -405,13 +469,14 @@ fn copy_planes(
             return None;
         }
     };
-    for &r in planes {
+    for r in planes {
         match readback(device, r) {
             Ok((buffer, footprint, bytes, desc)) => {
                 copy_into(&l, r, &buffer, footprint);
                 c.planes.push(Copy {
                     resource: windows::core::Interface::as_raw(r) as usize,
                     buffer,
+                    _charge: charge(Owner::Telemetry, Domain::Ram, bytes),
                     footprint,
                     bytes,
                     format: desc.Format.0 as u32,
@@ -426,7 +491,7 @@ fn copy_planes(
         }
     }
     *n += 1;
-    // SAFETY: a recorded list, executed after the title's queue reaches \`value\`; the planes are in the common state
+    // SAFETY: a recorded list, executed after the title's queue reaches `value`; the planes are in the common state
     // they were presented in, which a copy promotes from.
     unsafe {
         let _ = l.Close();
@@ -438,23 +503,40 @@ fn copy_planes(
     Some((f.clone(), *n))
 }
 
-/// The copy's bytes, or why there are none.
+/// The copy's bytes, or why there are none. A copy whose list hadn't run is waited for a while; one that still
+/// hasn't is kept alive for the rest of the process, since its list may run later and write it.
 fn read(c: &Copy) -> Result<Vec<u8>, &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match read_once(c) {
+            Err(NOT_RUN) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
+            Err(NOT_RUN) => {
+                std::mem::forget(c.buffer.clone());
+                return Err(NOT_RUN);
+            }
+            r => return r,
+        }
+    }
+}
+
+const NOT_RUN: &str = "not run (its list hadn't executed 10 s after the drain began; its buffer is kept)";
+
+fn read_once(c: &Copy) -> Result<Vec<u8>, &'static str> {
     let mut p = std::ptr::null_mut();
-    // SAFETY: a readback buffer of \`c.bytes\` bytes the GPU is done with, mapped for reading and unmapped.
+    // SAFETY: a readback buffer of `c.bytes` bytes the GPU is done with, mapped for reading and unmapped.
     unsafe {
         c.buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: c.bytes as usize }), Some(&mut p)).map_err(|_| "map failed")?;
         let bytes = std::slice::from_raw_parts(p.cast::<u8>(), c.bytes as usize).to_vec();
         c.buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
         let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
         if word(0) == SENTINEL && word(bytes.len() / 4 * 4 - 4) == SENTINEL {
-            return Err("not run yet (its list hadn't executed)");
+            return Err(NOT_RUN);
         }
         Ok(bytes)
     }
 }
 
-/// One copy as a line, its thumbnail written as \`name\`.png.
+/// One copy as a line, its thumbnail written as `name`.png.
 fn describe(c: &Copy, folder: &std::path::Path, name: &str) -> String {
     let fmt = c.footprint.Footprint.Format.0 as u32;
     let mut line = format!("{name}: {:#x} {}x{} format {} (footprint {fmt})", c.resource, c.width, c.height, c.format);
@@ -546,7 +628,11 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     let mut lists: Vec<usize> = executed.clone();
     for e in &c.events {
         let l = match e {
-            Event::Call { list, .. } | Event::Clear { list, .. } | Event::Pix { list, .. } | Event::Snap { list, .. } => *list,
+            Event::Call { list, .. }
+            | Event::Clear { list, .. }
+            | Event::Pix { list, .. }
+            | Event::Snap { list, .. }
+            | Event::Reset { list } => *list,
             Event::Execute { .. } => continue,
         };
         if !lists.contains(&l) {
@@ -637,6 +723,10 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String]) {
                     None => "marker",
                 };
                 let _ = writeln!(out, "  pix {tag} {text}");
+            }
+            Event::Reset { list: l } if *l == list => {
+                flush(out, &mut run);
+                let _ = writeln!(out, "  -- reset: a new recording of this list (each submit of it above ran the recording before it) --");
             }
             Event::Snap { list: l, index } if *l == list => {
                 flush(out, &mut run);
