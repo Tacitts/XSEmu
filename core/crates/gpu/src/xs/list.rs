@@ -40,7 +40,7 @@ use super::rootsig::TableSpan;
 use xsemu_shader::binding::{Bindings, CODE_ADDRESS_DWORD, ConstantTable, MAX_USER_SGPRS, UNRESOLVED};
 use xsemu_shader::binding::{KNOWN_RUNS, KnownRun};
 use xsemu_shader::container::native::{HwStage, RootParam};
-use xsemu_shader::translate::Known;
+use xsemu_shader::translate::{BufferPlace, Known};
 use xsemu_telemetry::Owner;
 use xsemu_telemetry::alloc::owner_scope;
 
@@ -561,13 +561,14 @@ impl Recorder {
         known
     }
 
-    /// Under `gpu.frame_diag_buffers_of`: the buffers a program of layout `layout` binds as the root arguments stand.
-    fn diag_ranges(&self, compute: bool, layout: &[RootParam], found: &Found) -> Vec<(u64, u64)> {
+    /// Under `gpu.frame_diag_buffers_of`: the buffers a program of layout `layout` binds as the root arguments stand,
+    /// its V#s at `places` read from a shader-visible heap or else title memory (a loose table).
+    fn diag_ranges(&self, compute: bool, layout: &[RootParam], places: &[BufferPlace]) -> Vec<(u64, u64)> {
         let _scope = owner_scope(Owner::Telemetry);
         let r = self.lock();
         let args = if compute { &r.roots.compute } else { &r.roots.graphics };
         let bindless = &self.device.inner.bindless;
-        binder::buffer_ranges(layout, args, &found.places, |at| bindless.heap_word(at))
+        binder::buffer_ranges(layout, args, places, |at| bindless.heap_word(at).or_else(|| super::frame_diag::title_word(at)))
     }
 
     /// Copies the first bytes of each of `ranges` right after the call just recorded on `l`.
@@ -646,13 +647,16 @@ impl Recorder {
         let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
         let (programs, host) = pso.bind(&|layout, found| {
             if diag {
-                diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, found));
+                diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
             }
             self.known(true, pso, layout, found, &runs, &words)
         })?;
         let Programs::Compute { program, threads } = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a graphics pipeline".into()));
         };
+        if diag {
+            diag_buffers.borrow_mut().extend(self.diag_ranges(true, &program.layout, &[]));
+        }
         let (user, mut bindings) = self
             .bind(true, &program.layout, HwStage::Cs, &program.heap_slots, &program.constant_tables, pso.table_spans())
             .map_err(|why| (E_NOTIMPL, why))?;
@@ -733,7 +737,7 @@ impl Recorder {
         let diag_buffers = RefCell::new(Vec::new());
         let (programs, host) = pipeline.inner.bind(&|layout, found| {
             if diag {
-                diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, found));
+                diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
             }
             self.known(false, &pipeline.inner, layout, found, &runs, &words)
         })?;
@@ -746,6 +750,9 @@ impl Recorder {
         }
         let mut b0s = Vec::with_capacity(stages.len());
         let mut shared: Option<Bindings> = None;
+        for (_, program) in stages.iter().filter(|_| diag) {
+            diag_buffers.borrow_mut().extend(self.diag_ranges(false, &program.layout, &[]));
+        }
         for (stage, program) in stages.iter() {
             let (user, bindings) = self
                 .bind(false, &program.layout, hardware(*stage), &program.heap_slots, &program.constant_tables, pipeline.inner.table_spans())

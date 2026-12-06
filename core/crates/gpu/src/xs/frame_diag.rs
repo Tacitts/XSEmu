@@ -14,8 +14,11 @@
 //! Three more readbacks for what a black lit image can come from. Under `gpu.frame_diag_buffers_of`, each draw or
 //! dispatch running a program whose id starts with those 32 bits has the first [`BUFFER_BYTES`] of every buffer it
 //! binds (each root CBV, SRV or UAV, and each V# at a place the translation traced) copied right after it, as an
-//! exposure value is read. At the frame's close every live R9G9B9E5 texture is copied with each texture placed at the
-//! same address (a title writes packed light as R32_UINT through one and samples the other). Under
+//! exposure value is read. A title writes packed light as R32_UINT through one texture and samples it through an
+//! R9G9B9E5 one placed at the same address: at the frame's close each live R9G9B9E5 texture and each texture at its
+//! address that is filled from title memory is copied from the state the title's submitted transitions left it in,
+//! and an R32 one there is copied whatever its size each time a barrier moves it out of a write state, its texels
+//! read as 9E5 too. Under
 //! `gpu.frame_diag_watch_at`, `gpu.frame_diag_watch_bytes` of title memory there are read on the CPU at each
 //! `ExecuteCommandLists`, as the GPU work done by then left them.
 
@@ -145,6 +148,8 @@ struct Copy {
     depth: bool,
     before: i32,
     after: i32,
+    /// An R32 texture placed where an R9G9B9E5 one is: its texels are read as 9E5 too.
+    alias_9e5: bool,
 }
 
 /// Part of a buffer copied into the readback buffer `pool` at `offset`, `len` bytes.
@@ -170,6 +175,10 @@ struct Capture {
     chunks: Vec<std::sync::Arc<super::resource::Chunk>>,
     /// Each R9G9B9E5 texture's address with its copy and those of the textures there.
     aliases: Vec<(u64, Copy)>,
+    /// The host textures placed where an R9G9B9E5 texture is, as the capture opened: copied whatever their size.
+    alias_hosts: Vec<usize>,
+    /// The console textures the frame's close copies, held with their backing until the drain.
+    kept: Kept,
     refused: Vec<String>,
     lost_events: u64,
     /// Presents on the capture's queue since it opened: the frame is the submits between the first and the second.
@@ -178,6 +187,13 @@ struct Capture {
 
 // SAFETY: the D3D12 objects are free-threaded; everything else is plain data behind the mutex.
 unsafe impl Send for Diag {}
+
+/// Console resources a capture holds until its drain.
+#[derive(Default)]
+struct Kept(Vec<super::com::ComPtr<super::resource::Resource>>);
+
+// SAFETY: console resources are reference counted atomically and released from any thread.
+unsafe impl Send for Kept {}
 // SAFETY: as above, moved to the drain thread whole.
 unsafe impl Send for Capture {}
 
@@ -304,6 +320,11 @@ fn watched(at: u64, n: u32) -> Result<Vec<u32>, &'static str> {
     }
     // SAFETY: committed title memory (the title gave the GPU access to all of it), read a dword at a time as it changes.
     Ok((0..u64::from(n / 4)).map(|k| unsafe { ((at + 4 * k) as *const u32).read_volatile() }).collect())
+}
+
+/// The dword of title memory at `at`, read on the CPU, where the title gave the GPU access to it.
+pub fn title_word(at: u64) -> Option<u32> {
+    watched(at, 4).ok()?.first().copied()
 }
 
 /// Whether the calls of a pipeline running `programs` have their buffers copied (`gpu.frame_diag_buffers_of`).
@@ -536,7 +557,8 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     let id = windows::core::Interface::as_raw(r) as usize;
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { r.GetDesc() };
-    if too_small(desc.Width, desc.Height, min_size) {
+    let alias_9e5 = R32.contains(&(desc.Format.0 as u32)) && c.alias_hosts.contains(&id);
+    if too_small(desc.Width, desc.Height, min_size) && !alias_9e5 {
         return;
     }
     if c.copies.len() >= MOST_SNAPS || c.copies.iter().filter(|k| k.resource == id).count() >= MOST_PER_TEXTURE {
@@ -569,6 +591,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
                 depth: is_depth(desc.Format),
                 before,
                 after,
+                alias_9e5,
             });
             push(c, Event::Snap { list, index });
         }
@@ -629,6 +652,8 @@ fn open_or_close(
                 held: Vec::new(),
                 chunks: Vec::new(),
                 aliases: Vec::new(),
+                alias_hosts: alias_hosts(),
+                kept: Kept::default(),
                 refused: Vec::new(),
                 lost_events: 0,
                 presents: 0,
@@ -659,7 +684,7 @@ fn open_or_close(
             let name = format!("gpu.frame-diag-{}", c.number);
             let drained = done.clone();
             let buffers = readbacks(&c);
-            let sources = (c.held.clone(), c.chunks.clone());
+            let sources = (c.held.clone(), c.chunks.clone(), Kept(c.kept.0.clone()));
             if let Err(e) = spawn(&name, Role::Telemetry, move || drain(c, folder, drained)) {
                 eprintln!("xsemu-core: gpu.frame_diag: no drain thread: {e}");
                 keep(buffers);
@@ -668,6 +693,16 @@ fn open_or_close(
             done
         }
     }
+}
+
+/// The host textures other than the R9G9B9E5 ones at the addresses of live R9G9B9E5 textures.
+fn alias_hosts() -> Vec<usize> {
+    super::resource::sharing_address(RGB9E5, MOST_ALIAS_GROUPS)
+        .into_iter()
+        .flat_map(|(_, group)| group)
+        .filter(|r| r.inner.desc.Format.0 as u32 != RGB9E5)
+        .map(|r| windows::core::Interface::as_raw(r.inner.host()) as usize)
+        .collect()
 }
 
 /// Every readback buffer of the capture with its bytes.
@@ -730,6 +765,7 @@ fn copy_planes(
                     depth: false,
                     before: 0,
                     after: 0,
+                    alias_9e5: false,
                 });
             }
             Err(why) => c.refused.push(format!("plane: {why}")),
@@ -738,13 +774,19 @@ fn copy_planes(
     for (address, group) in super::resource::sharing_address(RGB9E5, MOST_ALIAS_GROUPS) {
         for r in group {
             let host = r.inner.host().clone();
-            let console = r.inner.states.each().first().copied().unwrap_or(0);
-            let before = super::states::host_state(console) as i32;
+            let Some(before) = r.inner.fill.as_ref().and_then(|f| f.submitted(0)).map(|s| s.0) else {
+                c.refused.push(format!(
+                    "{address:#x} (format {}): not filled from title memory, so its state at the close isn't known; copied when it leaves a write state",
+                    r.inner.desc.Format.0
+                ));
+                continue;
+            };
             match readback(device, &host) {
                 Ok((buffer, footprint, bytes, desc)) => {
                     let moves = before != 0 && before & COPY_SOURCE == 0;
                     // SAFETY: a recording list; the texture's first subresource is in `before` as the title's submitted
-                    // transitions left it (or common, which a copy promotes from), and is put back in it.
+                    // transitions left it (or common, which a copy promotes from), and is put back in it; it and its
+                    // backing are held until the drain.
                     unsafe {
                         if moves {
                             l.ResourceBarrier(&[transition(&host, before, COPY_SOURCE)]);
@@ -768,9 +810,11 @@ fn copy_planes(
                             depth: false,
                             before,
                             after: before,
+                            alias_9e5: false,
                         },
                     ));
                     c.held.push(host);
+                    c.kept.0.push(r);
                 }
                 Err(why) => c.refused.push(format!("{address:#x} (format {}): {why}", r.inner.desc.Format.0)),
             }
@@ -884,7 +928,8 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     let deadline = Instant::now() + Duration::from_secs(15);
     if let Err(e) = std::fs::create_dir_all(&folder) {
         eprintln!("xsemu-core: gpu.frame_diag: {}: {e}", folder.display());
-        keep(c.copies.iter().chain(&c.planes).map(|k| (k.buffer.clone(), k.bytes)).collect());
+        keep(readbacks(&c));
+        std::mem::forget((c.held, c.chunks, c.kept));
         return;
     }
     let mut out = String::new();
@@ -906,7 +951,19 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
         black_planes += usize::from(line.contains("BLACK"));
         let _ = writeln!(out, "{line}");
     }
-    let lines: Vec<String> = c.copies.iter().enumerate().map(|(k, cp)| describe(cp, &folder, &format!("copy-{k:03}"), deadline)).collect();
+    let lines: Vec<String> = c
+        .copies
+        .iter()
+        .enumerate()
+        .map(|(k, cp)| {
+            let line = describe(cp, &folder, &format!("copy-{k:03}"), deadline);
+            if !cp.alias_9e5 {
+                return line;
+            }
+            let as_9e5 = describe_as(cp, &folder, &format!("copy-{k:03}-as-9e5"), deadline, Some(RGB9E5));
+            format!("{line}; placed where an R9G9B9E5 texture is, read as one: {as_9e5}")
+        })
+        .collect();
     let (buffers, buffers_run) = read_buffers(&c, deadline);
     let mut totals = std::collections::BTreeMap::<String, u64>::new();
 
@@ -987,9 +1044,9 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     }
     let _ = std::fs::write(folder.join("frame.txt"), &out);
     if buffers_run {
-        drop((c.held, c.chunks));
+        drop((c.held, c.chunks, c.kept));
     } else {
-        std::mem::forget((c.held, c.chunks));
+        std::mem::forget((c.held, c.chunks, c.kept));
     }
     let black = c.copies.len() - lines.iter().filter(|l| !l.contains("BLACK")).count();
     eprintln!(
