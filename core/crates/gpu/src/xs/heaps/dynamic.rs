@@ -19,10 +19,12 @@ use xsemu_telemetry::ranges::{Span, span};
 
 use super::{Bindless, buffer_desc};
 
-/// Remap entries kept for looked-up T#s and S#s: half their buckets, so a full range leaves each probe run of
-/// [`PROBES`] half empty on average.
-pub const RESOURCE_SLOTS: u32 = RESOURCE_BUCKETS / 2;
-pub const SAMPLER_SLOTS: u32 = SAMPLER_BUCKETS / 2;
+/// Remap entries kept for looked-up T#s and S#s: a quarter of their buckets, so even a full range leaves each probe
+/// run of [`PROBES`] mostly empty.
+pub const RESOURCE_SLOTS: u32 = RESOURCE_BUCKETS / 4;
+pub const SAMPLER_SLOTS: u32 = SAMPLER_BUCKETS / 4;
+/// What [`Held::slots`] holds for words none of whose buckets was empty: no slot, so they are named once and read null.
+const UNPLACED: u32 = u32::MAX;
 /// The addresses looked-up T# slot `n` is noted under, `ADDRESSES + 32 * n`: past the 57-bit address space, so no
 /// title memory or heap holds them.
 const ADDRESSES: u64 = 0xFFFF_0000_0000_0000;
@@ -105,8 +107,8 @@ impl Dynamic {
     }
 
     /// The requests shaders finished writing since the last take, each bank and its words, the malformed left out:
-    /// from the ring up to the first record not yet holding its request's tag, read again after the words so a record
-    /// rewritten meanwhile ends the take. With more requests written than the ring holds, the untaken ones were
+    /// from the ring up to the first record not yet holding its request's tag. The tag and the count are read again
+    /// after the words: a record rewritten meanwhile, or claimed again (its words maybe half written), ends the take. With more requests written than the ring holds, the untaken ones were
     /// overwritten or are being, so they're skipped. Every hash bit is cleared, so words a wave still misses (those
     /// skipped among them) are asked for again.
     fn take(&self, taken: &mut u32) -> Vec<Key> {
@@ -126,7 +128,7 @@ impl Dynamic {
             let well_formed = matches!((bank, len), (0, 4 | 8) | (1, 4));
             let words: [u32; 8] =
                 std::array::from_fn(|k| if well_formed && (k as u32) < len { self.dword(at + 8 + 4 * k as u32) } else { 0 });
-            if self.dword(at) != tag {
+            if self.dword(at) != tag || self.dword(HEADER).wrapping_sub(*taken) > MAX_REQUESTS {
                 break;
             }
             if well_formed {
@@ -140,25 +142,24 @@ impl Dynamic {
         keys
     }
 
-    /// Puts `key` in its first empty bucket, naming remap entry `position`; false when its buckets are full.
-    fn place(&self, key: &Key, position: u32) -> bool {
+    /// The byte of `key`'s first empty bucket among the [`PROBES`] a lookup tries, if any.
+    fn bucket(&self, key: &Key) -> Option<u32> {
         let (bank, len, words) = key;
         let (table, buckets, size, keys) = match bank {
             0 => (RESOURCES, RESOURCE_BUCKETS, RESOURCE_BUCKET, 8),
             _ => (SAMPLERS, SAMPLER_BUCKETS, SAMPLER_BUCKET, 4),
         };
         let h = hash(&words[..*len as usize]);
-        for p in 0..PROBES {
-            let at = table + (h.wrapping_add(p) & (buckets - 1)) * size;
-            if self.dword(at + 4 * keys) == 0 {
-                for (k, &w) in words[..keys as usize].iter().enumerate() {
-                    self.set(at + 4 * k as u32, w);
-                }
-                self.set(at + 4 * keys, position + 1);
-                return true;
-            }
+        (0..PROBES).map(|p| table + (h.wrapping_add(p) & (buckets - 1)) * size).find(|&at| self.dword(at + 4 * keys) == 0)
+    }
+
+    /// Fills the bucket at byte `at` with `key`, naming remap entry `position`: the words first, the entry last.
+    fn fill(&self, at: u32, key: &Key, position: u32) {
+        let keys = if key.0 == 0 { 8 } else { 4 };
+        for (k, &w) in key.2[..keys].iter().enumerate() {
+            self.set(at + 4 * k as u32, w);
         }
-        false
+        self.set(at + 4 * keys as u32, position + 1);
     }
 }
 
@@ -167,38 +168,39 @@ impl Bindless {
     /// dispatches recorded from now on find them.
     pub fn take_dynamic(&self) {
         let d = &self.dynamic;
-        let keys = {
-            let mut held = d.held.lock().unwrap_or_else(|e| e.into_inner());
-            d.take(&mut held.taken)
-        };
+        let mut held = d.held.lock().unwrap_or_else(|e| e.into_inner());
+        let mut taken = held.taken;
+        let keys = d.take(&mut taken);
+        held.taken = taken;
         for key in keys {
-            let slot = {
-                let mut held = d.held.lock().unwrap_or_else(|e| e.into_inner());
-                if held.slots.contains_key(&key) {
-                    continue;
+            if held.slots.contains_key(&key) {
+                continue;
+            }
+            let bank = key.0 as usize;
+            let most = [RESOURCE_SLOTS, SAMPLER_SLOTS][bank];
+            if held.used[bank] >= most {
+                if !std::mem::replace(&mut held.named[bank], true) {
+                    super::super::failures::failed(
+                        super::super::com::E_OUTOFMEMORY,
+                        "a shader's descriptor looked up by its words",
+                        || format!("all {most} entries for {} looked up by their words are in use", ["T#s", "S#s"][bank]),
+                    );
                 }
-                let bank = key.0 as usize;
-                let most = [RESOURCE_SLOTS, SAMPLER_SLOTS][bank];
-                if held.used[bank] >= most {
-                    if !std::mem::replace(&mut held.named[bank], true) {
-                        super::super::failures::failed(
-                            super::super::com::E_OUTOFMEMORY,
-                            "a shader's descriptor looked up by its words",
-                            || format!("all {most} entries for {} looked up by their words are in use", ["T#s", "S#s"][bank]),
-                        );
-                    }
-                    continue;
-                }
-                let slot = held.used[bank];
-                held.used[bank] += 1;
-                held.slots.insert(key, slot);
-                if bank == 0 {
-                    held.words.insert(slot, key.2);
-                }
-                slot
+                continue;
+            }
+            let Some(at) = d.bucket(&key) else {
+                held.slots.insert(key, UNPLACED);
+                super::super::failures::failed(super::super::com::E_OUTOFMEMORY, "a shader's descriptor looked up by its words", || {
+                    format!("the buckets of {:08x?} are full", key.2)
+                });
+                continue;
             };
+            let slot = held.used[bank];
+            held.used[bank] += 1;
+            held.slots.insert(key, slot);
             let position = match key.0 {
                 0 => {
+                    held.words.insert(slot, key.2);
                     let index = d.resources + slot;
                     self.mirror_slot(index, ADDRESSES + 32 * u64::from(slot), &key.2, true);
                     index
@@ -209,11 +211,7 @@ impl Bindless {
                     index
                 }
             };
-            if !d.place(&key, position) {
-                super::super::failures::failed(super::super::com::E_OUTOFMEMORY, "a shader's descriptor looked up by its words", || {
-                    format!("the buckets of {:08x?} are full", key.2)
-                });
-            }
+            d.fill(at, &key, position);
         }
     }
 
