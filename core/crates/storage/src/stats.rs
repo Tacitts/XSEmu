@@ -268,6 +268,11 @@ impl Counters {
         add(&self.in_flight, 1);
     }
 
+    /// A started request went back to wait for its next try: no longer in flight until it starts again.
+    pub fn requeued(&self) {
+        self.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
+
     /// A request at priority `p` finished, started or not, `latency_ns` after it was enqueued.
     pub fn finished(&self, p: usize, started: bool, failed: bool, latency_ns: u64) {
         if started {

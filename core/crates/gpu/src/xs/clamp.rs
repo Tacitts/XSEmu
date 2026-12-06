@@ -312,7 +312,7 @@ void main() {
         /// Records `pass` over `records` of dispatch `checked` on `list`, before the dispatch's own pipeline is set;
         /// `false` when there's no memory for the log, and the dispatch then runs as the title asked. The pass runs
         /// with the title's predicate lifted, as the copies of the records into their room do
-        /// ([`crate::xs::list::Recorder::record_lifted`]), so a list's first pass always opens its budget and every
+        /// ([`crate::xs::list::Recorder::record_lifted_as`]), so a list's first pass always opens its budget and every
         /// pass reads the dispatch's own records; a dispatch the predicate then skips is charged all the same.
         pub fn record(
             &mut self,

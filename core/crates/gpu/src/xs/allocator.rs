@@ -118,6 +118,8 @@ pub struct Segment {
     recording: bool,
     kind: Kind,
     device: ComPtr<Device>,
+    /// Which recording it is, process-wide: a host list taken back from the pool records anew under another.
+    pub recording_id: u64,
 }
 
 // SAFETY: as for `Pools`: one user at a time, by ownership.
@@ -138,7 +140,9 @@ impl Segment {
             // SAFETY: a valid device and an allocator of this type; the list starts recording.
             None => unsafe { device.inner.gpu.device.CreateCommandList(0, kind.host(), allocator, None)? },
         };
-        Ok(Segment { list: Some(list), wait: None, signal: None, recording: true, kind, device: device.clone() })
+        static RECORDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let recording_id = RECORDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Segment { list: Some(list), wait: None, signal: None, recording: true, kind, device: device.clone(), recording_id })
     }
 
     /// Ends recording.
@@ -658,7 +662,14 @@ unsafe extern "system" fn reset(p: This) -> Hresult {
                 // SAFETY: as above.
                 unsafe { (*p).inner.stamps.lock().unwrap_or_else(|e| e.into_inner()).used = 0 };
                 // SAFETY: as above.
-                unsafe { (*p).inner.calls.lock().unwrap_or_else(|e| e.into_inner()).harvest() };
+                unsafe {
+                    let queue = match (*p).inner.kind {
+                        Kind::Direct => "direct",
+                        Kind::Compute => "compute",
+                        Kind::Dma => "dma",
+                    };
+                    (*p).inner.calls.lock().unwrap_or_else(|e| e.into_inner()).harvest(queue)
+                };
                 // SAFETY: as above.
                 unsafe {
                     let kind = format!("{:?}", (*p).inner.kind);

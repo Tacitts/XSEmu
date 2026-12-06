@@ -249,6 +249,21 @@ impl Recorder {
         Some(f(segment.list()))
     }
 
+    /// [`Recorder::record_holding`], timed as [`Recorder::record_as`] times it.
+    pub fn record_holding_as<R>(
+        &self,
+        work: super::call_times::Kind,
+        chunks: impl IntoIterator<Item = Arc<Chunk>>,
+        f: impl FnOnce(&ID3D12GraphicsCommandList) -> R,
+    ) -> Option<R> {
+        let r = self.lock();
+        let (Some(segment), Some(allocator)) = (r.current.as_ref(), r.allocator.as_ref()) else { return None };
+        for c in chunks {
+            allocator.inner.hold(c);
+        }
+        Some(self.timed(Some(allocator), segment, work, f))
+    }
+
     /// `size` bytes at a multiple of `align` from the list's allocator ([`Allocator::allocate`]); `None` with no
     /// allocator.
     pub fn allocate(&self, size: u64, align: u64) -> Option<windows::core::Result<u64>> {
@@ -399,10 +414,38 @@ impl Recorder {
         self.lock().current.as_ref().map(|s| f(s.list()))
     }
 
-    /// [`Recorder::record`], with the title's predicate, if one is set, lifted around `f` ([`lifted`]).
-    pub fn record_lifted<R>(&self, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
+    /// [`Recorder::record`], `f`'s commands timed as the Core's `work` under `gpu.time_calls`.
+    pub fn record_as<R>(&self, work: super::call_times::Kind, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
         let r = self.lock();
-        r.current.as_ref().map(|s| lifted(s.list(), r.predication.as_ref(), || f(s.list())))
+        let s = r.current.as_ref()?;
+        Some(self.timed(r.allocator.as_ref(), s, work, f))
+    }
+
+    /// [`Recorder::record_as`], with the title's predicate, if one is set, lifted around `f` ([`lifted`]).
+    pub fn record_lifted_as<R>(&self, work: super::call_times::Kind, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
+        let r = self.lock();
+        let s = r.current.as_ref()?;
+        Some(lifted(s.list(), r.predication.as_ref(), || self.timed(r.allocator.as_ref(), s, work, f)))
+    }
+
+    /// `f`'s commands on `s`'s list, between two timestamps of `allocator`'s as the Core's `work` while `gpu.time_calls` is on;
+    /// a DMA list's are not timed, since its copy queue takes no direct-queue timestamps.
+    fn timed<R>(
+        &self,
+        allocator: Option<&ComPtr<Allocator>>,
+        s: &Segment,
+        work: super::call_times::Kind,
+        f: impl FnOnce(&ID3D12GraphicsCommandList) -> R,
+    ) -> R {
+        let l = s.list();
+        let Some(a) = allocator.filter(|_| super::call_times::on() && self.kind != Kind::Dma) else { return f(l) };
+        let mut out = None;
+        let call = super::call_times::Call::new(work, []);
+        a.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(&self.device.inner.gpu.device, s, call, || {
+            out = Some(f(l));
+            super::call_times::Shape::Draw
+        });
+        out.expect("around runs it")
     }
 
     /// Under `gpu.probe`, records a read of the watched dword after `op`, which the list just recorded.
@@ -423,7 +466,7 @@ impl Recorder {
         let r = self.lock();
         match (r.current.as_ref(), r.allocator.as_ref()) {
             (Some(s), Some(a)) => {
-                f(s.list());
+                self.timed(Some(a), s, super::call_times::Kind::Clear, f);
                 a.inner.hold_clear(views.pair, views.resource.clone(), views.chunk.clone());
                 true
             }
@@ -653,9 +696,46 @@ impl Recorder {
         issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
     ) -> Result<(), (Hresult, String)> {
         let r = self.dispatch_bound(prepare, issue);
+        self.binds_diag(&r);
         self.note_dropped(super::call_times::Kind::Dispatch, &r);
         self.diag("dispatch", &r);
         r
+    }
+
+    /// Under `gpu.binds_diag`, a dispatch with the buffers its root arguments reach and whether it recorded.
+    fn binds_diag(&self, r: &Result<(), (Hresult, String)>) {
+        use super::binds::{self, SCANNED};
+        if !binds::on() {
+            return;
+        }
+        let _scope = owner_scope(Owner::Telemetry);
+        let (args, pipeline) = {
+            let g = self.lock();
+            (g.roots.compute.args().to_vec(), g.pipeline.clone())
+        };
+        let Some(pipeline) = pipeline else { return };
+        let mut buffers = Vec::new();
+        for p in binds::pointers(&args) {
+            let mut len = 0;
+            while len < SCANNED as u64 {
+                let at = p + len;
+                let step = (((at | 0xfff) + 1) - at).min(SCANNED as u64 - len);
+                if !super::fill::readable(at, step) {
+                    break;
+                }
+                len += step;
+            }
+            // SAFETY: committed title memory the Core can read, as just checked page by page; a title GPU address is its
+            // CPU one.
+            let words = unsafe { std::slice::from_raw_parts(p as *const u32, (len / 4) as usize) };
+            buffers.extend(binds::buffers_in(p, words));
+        }
+        let direct: Vec<(u64, u64, u64)> = binds::addresses(&args)
+            .into_iter()
+            .filter_map(|a| super::resource::buffer_at(a).map(|b| (a, b.inner.address, b.inner.address + b.inner.desc.Width)))
+            .collect();
+        let dropped = r.as_ref().err().map(|e| e.1.as_str());
+        binds::note("dispatch", pipeline.inner.programs_named(), &buffers, &direct, dropped);
     }
 
     /// Under `gpu.frame_diag`, a draw or dispatch with its programs and targets and whether it recorded.
@@ -751,7 +831,7 @@ impl Recorder {
             l.SetComputeRootConstantBufferView(BINDINGS_PARAM, b1);
         }
         let gpu = &self.device.inner.gpu.device;
-        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || issue(l, *threads));
+        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, segment, call, || issue(l, *threads));
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
         if diag {
             let mut ranges = diag_buffers.into_inner();
@@ -890,7 +970,7 @@ impl Recorder {
         let kind = if mesh { super::call_times::Kind::Mesh } else { super::call_times::Kind::Draw };
         let call = super::call_times::Call::new(kind, stages.iter().map(|(_, p)| p.code.program));
         let gpu = &self.device.inner.gpu.device;
-        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || {
+        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, segment, call, || {
             issue(l);
             super::call_times::Shape::Draw
         });
