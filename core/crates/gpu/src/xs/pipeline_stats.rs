@@ -152,10 +152,10 @@ pub fn compile<T>(programs: &str, dxil: usize, work: impl FnOnce() -> T) -> T {
     }
     if let Some(m) = mark {
         static KEPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-        static MADE: AtomicU64 = AtomicU64::new(0);
+        static COUNT: AtomicU64 = AtomicU64::new(0);
         let kept = m.kept();
         let all = KEPT.fetch_add(kept, Ordering::Relaxed) + kept;
-        let made = MADE.fetch_add(1, Ordering::Relaxed) + 1;
+        let made = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
         if took >= Duration::from_secs(1) || made.is_multiple_of(50) {
             const MB: f64 = 1024.0 * 1024.0;
             let peak = m.peak();
