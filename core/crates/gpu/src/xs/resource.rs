@@ -561,45 +561,6 @@ impl Chunk {
     }
 }
 
-/// The title's allocation at `base` opened as a heap. The host opens only an allocation whose pages are all committed
-/// and writable with one protection, and write tracking keeps the pages under watched textures read-only while the rest
-/// stay writable: a committed allocation with mixed protection is opened with its watched pages written and writable
-/// for the call (their textures are filled again). It is checked first, as the host reports a refused open as a runtime
-/// error.
-fn open_allocation(d3: &ID3D12Device3, base: u64) -> windows::core::Result<ID3D12Heap> {
-    let _writable = match allocation(base) {
-        Allocation { len, committed: true, writable: false } if len != 0 => Some(xsemu_memory::watch::writing(base, len)),
-        _ => None,
-    };
-    // SAFETY: the start of a committed allocation in this process.
-    unsafe { d3.OpenExistingHeapFromAddress(base as *const c_void) }
-}
-
-/// What the host's regions say of the allocation at `base`.
-struct Allocation {
-    /// Its bytes, 0 when there is none.
-    len: u64,
-    /// Every region of it committed.
-    committed: bool,
-    /// Every region of it read-write.
-    writable: bool,
-}
-
-fn allocation(base: u64) -> Allocation {
-    let mut a = Allocation { len: 0, committed: true, writable: true };
-    loop {
-        let mut info = MEMORY_BASIC_INFORMATION::default();
-        // SAFETY: a query of our own address space.
-        let n = unsafe { VirtualQuery(Some((base + a.len) as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
-        if n == 0 || info.AllocationBase as u64 != base || info.RegionSize == 0 {
-            return a;
-        }
-        a.committed &= info.State == MEM_COMMIT;
-        a.writable &= info.Protect == PAGE_READWRITE;
-        a.len += info.RegionSize as u64;
-    }
-}
-
 impl Chunks {
     /// The chunk holding all of `[address, address + len)` as one run of its heap, and the heap
     /// offset of `address`: an open window of the section the range is mapped from, in order, that
@@ -737,13 +698,8 @@ impl Chunks {
             }
             Source::Allocation(base) => (None, base as *const c_void, None),
         };
-        let heap = match source {
-            Source::Section(..) => {
-                // SAFETY: the start of the section's view, committed above.
-                unsafe { d3.OpenExistingHeapFromAddress(at)? }
-            }
-            Source::Allocation(base) => open_allocation(&d3, base)?,
-        };
+        // SAFETY: the start of a committed allocation in this process: the section's view, or the title's allocation.
+        let heap: ID3D12Heap = unsafe { d3.OpenExistingHeapFromAddress(at)? };
         // SAFETY: a valid heap.
         let size = unsafe { heap.GetDesc() }.SizeInBytes;
         if let Some((id, start)) = window {
