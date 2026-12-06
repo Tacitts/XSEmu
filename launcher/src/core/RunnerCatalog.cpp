@@ -375,6 +375,7 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
         setting.description = st.str("description");
         setting.variable = st.str("variable");
         setting.arguments = st.list("arguments");
+        setting.runnerArguments = st.list("runnerArguments");
         const QJsonArray choices = st.array("choices");
         if (choices.size() < 2)
             st.failField(QStringLiteral("choices"), QStringLiteral("needs the default and at least one more"));
@@ -388,6 +389,69 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
         }
         r.fail(st.problem());
         s.settings << setting;
+    }
+    for (const QJsonValue& v : r.array("setup")) {
+        Reader st(v.toObject(), QStringLiteral("setup[]."));
+        RunnerSpec::SetupStep step;
+        step.key = st.str("key", true);
+        step.label = st.str("label", true);
+        step.description = st.str("description");
+        step.action = st.str("action", true);
+        step.gpu = st.choice("gpu", {{"amd", RunnerSpec::Vendor::Amd}, {"nvidia", RunnerSpec::Vendor::Nvidia}}, RunnerSpec::Vendor::Any);
+        step.program = st.str("program");
+        if (!step.program.isEmpty() && !isInside(step.program))
+            st.failField(QStringLiteral("program"), QStringLiteral("is outside the install"));
+        const auto command = [&st](const char* key, bool required) -> std::optional<RunnerSpec::SetupStep::Command> {
+            if (!st.has(key)) {
+                if (required)
+                    st.failField(QLatin1String(key), QStringLiteral("is missing"));
+                return std::nullopt;
+            }
+            Reader c(st.object(key), QStringLiteral("setup[].%1.").arg(QLatin1String(key)));
+            RunnerSpec::SetupStep::Command cmd;
+            cmd.args = c.list("args");
+            const QJsonObject codes = c.object("exitCodes");
+            if (codes.isEmpty())
+                c.failField(QStringLiteral("exitCodes"), QStringLiteral("is missing"));
+            for (auto it = codes.begin(); it != codes.end(); ++it) {
+                bool number = false;
+                const int code = it.key().toInt(&number);
+                const QString meaning = it.value().toString();
+                static const QHash<QString, RunnerSpec::SetupStep::Outcome> outcomes = {
+                    {QStringLiteral("done"), RunnerSpec::SetupStep::Outcome::Done},
+                    {QStringLiteral("notDone"), RunnerSpec::SetupStep::Outcome::NotDone},
+                    {QStringLiteral("needsAdmin"), RunnerSpec::SetupStep::Outcome::NeedsAdmin},
+                    {QStringLiteral("failed"), RunnerSpec::SetupStep::Outcome::Failed},
+                    {QStringLiteral("notApplicable"), RunnerSpec::SetupStep::Outcome::NotApplicable}};
+                if (!number || !outcomes.contains(meaning))
+                    c.failField(QStringLiteral("exitCodes"), QStringLiteral("holds \"%1\": \"%2\", which is not an exit code and an outcome this launcher knows").arg(it.key(), meaning));
+                else
+                    cmd.exitCodes.insert(code, outcomes.value(meaning));
+            }
+            st.fail(c.problem());
+            return cmd;
+        };
+        step.check = command("check", false);
+        step.apply = command("apply", true).value_or(RunnerSpec::SetupStep::Command{});
+        step.undo = command("undo", false);
+        step.undoAction = st.str("undoAction");
+        if (step.undo.has_value() != !step.undoAction.isEmpty())
+            st.fail(QStringLiteral("setup[] names undo and undoAction together, or neither"));
+        step.elevate = st.choice("elevate", {{"never", RunnerSpec::SetupStep::Elevate::Never}, {"needsAdmin", RunnerSpec::SetupStep::Elevate::NeedsAdmin},
+                                             {"always", RunnerSpec::SetupStep::Elevate::Always}},
+                                 RunnerSpec::SetupStep::Elevate::Never);
+        step.checkEveryPlay = st.flag("checkEveryPlay");
+        for (const RunnerSpec::SetupStep& other : std::as_const(s.setup)) {
+            if (other.key == step.key)
+                st.failField(QStringLiteral("key"), QStringLiteral("is used by another step"));
+        }
+        r.fail(st.problem());
+        s.setup << step;
+    }
+    for (const QJsonValue& v : r.array("keys")) {
+        Reader k(v.toObject(), QStringLiteral("keys[]."));
+        s.keys << RunnerSpec::GameKey{k.str("keys", true), k.str("action", true)};
+        r.fail(k.problem());
     }
     for (const QJsonValue& v : r.array("precache")) {
         Reader p(v.toObject(), QStringLiteral("precache[]."));
@@ -586,6 +650,7 @@ void applyFeed(QList<RunnerSpec>& list)
         r.environment.clear();
         r.options.clear();
         r.settings.clear();
+        r.setup.clear();
         r.configFile.clear();
         r.configPaths.clear();
         if (o.contains(QLatin1String("buildSteps"))) {

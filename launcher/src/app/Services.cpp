@@ -5,6 +5,7 @@
 
 Services::Services(QObject* parent)
     : QObject(parent)
+    , runnerSetup(settings)
     , emulator(settings, gate)
     , warmup(settings, gate)
     , covers(settings)

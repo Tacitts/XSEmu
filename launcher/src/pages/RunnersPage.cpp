@@ -290,6 +290,80 @@ public:
             body()->addWidget(perGame);
         }
 
+        // what it needs set on this PC, each with its action, its undo and what it last answered here
+        for (const RunnerSpec::SetupStep& step : spec.setup) {
+            body()->addWidget(Panel::rule());
+            auto* row = new QWidget;
+            row->setObjectName(QStringLiteral("setupRow-%1-%2").arg(spec.id, step.key));
+            auto* rh = new QHBoxLayout(row);
+            rh->setContentsMargins(20, 14, 20, 14);
+            rh->setSpacing(24);
+            auto* text = new QVBoxLayout;
+            text->setSpacing(3);
+            text->addWidget(new Label(step.label, Label::Style::BodyMedium, Theme::Role::Text));
+            auto* what = new Label(step.description, Label::Style::Small, Theme::Role::Text3);
+            what->setWordWrap(true);
+            text->addWidget(what);
+            SetupRow r;
+            r.key = step.key;
+            r.status = new Label({}, Label::Style::SmallMedium, Theme::Role::Text2);
+            r.status->setObjectName(QStringLiteral("setupStatus-%1-%2").arg(spec.id, step.key));
+            r.status->setWordWrap(true);
+            r.status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            text->addWidget(r.status);
+            rh->addLayout(text, 1);
+            auto* buttons = new QVBoxLayout;
+            buttons->setSpacing(6);
+            r.apply = new Button(step.action, Button::Variant::Secondary, Button::Size::Small, QStringLiteral("lock"));
+            r.apply->setObjectName(QStringLiteral("setup-%1-%2").arg(spec.id, step.key));
+            buttons->addWidget(r.apply, 0, Qt::AlignRight);
+            connect(r.apply, &Button::clicked, this, [this, step] { m_s.runnerSetup.run(m_spec, step, RunnerSetup::Mode::Apply, true); });
+            if (step.undo) {
+                r.undo = new Button(step.undoAction, Button::Variant::Ghost, Button::Size::Small);
+                r.undo->setObjectName(QStringLiteral("setupUndo-%1-%2").arg(spec.id, step.key));
+                buttons->addWidget(r.undo, 0, Qt::AlignRight);
+                connect(r.undo, &Button::clicked, this, [this, step] {
+                    // the undo may find nothing of its own to put back: its check says what is left
+                    m_s.runnerSetup.run(m_spec, step, RunnerSetup::Mode::Undo, true, [this, step](const RunnerSetup::Result&) {
+                        if (step.check)
+                            m_s.runnerSetup.run(m_spec, step, RunnerSetup::Mode::Quiet, false);
+                    });
+                });
+            }
+            buttons->addStretch(1);
+            rh->addLayout(buttons);
+            body()->addWidget(row);
+            m_setup << r;
+        }
+        connect(&m_s.runnerSetup, &RunnerSetup::changed, this, [this](const QString& id) {
+            if (id == m_spec.id)
+                refreshSetup();
+        });
+
+        // what its keys do in the game
+        if (!spec.keys.isEmpty()) {
+            body()->addWidget(Panel::rule());
+            auto* keys = new QWidget;
+            keys->setObjectName(QStringLiteral("keys-") + spec.id);
+            auto* kv = new QVBoxLayout(keys);
+            kv->setContentsMargins(20, 14, 20, 14);
+            kv->setSpacing(6);
+            kv->addWidget(new Label(QStringLiteral("Keys in the game"), Label::Style::BodyMedium, Theme::Role::Text));
+            auto* grid = new QGridLayout;
+            grid->setHorizontalSpacing(16);
+            grid->setVerticalSpacing(4);
+            for (int i = 0; i < spec.keys.size(); ++i) {
+                auto* k = new Label(spec.keys.at(i).keys, Label::Style::SmallMedium, Theme::Role::Text);
+                auto* a = new Label(spec.keys.at(i).action, Label::Style::Small, Theme::Role::Text2);
+                a->setWordWrap(true);
+                grid->addWidget(k, i, 0, Qt::AlignTop);
+                grid->addWidget(a, i, 1);
+            }
+            grid->setColumnStretch(1, 1);
+            kv->addLayout(grid);
+            body()->addWidget(keys);
+        }
+
         // the install steps, shown while installing and after a failure
         m_stepsRule = Panel::rule();
         body()->addWidget(m_stepsRule);
@@ -456,6 +530,7 @@ public:
                                      : QStringLiteral("This release publishes no SHA-256, so the download cannot be checked against the publisher's hash."));
         }
         RunnerUi::updatePrecacheBadge(m_precache, m_spec, m_s.settings.xsemuWarmup());
+        refreshSetup();
         m_default->setVisible(m_s.runners.defaultRunner(m_s.settings) == m_spec.id);
         const Runners::Recommendation rec = RunnerUi::recommendation(m_s);
         m_recommended->setText(RunnerUi::recommendedBadge(rec));
@@ -559,6 +634,47 @@ public:
     }
 
 private:
+    // each setup step's status, and whether its buttons may run it now
+    void refreshSetup()
+    {
+        using O = RunnerSpec::SetupStep::Outcome;
+        const quint32 vendor = m_s.hardware.info().gpuVendorId;
+        const bool installed = m_s.runners.isRunnable(m_spec.id);
+        const bool busy = m_s.runnerSetup.running(m_spec.id);
+        const QString inUse = m_s.runners.busyReason(m_spec.id);
+        for (const SetupRow& r : std::as_const(m_setup)) {
+            const auto it = std::find_if(m_spec.setup.cbegin(), m_spec.setup.cend(), [&r](const RunnerSpec::SetupStep& st) { return st.key == r.key; });
+            if (it == m_spec.setup.cend())
+                continue;
+            const RunnerSpec::SetupStep& step = *it;
+            const bool applies = RunnerSetup::applies(step, vendor);
+            const RunnerSetup::State state = m_s.runnerSetup.state(m_spec.id, step.key);
+            QString text = !applies ? QStringLiteral("Not needed with this PC's GPU") : busy ? QStringLiteral("Running\u2026") : RunnerSetup::describe(step, state);
+            const bool problem = applies && !busy && state.outcome && !state.settled();
+            if (problem && !state.line.isEmpty())
+                text += QStringLiteral(" \u00B7 ") + state.line;
+            r.status->setText(text);
+            r.status->setRole(!applies || !state.outcome ? Theme::Role::Text3
+                              : state.settled()          ? Theme::Role::Success
+                              : state.outcome == O::Failed ? Theme::Role::Danger
+                                                           : Theme::Role::Warning);
+            const QString why = !installed ? QStringLiteral("Install %1 first.").arg(m_spec.name)
+                                : !inUse.isEmpty() ? inUse
+                                : busy ? QStringLiteral("It is running now.")
+                                : !applies ? QStringLiteral("This PC's GPU does not need it.")
+                                           : QString();
+            const QString admin = step.elevate == RunnerSpec::SetupStep::Elevate::Never
+                                      ? QString()
+                                      : QStringLiteral(" Windows asks for administrator rights when it needs them; nothing runs as administrator otherwise.");
+            r.apply->setEnabled(why.isEmpty());
+            r.apply->setToolTip(why.isEmpty() ? QStringLiteral("Runs %1's own command for it.%2").arg(m_spec.name, admin) : why);
+            if (r.undo) {
+                r.undo->setEnabled(why.isEmpty());
+                r.undo->setToolTip(why.isEmpty() ? QStringLiteral("Puts back what %1's own command changed.%2").arg(m_spec.name, admin) : why);
+            }
+        }
+    }
+
     // what the last move or uninstall left to say; an error in danger
     void showNote(bool ok, const QString& message)
     {
@@ -599,6 +715,13 @@ private:
     QWidget* m_steps;
     QWidget* m_stepsRule;
     QList<StepRow> m_rows;
+    struct SetupRow {
+        QString key;
+        Label* status = nullptr;
+        Button* apply = nullptr;
+        Button* undo = nullptr;
+    };
+    QList<SetupRow> m_setup;
     QList<PixelBar*> m_bars;
     QWidget* m_foot;
     Label* m_error;
