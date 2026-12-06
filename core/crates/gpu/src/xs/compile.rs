@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use xsemu_telemetry::thread::{Role, spawn_with_stack};
 
@@ -83,6 +83,35 @@ pub const RAYS_OFF: super::com::Hresult = 0xA058_0001_u32 as i32;
 /// counted rather than logged as a failure.
 pub const COMPILING: super::com::Hresult = 0x8000_000a_u32 as i32;
 
+static WAIT_DISPATCHES: AtomicU32 = AtomicU32::new(512);
+static WAIT_LIMIT_MS: AtomicU32 = AtomicU32::new(100);
+
+/// Under [`skips`], dispatches of compute programs of at most `dwords` dwords of console code wait for their pipeline
+/// rather than being skipped (`gpu.wait_small_dispatches`), 0 none: a title's small compute passes clear, reset and
+/// count, and one skipped while it queues behind the frame's other compiles leaves what it should have reset to grow.
+pub fn set_wait_dispatches(dwords: u32) {
+    WAIT_DISPATCHES.store(dwords, Ordering::Relaxed);
+}
+
+/// Whether a dispatch of a compute program of `dwords` dwords waits for its pipeline under [`skips`].
+pub fn waits_for_dispatch(dwords: usize) -> bool {
+    let most = WAIT_DISPATCHES.load(Ordering::Relaxed);
+    most != 0 && dwords <= most as usize
+}
+
+/// Under [`skips`], how long a draw or dispatch that waits for its pipeline waits for each step of it (`gpu.wait_limit_ms`),
+/// 0 for as long as it takes. A pipeline one gave up on is skipped while it is made, as if nothing waited for it: a
+/// driver compile stuck behind the large ones must not hold the title's thread until the title's own watchdog fires.
+pub fn set_wait_limit(ms: u32) {
+    WAIT_LIMIT_MS.store(ms, Ordering::Relaxed);
+}
+
+/// How long a draw or dispatch waits for each step of its pipeline under [`set_wait_limit`]; `None` without a limit.
+pub fn wait_limit() -> Option<Duration> {
+    let ms = WAIT_LIMIT_MS.load(Ordering::Relaxed);
+    (ms != 0).then(|| Duration::from_millis(u64::from(ms)))
+}
+
 /// Skips draws and dispatches whose pipeline is still compiling from now on, or waits for the compile.
 pub fn set_skip(on: bool) {
     SKIP.store(on, Ordering::Relaxed);
@@ -144,6 +173,8 @@ struct Slot<T> {
     wanted: Arc<AtomicU32>,
     /// Where its job is, as a [`Progress`]: the job reports its memory gate and driver compile through [`job_at`].
     progress: Arc<AtomicU8>,
+    /// Whether a [`Pending::get_within`] ran out waiting for it: none waits for it again.
+    gave_up: AtomicBool,
 }
 
 impl<T> Slot<T> {
@@ -155,6 +186,7 @@ impl<T> Slot<T> {
             need: AtomicU8::new(need as u8),
             wanted: Arc::default(),
             progress: Arc::default(),
+            gave_up: AtomicBool::new(false),
         }
     }
 
@@ -278,6 +310,37 @@ impl<T: Send + Sync + 'static> Pending<T> {
         #[cfg(test)]
         WAITS_HERE.with(|n| n.set(n.get() + 1));
         v
+    }
+
+    /// The value, waiting up to `limit` for it as [`Pending::get`] does, or without a limit for `None`. `None` once a
+    /// wait for it ran out, this one or an earlier one, its job still first in the pool's queue: from then on it answers
+    /// as [`Pending::try_get`], at once.
+    pub fn get_within(&self, limit: Option<Duration>) -> Option<&T> {
+        let Some(limit) = limit else { return Some(self.get()) };
+        if let Some(v) = self.0.value.get() {
+            return Some(v);
+        }
+        if self.0.gave_up.load(Ordering::Relaxed) {
+            return self.try_get();
+        }
+        self.need(Need::Blocking);
+        let started = Instant::now();
+        let value = loop {
+            if let Some(v) = self.0.value.get() {
+                break Some(v);
+            }
+            if started.elapsed() >= limit {
+                if !self.0.gave_up.swap(true, Ordering::Relaxed) {
+                    STATS.gave_up.fetch_add(1, Ordering::Relaxed);
+                }
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        STATS.waits.add(started.elapsed());
+        #[cfg(test)]
+        WAITS_HERE.with(|n| n.set(n.get() + 1));
+        value
     }
 
     /// The value once it's made, without waiting. While it isn't, its job goes ahead of the ones made ahead, and ahead
@@ -1087,9 +1150,46 @@ fn gate() -> String {
     format!("{running} compiling{longest}, {large} of them large; {held} large held by the memory gate{why}")
 }
 
+/// The values `held` refers to, while every one is alive; else `again`'s, which `held` refers to from then on, so the
+/// next ask takes them while anything still holds them. Values are kept only by those using them.
+pub fn alive_or<K: Copy, T, E>(
+    held: &Mutex<Vec<(K, Weak<T>)>>,
+    again: impl FnOnce() -> Result<Vec<(K, Arc<T>)>, E>,
+) -> Result<Vec<(K, Arc<T>)>, E> {
+    let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(alive) = held.iter().map(|(k, w)| w.upgrade().map(|t| (*k, t))).collect::<Option<Vec<_>>>() {
+        return Ok(alive);
+    }
+    let made = again()?;
+    *held = made.iter().map(|(k, t)| (*k, Arc::downgrade(t))).collect();
+    Ok(made)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_are_kept_only_while_used_and_made_again_once_for_the_next_users() {
+        let first = vec![(1u8, Arc::new(vec![7u8]))];
+        let held = Mutex::new(first.iter().map(|(k, t)| (*k, Arc::downgrade(t))).collect::<Vec<_>>());
+        let made = AtomicU32::new(0);
+        let again = || {
+            made.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, ()>(vec![(1u8, Arc::new(vec![7u8]))])
+        };
+        let taken = alive_or(&held, again).unwrap();
+        assert!(Arc::ptr_eq(&taken[0].1, &first[0].1), "alive, so taken, not made");
+        assert_eq!(made.load(Ordering::Relaxed), 0);
+        drop((first, taken));
+        let recovered = alive_or(&held, again).unwrap();
+        assert_eq!((made.load(Ordering::Relaxed), &recovered[0].1[..]), (1, &[7u8][..]), "let go, so made again");
+        let shared = alive_or(&held, again).unwrap();
+        assert!(Arc::ptr_eq(&shared[0].1, &recovered[0].1), "the made-again values are taken while they're used");
+        assert_eq!(made.load(Ordering::Relaxed), 1);
+        drop((recovered, shared));
+        assert_eq!(alive_or(&held, || Err::<Vec<(u8, Arc<Vec<u8>>)>, _>("refused")), Err("refused"));
+    }
     use std::sync::atomic::AtomicU32;
     use std::sync::mpsc;
 
@@ -1201,6 +1301,14 @@ mod tests {
             .expect("the last");
         job();
         assert!(!asked, "memory is asked only for a large pick");
+    }
+
+    #[test]
+    fn small_dispatches_wait_up_to_the_setting_and_0_waits_for_none() {
+        assert!(waits_for_dispatch(96) && waits_for_dispatch(512) && !waits_for_dispatch(513));
+        set_wait_dispatches(0);
+        assert!(!waits_for_dispatch(96));
+        set_wait_dispatches(512);
     }
 
     #[test]
@@ -1365,6 +1473,29 @@ mod tests {
         assert!(first(ahead, [ahead, ahead].into_iter()), "as needed as the rest: any of them");
         assert!(!first(ahead, [ahead, bound].into_iter()), "one a skipped draw bound goes first");
         assert!(first(blocking, [ahead, bound, blocking].into_iter()));
+    }
+
+    #[test]
+    fn a_wait_runs_out_once_and_its_value_is_then_answered_without_waiting_until_made() {
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let pending = Pending::make_with(true, Need::Ahead, move || gate.lock().unwrap().recv().unwrap());
+        let gave_up = STATS.gave_up.load(Ordering::Relaxed);
+        let started = Instant::now();
+        assert!(pending.get_within(Some(Duration::from_millis(30))).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(30), "waited its limit");
+        assert_eq!(pending.0.need.load(Ordering::Relaxed), Need::Blocking as u8, "its job still first");
+        assert!(STATS.gave_up.load(Ordering::Relaxed) > gave_up, "counted");
+        let again = Instant::now();
+        assert!(pending.get_within(Some(Duration::from_secs(10))).is_none());
+        assert!(again.elapsed() < Duration::from_secs(5), "not waited for again");
+        go.send(()).unwrap();
+        while pending.try_get().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(pending.get_within(Some(Duration::from_millis(30))).is_some(), "made: answered");
+        let quick = Pending::make_with(true, Need::Ahead, || 7);
+        assert_eq!(quick.get_within(Some(Duration::from_secs(10))), Some(&7), "made within the limit: waited for");
     }
 
     #[test]

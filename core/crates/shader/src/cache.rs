@@ -153,8 +153,9 @@ pub fn describe() -> String {
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     let ms = |n: &AtomicU64| format!("{:.0} ms", get(n) as f64 / 1e6);
     let s = &STATS;
+    let remembered_mb = REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |r| r.bytes) as f64 / (1 << 20) as f64;
     let mut text = format!(
-        "{} from memory; {} translations and {} refusals read back in {}; {} new and {} stale: {} translated in {}, {} \
+        "{} from memory ({remembered_mb:.1} MB of DXIL remembered); {} translations and {} refusals read back in {}; {} new and {} stale: {} translated in {}, {} \
          refused in {} ({} of them may change)",
         get(&s.remembered),
         get(&s.hits),

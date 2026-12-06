@@ -83,6 +83,10 @@ struct Diag {
     buffer_bytes: u64,
     /// Title memory read at each `ExecuteCommandLists`: its address and bytes (`gpu.frame_diag_watch_at`).
     watch: Option<(u64, u32)>,
+    /// Host textures a named call read whose state its list didn't know: later frames copy them at each of their
+    /// transitions out of a write state, whatever their size and past the snapshots' count; by host texture, with the
+    /// title address it was read at, so a host texture made later at a released one's pointer isn't taken for it.
+    wanted: std::collections::HashMap<usize, u64>,
     capture: Option<Capture>,
     queue: Option<(ID3D12CommandQueue, ID3D12Fence, u64)>,
 }
@@ -137,11 +141,12 @@ enum Event {
     Reset {
         list: usize,
     },
-    /// A texture the call before it reads: its title address, and its copy (an index into `copies`) or why there is
-    /// none.
+    /// A texture the call before it reads: its title address, its host texture where one lives there, and its copy (an
+    /// index into `copies`) or why there is none.
     Input {
         list: usize,
         address: u64,
+        resource: Option<usize>,
         copy: Result<usize, String>,
     },
     /// The present that starts the frame diagnosed: submits after it are the frame's.
@@ -196,8 +201,8 @@ struct Capture {
     /// The state each host texture is in at the end of a list's recording so far, by list and texture, where a
     /// transition of the whole texture in that list says.
     states: std::collections::HashMap<(usize, usize), i32>,
-    /// How many of `copies` are inputs of the calls `gpu.frame_diag_buffers_of` names, and whether the snapshots
-    /// reached [`MOST_SNAPS`].
+    /// How many of `copies` are inputs of the calls `gpu.frame_diag_buffers_of` names, or snapshots of the textures
+    /// among them whose state wasn't known (`Diag::wanted`), and whether the other snapshots reached [`MOST_SNAPS`].
     inputs: usize,
     snaps_full: bool,
     refused: Vec<String>,
@@ -250,6 +255,7 @@ pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32, reads: Read
         buffers_of: [reads.buffers_of, reads.buffers_also],
         buffer_bytes: u64::from(reads.buffer_bytes.clamp(16, MOST_BUFFER_BYTES) & !3),
         watch: (reads.watch_at != 0).then_some((reads.watch_at, reads.watch_bytes.clamp(4, 4096) & !3)),
+        wanted: std::collections::HashMap::new(),
         capture: None,
         queue: None,
     });
@@ -596,15 +602,31 @@ pub fn inputs(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize,
     addresses.sort_unstable();
     addresses.dedup();
     let mut s = lock();
-    let Some(c) = s.as_mut().and_then(|d| d.capture.as_mut()) else { return };
+    let Some(d) = s.as_mut() else { return };
+    let Some(c) = d.capture.as_mut() else { return };
     for address in addresses {
-        let copy = input(device, l, list, c, address);
-        push(c, Event::Input { list, address, copy });
+        let Some(r) = super::resource::texture_at(address) else {
+            push(c, Event::Input { list, address, resource: None, copy: Err("no live texture starts there".into()) });
+            continue;
+        };
+        let id = windows::core::Interface::as_raw(r.inner.host()) as usize;
+        let copy = input(device, l, list, c, r);
+        if copy.as_ref().is_err_and(|why| why.starts_with(UNKNOWN_STATE)) {
+            d.wanted.insert(id, address);
+        }
+        push(c, Event::Input { list, address, resource: Some(id), copy });
     }
 }
 
-fn input(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, c: &mut Capture, address: u64) -> Result<usize, String> {
-    let r = super::resource::texture_at(address).ok_or("no live texture starts there")?;
+const UNKNOWN_STATE: &str = "its state here isn't known";
+
+fn input(
+    device: &ID3D12Device,
+    l: &ID3D12GraphicsCommandList,
+    list: usize,
+    c: &mut Capture,
+    r: super::com::ComPtr<super::resource::Resource>,
+) -> Result<usize, String> {
     let host = r.inner.host().clone();
     let id = windows::core::Interface::as_raw(&host) as usize;
     let state = c
@@ -612,7 +634,7 @@ fn input(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, c: &
         .get(&(list, id))
         .copied()
         .or_else(|| r.inner.fill.as_ref().and_then(|f| f.submitted(0)).map(|s| s.0))
-        .ok_or("its state here isn't known: no transition of the whole texture in this list, and not filled from title memory")?;
+        .ok_or_else(|| format!("{UNKNOWN_STATE}: no transition of the whole texture in this list, and not filled from title memory"))?;
     if c.inputs >= MOST_INPUTS {
         return Err(format!("past the {MOST_INPUTS} input copies a frame takes"));
     }
@@ -658,15 +680,21 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     let mut s = lock();
     let Some(d) = s.as_mut() else { return };
     let min_size = d.min_size;
-    let Some(c) = d.capture.as_mut() else { return };
     let id = windows::core::Interface::as_raw(r) as usize;
+    let wanted = d.wanted.get(&id).is_some_and(|&address| {
+        super::resource::texture_at(address).is_some_and(|t| windows::core::Interface::as_raw(t.inner.host()) as usize == id)
+    });
+    let Some(c) = d.capture.as_mut() else { return };
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { r.GetDesc() };
     let alias_9e5 = R32.contains(&(desc.Format.0 as u32)) && c.alias_hosts.contains(&id);
-    if too_small(desc.Width, desc.Height, min_size) && !alias_9e5 {
+    if too_small(desc.Width, desc.Height, min_size) && !alias_9e5 && !wanted {
         return;
     }
-    if c.copies.len() - c.inputs >= MOST_SNAPS {
+    if wanted && c.inputs >= MOST_INPUTS {
+        return;
+    }
+    if !wanted && c.copies.len() - c.inputs >= MOST_SNAPS {
         if !c.snaps_full {
             c.snaps_full = true;
             c.refused.push(format!("snapshots past the {MOST_SNAPS} a frame takes, from {id:#x} on"));
@@ -693,6 +721,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
                 }
             }
             c.copy_bytes += bytes;
+            c.inputs += usize::from(wanted);
             let index = c.copies.len();
             c.copies.push(Copy {
                 resource: id,
@@ -1249,6 +1278,20 @@ fn hex(words: &[u32]) -> String {
     words.chunks(8).map(|g| g.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ")
 }
 
+/// The last copy of host texture `resource` at a transition out of a write state before event `upto`, as its line.
+fn last_snap(c: &Capture, upto: usize, resource: usize, lines: &[String]) -> String {
+    c.events[..upto]
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::Snap { list, index } if c.copies[*index].resource == resource => {
+                Some(format!("its last copy before this, in list {list:#x}: {}", lines.get(*index).map_or("", String::as_str)))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "no copy of it before this in the frame (the frames after this one copy it as it leaves a write state)".into())
+}
+
 /// The last draw before event `upto` that wrote host texture `resource` as a target or depth target, with its outcome.
 fn last_draw(c: &Capture, upto: usize, resource: usize) -> String {
     c.events[..upto]
@@ -1348,7 +1391,7 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
                 };
                 copied.push(format!("        buffer {address:#x} ({bytes} bytes) after it: {read}"));
             }
-            Event::Input { list: l, address, copy } if *l == list => {
+            Event::Input { list: l, address, resource, copy } if *l == list => {
                 let read = match copy {
                     Ok(k) => {
                         let cp = &c.copies[*k];
@@ -1359,7 +1402,10 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
                             last_draw(c, at, cp.resource)
                         )
                     }
-                    Err(why) => why.clone(),
+                    Err(why) => match resource {
+                        Some(id) => format!("{why}; {}; last drawn into by {}", last_snap(c, at, *id, lines), last_draw(c, at, *id)),
+                        None => why.clone(),
+                    },
                 };
                 copied.push(format!("        texture {address:#x} it reads: {read}"));
             }

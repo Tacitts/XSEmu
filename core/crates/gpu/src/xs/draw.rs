@@ -45,6 +45,8 @@ pub struct DrawState {
     pub applied: bool,
     /// The expansion of the pipeline it was applied for, whose draws take the host topology it names.
     pub applied_expansion: Expanded,
+    /// Whether a render target is one the title has presented: its draws wait for their pipeline.
+    pub presents: bool,
     /// Under `gpu.frame_diag`, the host resources of the render targets and depth target.
     pub diag_targets: Vec<usize>,
     pub diag_depth: Option<usize>,
@@ -66,6 +68,7 @@ impl Default for DrawState {
             vertex_buffers: [[0; 4]; VERTEX_BUFFER_SLOTS as usize],
             applied: false,
             applied_expansion: Expanded::None,
+            presents: false,
             diag_targets: Vec::new(),
             diag_depth: None,
         }
@@ -237,6 +240,13 @@ unsafe extern "system" fn set_render_targets(
         (Some(v), Some(Some(d))) => (v, Some(d)),
         _ => (Vec::new(), None),
     };
+    let presents = handles.iter().any(|&h| {
+        // SAFETY: a view descriptor in title memory, read once above.
+        unsafe { ViewRecord::read(h, RTV) }
+            .filter(|r| !r.is_null())
+            .and_then(|r| super::commands::resource(r.resource as *mut c_void))
+            .is_some_and(|r| r.presented.load(std::sync::atomic::Ordering::Relaxed))
+    });
     let (diag_targets, diag_depth) = if super::frame_diag::armed() {
         let host = |h: u64, kind: u32| {
             // SAFETY: a view descriptor in title memory, read once above.
@@ -251,7 +261,9 @@ unsafe extern "system" fn set_render_targets(
     } else {
         (Vec::new(), None)
     };
-    rec(p).draw_state(|s| (s.targets, s.depth, s.diag_targets, s.diag_depth) = (targets, depth, diag_targets, diag_depth));
+    rec(p).draw_state(|s| {
+        (s.targets, s.depth, s.presents, s.diag_targets, s.diag_depth) = (targets, depth, presents, diag_targets, diag_depth)
+    });
 }
 
 /// `D3D12_INDEX_BUFFER_VIEW` as the title gives it: at its console address.
@@ -755,7 +767,11 @@ unsafe extern "system" fn execute_indirect(
         });
         (a, c)
     };
-    let gather = super::call_times::Kind::Gather;
+    let gather = match (&args, &counted) {
+        (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
+        (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
+        _ => super::call_times::Kind::InPlace,
+    };
     let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
     let Some(((a, a_at), (c, c_at))) = recorded else {
         return;

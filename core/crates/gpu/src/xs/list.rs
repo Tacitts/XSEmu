@@ -781,13 +781,16 @@ impl Recorder {
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
         let diag_images = RefCell::new(Vec::new());
-        let (programs, host) = pso.bind(&|layout, found| {
-            if diag {
-                diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
-                diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
-            }
-            self.known(true, pso, layout, found, &runs, &words)
-        })?;
+        let (programs, host) = pso.bind(
+            &|layout, found| {
+                if diag {
+                    diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
+                    diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
+                }
+                self.known(true, pso, layout, found, &runs, &words)
+            },
+            false,
+        )?;
         let Programs::Compute { program, threads } = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a graphics pipeline".into()));
         };
@@ -867,12 +870,12 @@ impl Recorder {
         mesh: bool,
         issue: impl FnOnce(&ID3D12GraphicsCommandList),
     ) -> Result<(), (Hresult, String)> {
-        let pipeline = {
+        let (pipeline, presents) = {
             let r = self.lock();
             if r.current.is_none() {
                 return Ok(());
             }
-            r.pipeline.clone()
+            (r.pipeline.clone(), r.draw.presents)
         };
         let Some(pipeline) = pipeline else { return Err((E_INVALIDARG, "no pipeline is set".into())) };
         let _scope = owner_scope(Owner::GpuObjects);
@@ -880,13 +883,16 @@ impl Recorder {
         let diag = super::frame_diag::wants_buffers(pipeline.inner.programs_named().iter().map(|p| p.id));
         let diag_buffers = RefCell::new(Vec::new());
         let diag_images = RefCell::new(Vec::new());
-        let (programs, host) = pipeline.inner.bind(&|layout, found| {
-            if diag {
-                diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
-                diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
-            }
-            self.known(false, &pipeline.inner, layout, found, &runs, &words)
-        })?;
+        let (programs, host) = pipeline.inner.bind(
+            &|layout, found| {
+                if diag {
+                    diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
+                    diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
+                }
+                self.known(false, &pipeline.inner, layout, found, &runs, &words)
+            },
+            presents,
+        )?;
         let Programs::Graphics(stages) = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a compute pipeline".into()));
         };
