@@ -694,7 +694,10 @@ impl Recorder {
         allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || issue(l, *threads));
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
         if diag {
-            self.diag_buffers(gpu, l, diag_buffers.into_inner());
+            let mut ranges = diag_buffers.into_inner();
+            ranges.sort_unstable();
+            ranges.dedup();
+            self.diag_buffers(gpu, l, ranges);
         }
         Ok(())
     }
