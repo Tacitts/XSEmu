@@ -977,6 +977,32 @@ fn cached(kept: Option<&[u8]>) -> D3D12_CACHED_PIPELINE_STATE {
     })
 }
 
+thread_local! {
+    /// Whether this thread holds the compile memory gate for the pipeline it makes now.
+    static GATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The compile memory gate held for one pipeline: taken once per thread, so a fallback compile inside a build that
+/// already holds it doesn't wait for room beside itself.
+struct Gate(Option<compile::Admitted>);
+
+impl Gate {
+    fn admit(dxil: usize) -> Gate {
+        if GATED.with(|g| g.replace(true)) {
+            return Gate(None);
+        }
+        Gate(Some(compile::admit(dxil)))
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        if self.0.take().is_some() {
+            GATED.with(|g| g.set(false));
+        }
+    }
+}
+
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
 /// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
 /// a kept one). A pipeline compiled here is kept under `key`.
@@ -1001,7 +1027,7 @@ fn with_kept(
         }
     }
     // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
-    let _admitted = turned_down.then(|| compile::admit(dxil));
+    let _admitted = turned_down.then(|| Gate::admit(dxil));
     let made = create(None)?;
     if pipeline_cache::enabled() {
         // SAFETY: a plain query on a live pipeline.
@@ -1224,7 +1250,7 @@ fn compiled(
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
-    let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| compile::admit(dxil));
+    let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
     if !on_pool {
         let _admitted = admit();
         return timed(&host).map(|h| Pending::ready(Ok(h)));
