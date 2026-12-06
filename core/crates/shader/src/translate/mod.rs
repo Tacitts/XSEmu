@@ -1895,7 +1895,9 @@ pub fn access_census(native: &NativeProgram, known: &Known) -> String {
             *counts.entry(format!("{kind} {} | {class}", inst.op.name())).or_default() += 1;
         }
     }
-    let mut out = format!(
+    let cross: Vec<String> = crate::ir::halves::cross_half(&program).iter().map(|c| format!("{c:?}")).collect();
+    let mut out = format!("layout {:?} cross-half {}: {}\n", layout(&program), cross.len(), cross.iter().take(12).cloned().collect::<Vec<_>>().join("; "));
+    out += &format!(
         "known: word3 {} runs {} guarded {} tables {:?} images {}\n",
         known.buffer_word3.len(),
         known.buffer_runs.len(),
