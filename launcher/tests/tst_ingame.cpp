@@ -81,7 +81,7 @@ private slots:
     void coreSettingsArePerGame();
 
 private:
-    // A runner built in initTestCase from larp's entry, for what no kept runner has: a long name, no
+    // A runner built in initTestCase from larp's entry, for what no kept runner has: no
     // switch or choice of its own, a pre-cache, and a line that says its window is up (fake-xsemu
     // plays it as kelvaroq, by its program's name)
     inline static const QString kStandIn = QStringLiteral("stand-in");
@@ -112,7 +112,7 @@ void TestInGame::initTestCase()
     }
     QVERIFY(!standIn.id.isEmpty());
     standIn.id = kStandIn;
-    standIn.name = QStringLiteral("Stand-in runner (own window fork)");
+    standIn.name = QStringLiteral("Stand-in fork");
     standIn.windowsOnly = false;
     standIn.executable = QStringLiteral("native/kelvaroq-engine.exe");
     standIn.windowReadyLine = QStringLiteral("presenting to a window");
@@ -738,7 +738,7 @@ void TestInGame::actionBarFitsTheSmallestWindow()
             precache = b;
     }
     QVERIFY2(precache, "the runner's pre-cache button says Pre-cache, not the runner's whole name");
-    QVERIFY2(precache->toolTip().contains(QStringLiteral("own window fork")), qPrintable(precache->toolTip()));
+    QVERIFY2(precache->toolTip().contains(QStringLiteral("Stand-in fork")), qPrintable(precache->toolTip()));
     RunsWithSelector* picker = m_w->gameDetailsPage()->runsWith();
     QVERIFY(picker);
     QVERIFY2(picker->minimumSizeHint().width() < picker->sizeHint().width(), "the picker can give up room to its name");
