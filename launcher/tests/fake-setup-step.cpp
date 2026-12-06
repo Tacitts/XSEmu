@@ -5,10 +5,12 @@
 //   remove  exit 0 once removed, 2 without administrator rights
 //   na      exit 3 (nothing to do on this PC); its last line says whether FAKE_SETUP_CLEARED reached it
 //   odd     exit 42 (a code no step declares)
+//   hang    prints a line, then never ends on its own
 // Every run appends "<mode> <elevated 0|1>" to FAKE_SETUP_LOG.
 #include <QCoreApplication>
 #include <QFile>
 #include <QTextStream>
+#include <QThread>
 
 int main(int argc, char** argv)
 {
@@ -46,6 +48,10 @@ int main(int argc, char** argv)
         if (qEnvironmentVariableIsSet("FAKE_SETUP_CLEARED"))
             out << "FAKE_SETUP_CLEARED reached the command\n";
         return 3;
+    }
+    if (mode == QLatin1String("hang")) {
+        out << "waiting for ever" << Qt::endl;
+        QThread::sleep(600);
     }
     return 42;
 }

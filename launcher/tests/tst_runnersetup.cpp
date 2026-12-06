@@ -62,6 +62,7 @@ private slots:
     void anAlwaysStepWithNoCheckRunsNothingQuietly();
     void aDeclinedPromptIsAFailureThatSaysSo();
     void codesNotListedFailAndNotApplicableIsSettled();
+    void aRunPastItsTimeIsStoppedAndSaysSo();
     void dueStepsFollowTheGpuAndWhatIsKept();
     void oneRunPerRunnerAtATime();
     void theRunnersClearedEnvironmentDoesNotReachIt();
@@ -276,6 +277,18 @@ void TestRunnerSetup::codesNotListedFailAndNotApplicableIsSettled()
     r = runAndWait(*m_setup, spec(st), st, Mode::Quiet, false);
     QCOMPARE(r.outcome, O::Failed);
     QVERIFY2(r.line.startsWith(QStringLiteral("It could not start")), qPrintable(r.line));
+}
+
+void TestRunnerSetup::aRunPastItsTimeIsStoppedAndSaysSo()
+{
+    Step st = step(Step::Elevate::Never);
+    st.apply.args = {QStringLiteral("hang")};
+    m_setup->setTimeoutMs(2000);
+    const RunnerSetup::Result r = runAndWait(*m_setup, spec(st), st, Mode::Quiet, false);
+    QCOMPARE(r.outcome, O::Failed);
+    QCOMPARE(r.exitCode, -1);
+    QCOMPARE(r.line, QStringLiteral("It did not finish within 2 seconds and was stopped."));
+    QVERIFY(!m_setup->running(QStringLiteral("fake-runner")));
 }
 
 void TestRunnerSetup::dueStepsFollowTheGpuAndWhatIsKept()

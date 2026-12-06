@@ -113,9 +113,14 @@ public:
             } else if (!info.hProcess) {
                 error = QStringLiteral("Windows started it as administrator but gave no way to see how it ended.");
             } else {
-                // until it has really ended: the runner stays busy while an administrator process may still
-                // change what the step sets, and a handle from runas may not be allowed to end it
-                if (WaitForSingleObject(info.hProcess, INFINITE) != WAIT_OBJECT_0) {
+                // past the time limit it is ended; the runner stays busy until it really has, as an
+                // administrator process still running could change what the step sets after a retry
+                DWORD waited = WaitForSingleObject(info.hProcess, DWORD(RunnerSetup::kTimeoutMs));
+                if (waited == WAIT_TIMEOUT) {
+                    TerminateProcess(info.hProcess, 1);
+                    waited = WaitForSingleObject(info.hProcess, INFINITE);
+                    error = QStringLiteral("It did not finish within %1 minutes as administrator and was stopped.").arg(RunnerSetup::kTimeoutMs / 60000);
+                } else if (waited != WAIT_OBJECT_0) {
                     error = QStringLiteral("Windows could not say how it ended as administrator (error %1).").arg(GetLastError());
                 } else {
                     DWORD exitCode = 0;
@@ -258,20 +263,23 @@ void RunnerSetup::runAsPlayer(const RunnerSpec& spec, const QString& program, co
     };
     auto* timer = new QTimer(p);
     timer->setSingleShot(true);
-    connect(timer, &QTimer::timeout, p, [p, end] {
+    auto timedOut = std::make_shared<bool>(false);
+    const QString late = QStringLiteral("It did not finish within %1 seconds and was stopped.").arg(m_timeoutMs / 1000);
+    connect(timer, &QTimer::timeout, p, [p, end, timedOut, late] {
+        *timedOut = true;
         p->kill();
-        p->waitForFinished(10000);
-        end(-1, QStringLiteral("It did not finish within %1 minutes.").arg(kTimeoutMs / 60000));
+        if (!p->waitForFinished(10000))
+            end(-1, late);
     });
-    connect(p, &QProcess::finished, p, [end](int code, QProcess::ExitStatus status) {
-        end(code, status == QProcess::CrashExit ? QStringLiteral("It crashed (exit code %1).").arg(code) : QString());
+    connect(p, &QProcess::finished, p, [end, timedOut, late](int code, QProcess::ExitStatus status) {
+        end(*timedOut ? -1 : code, *timedOut ? late : status == QProcess::CrashExit ? QStringLiteral("It crashed (exit code %1).").arg(code) : QString());
     });
     connect(p, &QProcess::errorOccurred, p, [p, end](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart)
             end(-1, QStringLiteral("It could not start: %1").arg(p->errorString()));
     });
     const auto [exe, argv] = commandLine(program, args);
-    timer->start(kTimeoutMs);
+    timer->start(m_timeoutMs);
     p->start(exe, argv);
 }
 

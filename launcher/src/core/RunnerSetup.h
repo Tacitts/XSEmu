@@ -33,7 +33,7 @@ public:
     // Runs a program as administrator and says how it ended: Windows asks the player first (ShellExecuteEx
     // "runas", one prompt). done(exitCode, error) on the context's thread; error is set when it did not
     // run or its end is not known (the prompt was declined), and exitCode then means nothing. done comes only
-    // once the process has ended, however long it takes, so nothing runs beside it.
+    // once the process has ended: past kTimeoutMs it is ended first, so nothing runs beside it.
     class Elevator {
     public:
         virtual ~Elevator() = default;
@@ -86,6 +86,8 @@ public:
     bool running(const QString& runnerId) const { return m_running.contains(runnerId); }
 
     static constexpr int kTimeoutMs = 120000;
+    // How long a run as the player may take before it is ended (kTimeoutMs; tests shorten it).
+    void setTimeoutMs(int ms) { m_timeoutMs = ms; }
 
 signals:
     void changed(const QString& runnerId);
@@ -97,4 +99,5 @@ private:
     AppSettings& m_settings;
     std::unique_ptr<Elevator> m_elevator;
     QSet<QString> m_running;
+    int m_timeoutMs = kTimeoutMs;
 };
