@@ -71,6 +71,11 @@ pub(crate) fn tally(body: &Body, lowered: &[Lowered]) {
         if let Some(costs) = &mut costs {
             let c = costs.entry(l.op).or_default();
             *c = (c.0 + 1, c.1 + u64::from(t.cost.made), c.2 + u64::from(t.cost.kept));
+            let mut parts = super::PART_COSTS.lock().unwrap_or_else(|e| e.into_inner());
+            for (name, pc) in &t.parts {
+                let c = parts.entry((l.op, name)).or_default();
+                *c = (c.0 + 1, c.1 + u64::from(pc.made), c.2 + u64::from(pc.kept));
+            }
         }
         if let Some(census) = &mut census {
             census.insert(l.at, t);

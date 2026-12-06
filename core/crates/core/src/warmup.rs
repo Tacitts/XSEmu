@@ -216,6 +216,8 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
     };
+    let parts = std::env::var_os("XSEMU_PART_COSTS").is_some();
+    xsemu_shader::testing::set_op_costs(parts);
     if let Ok(only) = std::env::var("XSEMU_WARMUP_ONLY") {
         let ids: Vec<u64> = only.split(',').filter_map(|s| u64::from_str_radix(s.trim(), 16).ok()).collect();
         let keep: std::collections::HashSet<_> = record
@@ -337,6 +339,14 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let line = progress_line(BOUND, &counts, total, secs, None, false);
     say(json_out, &line, String::new);
     eprintln!("xsemu-core: warm-up: {}", summary(&counts, total, secs));
+    if parts {
+        for c in xsemu_shader::testing::take_op_costs() {
+            eprintln!("opcost: {} n {} made {} kept {}", c.op, c.lowered, c.made, c.kept);
+        }
+        for (o, p, n, m, k) in xsemu_shader::testing::take_part_costs() {
+            eprintln!("partcost: {o} | {p} | n {n} made {m} kept {k}");
+        }
+    }
     for line in xsemu_gpu::xs::pipeline_stats::status() {
         eprintln!("xsemu-core: {line}");
     }

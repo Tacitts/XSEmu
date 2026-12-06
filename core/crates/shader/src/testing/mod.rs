@@ -70,6 +70,15 @@ pub(crate) static OP_COSTS_ON: std::sync::atomic::AtomicBool = std::sync::atomic
 pub(crate) static OP_COSTS: std::sync::Mutex<std::collections::BTreeMap<&'static str, (u64, u64, u64)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+pub(crate) static PART_COSTS: std::sync::Mutex<std::collections::BTreeMap<(&'static str, &'static str), (u64, u64, u64)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Scratch lever: the per (operation, part) tally, emptied.
+pub fn take_part_costs() -> Vec<(&'static str, &'static str, u64, u64, u64)> {
+    let costs = std::mem::take(&mut *PART_COSTS.lock().unwrap_or_else(|e| e.into_inner()));
+    costs.into_iter().map(|((o, p), (n, m, k))| (o, p, n, m, k)).collect()
+}
+
 /// Tallies, in every translation from now on, the DXIL instructions each console operation is lowered to, and those
 /// the translator's cleanup keeps (both before the driver's own optimisation), or stops; the compile lever's
 /// per-operation cost.
