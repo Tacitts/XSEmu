@@ -211,7 +211,8 @@ mod host {
             let answer = ask(&mut child, &frame);
             let exit = child.wait();
             client.running.lock().unwrap_or_else(|e| e.into_inner()).retain(|&h| h != handle);
-            client.ms_in_workers.fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+            let ms = started.elapsed().as_millis() as u64;
+            client.ms_in_workers.fetch_add(ms, Ordering::Relaxed);
             if !matches!(&exit, Ok(s) if s.success()) {
                 client.unclean.fetch_add(1, Ordering::Relaxed);
                 eprintln!("xsemu-core: compile worker: exited {}", exit.map_or_else(|e| e.to_string(), |s| s.to_string()));
@@ -220,6 +221,10 @@ mod host {
                 Some(a) => {
                     client.highest.fetch_max(a.peak, Ordering::Relaxed);
                     client.ms_in_jobs.fetch_add(a.ms, Ordering::Relaxed);
+                    let slow = crate::xs::pipeline_stats::slow_compile_ms();
+                    if slow != 0 && ms >= slow {
+                        eprintln!("xsemu-core: compile worker: {ms} ms, {} ms of it in its job, {} MB at its peak", a.ms, a.peak >> 20);
+                    }
                     if a.hr != 0 && !a.why.is_empty() {
                         eprintln!("xsemu-core: compile worker: {}", a.why);
                     }

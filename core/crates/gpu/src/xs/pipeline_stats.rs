@@ -158,6 +158,11 @@ pub fn set_slow_compiles(secs: u64) {
     SLOW_COMPILE_MS.store(secs.saturating_mul(1000), Ordering::Relaxed);
 }
 
+/// The shortest driver compile logged, in milliseconds; 0 logs none.
+pub fn slow_compile_ms() -> u64 {
+    SLOW_COMPILE_MS.load(Ordering::Relaxed)
+}
+
 /// A driver compile of `programs`: `work`'s result, its time added to the driver compiles and logged when slow.
 pub fn compile<T>(programs: &str, work: impl FnOnce() -> T) -> T {
     let started = Instant::now();
