@@ -229,6 +229,28 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         record.pipelines.retain(|p| p.programs().iter().any(|d| keep.contains(d)));
         eprintln!("xsemu-core: warm-up: XSEMU_WARMUP_ONLY keeps {} pipelines of {} programs", record.pipelines.len(), keep.len());
     }
+    if std::env::var_os("XSEMU_COMMON").is_some() {
+        let tagged: std::collections::HashSet<_> = record
+            .programs
+            .iter()
+            .filter(|(_, p)| xsemu_shader::translate::report_tag(&p.native).is_some())
+            .map(|(d, _)| *d)
+            .collect();
+        let mut n = 0;
+        for p in &mut record.pipelines {
+            let programs = p.programs();
+            if p.shape.is_empty() && programs.iter().any(|d| tagged.contains(d)) {
+                p.shape = vec![xsemu_shader::translate::Known::default(); programs.len()];
+            }
+            for (k, d) in p.shape.iter_mut().zip(programs) {
+                if tagged.contains(&d) {
+                    k.images_common = true;
+                    n += 1;
+                }
+            }
+        }
+        eprintln!("xsemu-core: warm-up: XSEMU_COMMON builds {n} programs' images for the common case");
+    }
     if let Some(k) = std::env::var("XSEMU_WARMUP_EVERY").ok().and_then(|k| k.parse::<usize>().ok()).filter(|&k| k > 0) {
         let mut i = 0;
         record.pipelines.retain(|_| {
