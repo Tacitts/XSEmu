@@ -139,7 +139,8 @@ signals:
     void progressChanged();
     void finished(const WarmupRun& run);
     void checked(const QString& titleId, qint64 unwarmed);
-    // A check of the game ended, answered or not; `stopped` when stopCheck ended it for a game or a warm-up.
+    // A check of the game ended, answered or not; `stopped` when stopCheck ended it for a game or a warm-up,
+    // said as the stop begins, before the process has gone.
     void checkEnded(const QString& titleId, bool stopped);
 
 private:

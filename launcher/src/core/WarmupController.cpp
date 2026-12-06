@@ -235,7 +235,8 @@ void WarmupController::check(const Game& game)
             }
         }
         p->deleteLater();
-        emit checkEnded(titleId, p->property("stopped").toBool());
+        if (!p->property("stopped").toBool())
+            emit checkEnded(titleId, false);
     });
     connect(p, &QProcess::errorOccurred, this, [this, p, titleId](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
@@ -250,8 +251,10 @@ void WarmupController::check(const Game& game)
 void WarmupController::stopCheck()
 {
     if (m_check && m_check->state() != QProcess::NotRunning) {
-        m_asked.remove(m_check->property("titleId").toString()); // stopped before it answered: the next look asks again
+        const QString titleId = m_check->property("titleId").toString();
+        m_asked.remove(titleId); // stopped before it answered: the next look asks again
         m_check->setProperty("stopped", true);
+        emit checkEnded(titleId, true);
         m_check->killTree();
         m_check->waitForFinished(3000); // gone before a warm-up starts: the Core refuses one beside another Core
     }
