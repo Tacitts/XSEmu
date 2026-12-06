@@ -891,6 +891,34 @@ mod resources {
         }
     }
 
+    /// Title memory some of whose pages write tracking holds read-only opens as a heap all the same: the host opens only
+    /// an allocation that is writable with one protection throughout.
+    #[test]
+    fn title_memory_with_watched_pages_opens_as_a_heap() {
+        use crate::xs::device::Device;
+        let Some(d) = crate::xs::entry::tests::private_device() else { return };
+        // SAFETY: the device is ours.
+        let device = unsafe { crate::xs::com::downcast::<Device>(d.as_raw()) }.unwrap();
+        let size = 0x20000;
+        let commit = || {
+            let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+            region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+            region
+        };
+        let probe = commit();
+        if device.inner.chunks.open(&device.inner.gpu.device, &device.inner.bindless, probe.base(), size as u64).is_err() {
+            skip("this host's D3D12 cannot open title memory as a heap");
+            return;
+        }
+        let region = commit();
+        xsemu_memory::watch::arm(region.base(), 0x1000);
+        let opened = device.inner.chunks.open(&device.inner.gpu.device, &device.inner.bindless, region.base(), size as u64);
+        xsemu_memory::watch::disarm(region.base(), 0x1000);
+        let (chunk, into) = opened.expect("opened with one page watched");
+        assert_eq!(into, 0);
+        assert!(chunk.size >= size as u64);
+    }
+
     /// A texture placed on title memory holds the title's tiled bytes, untiled, by the time the
     /// title's first submit after placing it runs: every subresource, each element where the
     /// console's layout put it.
@@ -1216,6 +1244,122 @@ mod resources {
         crate::xs::untile_gpu::set_verify(0);
         assert_eq!(crate::xs::fill::VERIFIED.load(std::sync::atomic::Ordering::Relaxed) - verified, 2, "both textures of one fill checked");
         assert_eq!(crate::xs::fill::MISMATCHED.load(std::sync::atomic::Ordering::Relaxed), 0, "and each matched the CPU untile");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
+    /// A fill layout packs any subset of a texture's subresources where `GetCopyableFootprints`, asked one at a time
+    /// from where the last one ended, puts them; and textures of the same description share one layout.
+    #[test]
+    fn a_fill_layout_packs_subresources_as_the_host_places_them_and_is_shared() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+        let Some(d) = crate::xs::entry::tests::private_device() else { return };
+        // SAFETY: a device of ours.
+        let dev = &unsafe { crate::xs::com::downcast::<crate::xs::device::Device>(d.as_raw()) }.unwrap().inner;
+        let place: unsafe extern "system" fn(
+            *mut c_void,
+            u64,
+            *const D3D12_RESOURCE_DESC,
+            u32,
+            *const c_void,
+            *const Guid,
+            *mut *mut c_void,
+        ) -> Hresult = call(d.as_raw(), "CreatePlacedResourceX");
+        let mut regions = Vec::new();
+        let mut placed = |dimension, layout: i32, format: u32, width: u64, height: u32, depth: u16, mips: u16| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: dimension,
+                Width: width,
+                Height: height,
+                DepthOrArraySize: depth,
+                MipLevels: mips,
+                Format: DXGI_FORMAT(format as i32),
+                Flags: D3D12_RESOURCE_FLAG_NONE,
+                Layout: D3D12_TEXTURE_LAYOUT(layout),
+                ..target(1)
+            };
+            let size = 0x40_0000;
+            let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+            region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+            let mut out = std::ptr::null_mut();
+            // SAFETY: CreatePlacedResourceX's shape, on memory we own, in PIXEL_SHADER_RESOURCE.
+            let texture = take(unsafe { place(d.as_raw(), region.base(), &desc, 0x80, std::ptr::null(), &IID_RESOURCE, &mut out) }, out);
+            regions.push(region);
+            texture
+        };
+        let resource = |t: &Unknown| {
+            // SAFETY: a live resource of ours.
+            unsafe { crate::xs::com::downcast::<crate::xs::resource::Resource>(t.as_raw()) }.unwrap()
+        };
+        let textures = [
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 28, 200, 120, 3, 5),
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 71, 256, 128, 2, 6),
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 61, 130, 70, 1, 3),
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE3D, 261, 28, 64, 16, 8, 4),
+        ];
+        for texture in &textures {
+            let r = resource(texture);
+            let layout = crate::xs::fill::Layout::new(&dev.gpu.device, &r.inner).expect("a layout");
+            let host = host_resource(texture);
+            // SAFETY: a valid resource.
+            let desc = unsafe { host.GetDesc() };
+            let count = layout.subresources() as u32;
+            let subsets: Vec<Vec<u32>> = [u32::MAX, 0x5555_5555, 0xaaaa_aaaa, 0x3333_3333, 0x0f0f_0f0f, 0x9249_2492, 0x1]
+                .into_iter()
+                .map(|bits| (0..count).filter(|i| bits >> (i % 32) & 1 != 0).collect())
+                .chain([vec![count - 1]])
+                .collect();
+            for wanted in subsets {
+                let (packed, end) = layout.pack(&wanted);
+                let mut at = 0u64;
+                for (&i, (j, f, rows)) in wanted.iter().zip(&packed) {
+                    let mut want = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+                    let (mut n, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
+                    // SAFETY: one entry each.
+                    unsafe {
+                        dev.gpu.device.GetCopyableFootprints(
+                            &desc,
+                            i,
+                            1,
+                            at,
+                            Some(&mut want),
+                            Some(&mut n),
+                            Some(&mut row_bytes),
+                            Some(&mut bytes),
+                        )
+                    };
+                    at = (want.Offset + bytes).next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
+                    assert_eq!(*j, i);
+                    assert_eq!(
+                        (f.Offset, f.Footprint.Width, f.Footprint.Height, f.Footprint.Depth, f.Footprint.RowPitch, f.Footprint.Format),
+                        (
+                            want.Offset,
+                            want.Footprint.Width,
+                            want.Footprint.Height,
+                            want.Footprint.Depth,
+                            want.Footprint.RowPitch,
+                            want.Footprint.Format
+                        ),
+                        "subresource {i} of {wanted:?}"
+                    );
+                    assert_eq!(
+                        (rows.offset as u64, rows.pitch as u32, rows.rows, rows.row_bytes as u64, rows.depth),
+                        (want.Offset, want.Footprint.RowPitch, n, row_bytes, want.Footprint.Depth),
+                        "subresource {i}"
+                    );
+                    let mips = u32::from(desc.MipLevels);
+                    assert_eq!((rows.mip, rows.slice), (i % mips, i / mips));
+                }
+                assert_eq!(end, at, "{wanted:?}");
+            }
+        }
+        let twin = placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 28, 200, 120, 3, 5);
+        let (a, b, other) = (resource(&textures[0]), resource(&twin), resource(&textures[1]));
+        let la = dev.fills.layout(&dev.gpu.device, &a.inner).unwrap();
+        let lb = dev.fills.layout(&dev.gpu.device, &b.inner).unwrap();
+        let lo = dev.fills.layout(&dev.gpu.device, &other.inner).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&la, &lb), "one layout for one description");
+        assert!(!std::sync::Arc::ptr_eq(&la, &lo), "another for another");
+        drop((la, lb, lo, textures, twin));
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 

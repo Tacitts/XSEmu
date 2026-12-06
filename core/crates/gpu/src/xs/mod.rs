@@ -148,6 +148,19 @@ pub struct Export {
     pub address: u64,
 }
 
+static FILL_PLANS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets `gpu.fill_plans`: whether fills from now on plan a texture from its description's layout, made once and
+/// shared, instead of laying out its description at every fill.
+pub fn set_fill_plans(on: bool) {
+    FILL_PLANS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether fills plan from shared layouts (`gpu.fill_plans`).
+pub fn fill_plans() -> bool {
+    FILL_PLANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Everything the Core answers for `d3d12_xs`: the entry points (Windows) and the IIDs.
 pub fn exports() -> Vec<Export> {
     let iids = abi::IID_EXPORTS.iter().map(|&(name, guid)| Export { module: "d3d12_xs", name, address: guid as *const abi::Guid as u64 });

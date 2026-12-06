@@ -60,6 +60,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.frame_diag_min_size",
+        group: "GPU",
+        label: "Frame diagnosis smallest texture",
+        help: "Diagnostics: textures whose width and height are both under this many texels aren't read back by gpu.frame_diag_at, so its copies go to the frame's large targets; the presented planes always are.",
+        kind: Kind::Int { min: 0, max: 16384, default: 0, unit: "texels" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.raytracing",
         group: "GPU",
         label: "Ray tracing",
@@ -210,6 +218,14 @@ pub const SETTINGS: &[Def] = &[
         help: "A queue's CopyPageMappingsX, CopyPageMappingsBatchX and ClearPageMappingsX return once their records are checked and queued, and are applied when the queue reaches them, its later signals and presents waiting for them; a refusal is logged then. Off, the call returns once the pages are remapped.",
         kind: Kind::Bool { default: false },
         apply: Apply::Restart,
+    },
+    Def {
+        id: "gpu.fill_plans",
+        group: "GPU",
+        label: "Plan texture fills from shared layouts",
+        help: "A texture filled from title memory is planned from its description's layout (its console surface and each subresource's footprint), made at its first fill and shared by the textures with the same description, instead of laid out again at every fill.",
+        kind: Kind::Bool { default: true },
+        apply: Apply::Live,
     },
     Def {
         id: "gpu.untile_on_gpu",

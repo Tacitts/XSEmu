@@ -332,9 +332,24 @@ pub fn pix_text(payload: &[u8]) -> String {
     runs.join(" ")
 }
 
+/// Whether a texture of `width` by `height` is under `min_size` on both sides (`gpu.frame_diag_min_size`).
+pub fn too_small(width: u64, height: u32, min_size: u32) -> bool {
+    width < u64::from(min_size) && height < min_size
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_texture_is_too_small_only_when_both_sides_are_under_the_size() {
+        assert!(!too_small(128, 128, 0), "0 copies every texture");
+        assert!(too_small(512, 512, 960));
+        assert!(!too_small(1920, 64, 960), "a wide strip is large");
+        assert!(!too_small(64, 1080, 960), "a tall strip is large");
+        assert!(!too_small(960, 540, 960), "the size itself is large enough");
+        assert!(!too_small(u64::from(u32::MAX) + 1, 1, 960), "a buffer-wide width");
+    }
 
     #[test]
     fn halves_read_as_ieee() {
