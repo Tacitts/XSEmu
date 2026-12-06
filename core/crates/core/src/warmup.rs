@@ -242,6 +242,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
     }
     if on("gpu.lazy_pipelines") && on("gpu.specialize_buffers") {
+        let _scope = owner_scope(Owner::GpuObjects);
         let tagged: std::collections::HashSet<_> =
             record.programs.iter().filter(|(_, p)| xsemu_shader::translate::report_tag(&p.native).is_some()).map(|(&d, _)| d).collect();
         as_first_built(&mut record.pipelines, |d| tagged.contains(d));
