@@ -204,6 +204,13 @@ pub fn latest() -> Arc<Snapshot> {
     LATEST.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).clone()
 }
 
+/// With `XSEMU_HEAP_CENSUS` set, the process's heaps and the plain private memory outside the Core's ranges as one
+/// log line (Windows): what `host.heaps` is made of. It holds each heap's lock while it counts, so it is a diagnostic,
+/// off by default.
+pub fn heap_census() -> Option<String> {
+    std::env::var_os("XSEMU_HEAP_CENSUS").and_then(|_| crate::sys::heap_census())
+}
+
 /// The latest snapshot without waiting for its lock (the crash handler asks): `None` while it is
 /// held.
 pub fn try_latest() -> Option<Arc<Snapshot>> {
