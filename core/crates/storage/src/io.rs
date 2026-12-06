@@ -693,7 +693,7 @@ fn failed(mut job: Job, f: Failure, read: u64) {
 /// meanwhile fails the checksum though the stream is whole; this tells the two apart in the log. A stream that fails
 /// again on its own has bad bytes, which a read again may not ([`Failure::passes`]).
 fn inflate_again(job: &Job, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
-    match inflate::zlib_apart(src, dst) {
+    match timed(|| inflate::zlib_apart(src, dst)) {
         Ok(n) => {
             eprintln!(
                 "xsemu-core: DirectStorage: {} inflated with a checksum that didn't match, then whole into memory of its own: \
@@ -714,8 +714,13 @@ fn inflate_again(job: &Job, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
 
 /// Inflates zlib `src` into `dst`, timed under `storage.stage_times`.
 fn timed_inflate(src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
+    timed(|| inflate::zlib(src, dst))
+}
+
+/// An inflate, timed under `storage.stage_times`.
+fn timed(inflate: impl FnOnce() -> Result<usize, i32>) -> Result<usize, i32> {
     let start = stats::stamp();
-    let result = inflate::zlib(src, dst);
+    let result = inflate();
     if let Some(start) = start {
         stats::COUNTERS.inflate_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
