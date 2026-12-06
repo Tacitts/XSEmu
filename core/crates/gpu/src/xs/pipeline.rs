@@ -1355,7 +1355,7 @@ fn compiled(
         compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    let gated = if compiles() { dxil } else { 0 };
+    let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
     Ok(Pending::make_gated_next(gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
         compile::job_at(Progress::MemoryGate);
