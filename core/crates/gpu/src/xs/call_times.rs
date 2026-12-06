@@ -27,6 +27,20 @@ static SUMS: Mutex<(BTreeMap<Call, Sum>, ByQueue)> = Mutex::new((BTreeMap::new()
 /// Calls, their nanoseconds and the nanoseconds before them on their list, by queue and kind.
 type ByQueue = BTreeMap<(&'static str, Kind), (u64, u64, u64)>;
 
+/// Each program's DXIL bytes and VGPRs, as its largest build had them, while timing is on.
+static BUILT: Mutex<BTreeMap<Program, (usize, u32)>> = Mutex::new(BTreeMap::new());
+
+/// Notes that `program` was built into `dxil` bytes of DXIL with `vgprs`, for the line, while timing is on.
+pub fn built(program: Program, dxil: usize, vgprs: u32) {
+    if !on() {
+        return;
+    }
+    let _scope = owner_scope(Owner::GpuObjects);
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    let b = built.entry(program).or_default();
+    *b = (b.0.max(dxil), vgprs);
+}
+
 /// How many programs the line names.
 const SHOWN: usize = 12;
 
@@ -220,6 +234,21 @@ pub fn call_text(c: &Call) -> String {
     format!("{} {}", kind_name(c.kind), programs_text(c))
 }
 
+/// [`programs_text`] with each program's DXIL and VGPRs where a build of it noted them ([`built`]).
+fn programs_built_text(c: &Call) -> String {
+    let built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    let programs: Vec<String> = c
+        .programs
+        .iter()
+        .filter(|p| p.dwords != 0)
+        .map(|p| match built.get(p) {
+            Some((dxil, vgprs)) => format!("{:016x}/{} [{} KiB DXIL, {vgprs} VGPRs]", p.id, p.dwords, dxil.div_ceil(1024)),
+            None => format!("{:016x}/{}", p.id, p.dwords),
+        })
+        .collect();
+    programs.join("+")
+}
+
 fn programs_text(c: &Call) -> String {
     let programs: Vec<String> = c.programs.iter().filter(|p| p.dwords != 0).map(|p| format!("{:016x}/{}", p.id, p.dwords)).collect();
     programs.join("+")
@@ -292,7 +321,7 @@ fn line(sums: BTreeMap<Call, Sum>, queues: ByQueue) -> Option<String> {
             };
             format!(
                 "{kind} {} x{} {:.1} ms (longest {:.1} ms{groups})",
-                programs_text(c),
+                programs_built_text(c),
                 s.calls,
                 s.ns as f64 / 1e6,
                 s.longest_ns as f64 / 1e6
