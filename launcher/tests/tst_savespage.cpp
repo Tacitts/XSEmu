@@ -104,7 +104,7 @@ void TestSavesPage::savesPageTransfersAndRestoresASlot()
     SaveTransfer::Target core;
     SaveTransfer::Target victory;
     for (const auto& target : SaveTransfer::targets(title, s.settings, s.runners.specs())) {
-        if (target.runner == QLatin1String("victory-nvidia"))
+        if (target.runner == QLatin1String("sandbar"))
             victory = target;
     }
     // the legacy Core 0.3.0 ran: the launcher no longer runs it, but its saves stay a source
@@ -140,7 +140,7 @@ void TestSavesPage::savesPageTransfersAndRestoresASlot()
     QVERIFY2(copied, qPrintable(error));
     QCOMPARE(copied->blobs, incoming.blobs);
 
-    QVERIFY2(clickInView(&w, QStringLiteral("restoreSave-victory-nvidia")), "the backup the transfer made has a Restore button to click");
+    QVERIFY2(clickInView(&w, QStringLiteral("restoreSave-sandbar")), "the backup the transfer made has a Restore button to click");
     QCOMPARE(progress->state(), ProgressBlock::State::Running);
     QTRY_COMPARE(progress->state(), ProgressBlock::State::Finished);
     const auto restored = SaveStore::read(victory.root, *victory.format, slot, &error);
@@ -230,7 +230,7 @@ void TestSavesPage::theSavesShownAreThoseOfThePickedGame()
     QCOMPARE(second.scid(), QStringLiteral("00000000-0000-0000-0000-00000badf00d"));
     SaveTransfer::Target victory;
     for (const auto& target : SaveTransfer::targets(second, s.settings, s.runners.specs())) {
-        if (target.runner == QLatin1String("victory-nvidia"))
+        if (target.runner == QLatin1String("sandbar"))
             victory = target;
     }
     QVERIFY(victory.format);
@@ -243,12 +243,12 @@ void TestSavesPage::theSavesShownAreThoseOfThePickedGame()
     QTRY_VERIFY(picker->isVisible());
     QCOMPARE(picker->count(), 2);
     QVERIFY(import->isEnabled());
-    const QString slot = QStringLiteral("transferSave-victory-nvidia-SARC0042");
+    const QString slot = QStringLiteral("transferSave-sandbar-SARC0042");
     picker->setCurrentIndex(picker->findData(second.package));
     QTRY_VERIFY(w.findChild<QWidget*>(slot));
     picker->setCurrentIndex(picker->findData(first.package));
     QTRY_VERIFY(!w.findChild<QWidget*>(slot));
-    QTRY_VERIFY(w.findChild<QWidget*>(QStringLiteral("saveRunner-victory-nvidia")));
+    QTRY_VERIFY(w.findChild<QWidget*>(QStringLiteral("saveRunner-sandbar")));
 }
 
 QTEST_MAIN(TestSavesPage)

@@ -160,7 +160,7 @@ void TestRunnerCatalog::theBuiltInCatalogIsTheRepositoryFileWhole()
     QVERIFY2(built.usable(), qPrintable(built.error));
     QVERIFY2(built.skipped.isEmpty(), qPrintable(built.skipped.join(QLatin1Char('\n'))));
     QCOMPARE(built.runners.size(), QJsonDocument::fromJson(file).object().value(QStringLiteral("runners")).toArray().size());
-    for (const QString& id : {QStringLiteral("kelvaroq"), QStringLiteral("darner"), QStringLiteral("victory-dexnom"), QStringLiteral("whiplash-amd")})
+    for (const QString& id : {QStringLiteral("larp-amd"), QStringLiteral("darner"), QStringLiteral("victory-lite"), QStringLiteral("sandbar")})
         QVERIFY2(std::any_of(built.runners.begin(), built.runners.end(), [&id](const RunnerSpec& r) { return r.id == id; }), qPrintable(id));
 }
 
@@ -307,7 +307,7 @@ void TestRunnerCatalog::aStartUsesTheSavedCopyElseTheBuiltInOne()
 
     // a usable saved copy wins; an entry it leaves out keeps the built-in entry for that id
     const QByteArray saved = document({releaseRunner(QStringLiteral("saved")), with(releaseRunner(QStringLiteral("broken")), QStringLiteral("assetSha256"), QStringLiteral("x")),
-                                       with(releaseRunner(QStringLiteral("kelvaroq")), QStringLiteral("embed"), QStringLiteral("newmode"))});
+                                       with(releaseRunner(QStringLiteral("larp-amd")), QStringLiteral("embed"), QStringLiteral("newmode"))});
     QVERIFY(RunnerCatalog::save(saved));
     c = RunnerCatalog::atStart(&state, &read);
     QCOMPARE(state.source, RunnerCatalog::Source::Cache);
@@ -315,12 +315,12 @@ void TestRunnerCatalog::aStartUsesTheSavedCopyElseTheBuiltInOne()
     QCOMPARE(read, saved);
     QCOMPARE(c.runners.size(), 2);
     QCOMPARE(c.runners.at(0).id, QStringLiteral("saved"));
-    QCOMPARE(c.runners.at(1).id, QStringLiteral("kelvaroq"));
+    QCOMPARE(c.runners.at(1).id, QStringLiteral("larp-amd"));
     const QList<RunnerSpec> builtInList = RunnerCatalog::parse(RunnerCatalog::builtIn()).runners;
-    const auto builtInKelvaroq = std::find_if(builtInList.begin(), builtInList.end(), [](const RunnerSpec& r) { return r.id == QLatin1String("kelvaroq"); });
-    QVERIFY(builtInKelvaroq != builtInList.end());
-    QCOMPARE(c.runners.at(1).releaseTag, builtInKelvaroq->releaseTag);
-    QCOMPARE(c.runners.at(1).assetSha256, builtInKelvaroq->assetSha256);
+    const auto builtInLarpAmd = std::find_if(builtInList.begin(), builtInList.end(), [](const RunnerSpec& r) { return r.id == QLatin1String("larp-amd"); });
+    QVERIFY(builtInLarpAmd != builtInList.end());
+    QCOMPARE(c.runners.at(1).releaseTag, builtInLarpAmd->releaseTag);
+    QCOMPARE(c.runners.at(1).assetSha256, builtInLarpAmd->assetSha256);
     QCOMPARE(state.skipped.size(), 2);
 
     // saved under another built-in list (the launcher was updated since): the built-in list, until a fetch
@@ -369,7 +369,7 @@ void TestRunnerCatalog::onlyHttpsOrThisPcIsFetched()
 
 void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
 {
-    const RunnerSpec* before = Runners::find(QStringLiteral("kelvaroq"));
+    const RunnerSpec* before = Runners::find(QStringLiteral("larp-amd"));
     QVERIFY(before);
     const QString beforeName = before->name;
 
@@ -377,7 +377,7 @@ void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
     settings.setRunnerCatalogUrl(m_server.url().toString());
     RunnerManager manager;
     manager.setSettings(&settings);
-    m_server.body = document({releaseRunner(QStringLiteral("kelvaroq"), QStringLiteral("v9.0.0")), releaseRunner(QStringLiteral("brand-new")),
+    m_server.body = document({releaseRunner(QStringLiteral("larp-amd"), QStringLiteral("v9.0.0")), releaseRunner(QStringLiteral("brand-new")),
                               with(releaseRunner(QStringLiteral("bad")), QStringLiteral("assetUrl"), QStringLiteral("http://x/a.zip"))});
     QSignalSpy changed(&manager, &RunnerManager::catalogChanged);
     QSignalSpy done(&manager.catalogFetch(), &RunnerCatalogFetch::finished);
@@ -392,7 +392,7 @@ void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
     QVERIFY(Runners::find(QStringLiteral("brand-new")));
     QVERIFY(!Runners::find(QStringLiteral("bad")));
     QVERIFY(!Runners::find(QStringLiteral("darner")));
-    QCOMPARE(Runners::find(QStringLiteral("kelvaroq"))->releaseTag, QStringLiteral("v9.0.0"));
+    QCOMPARE(Runners::find(QStringLiteral("larp-amd"))->releaseTag, QStringLiteral("v9.0.0"));
     QCOMPARE(Runners::catalogState().source, RunnerCatalog::Source::Fetched);
     QCOMPARE(Runners::catalogState().skipped.size(), 1);
     QVERIFY(Runners::catalogState().skipped.first().startsWith(QStringLiteral("bad: ")));
@@ -402,7 +402,7 @@ void TestRunnerCatalog::aFetchReplacesTheListSavesItAndPointersStayValid()
         ids << args.first().toString();
     QVERIFY(ids.contains(QStringLiteral("brand-new")));
     QVERIFY(ids.contains(QStringLiteral("darner")));
-    QVERIFY(ids.contains(QStringLiteral("kelvaroq")));
+    QVERIFY(ids.contains(QStringLiteral("larp-amd")));
     // a pointer into the old list still reads the old entry
     QCOMPARE(before->name, beforeName);
 
@@ -454,7 +454,7 @@ void TestRunnerCatalog::aRefusedOrFailedFetchKeepsTheList()
 
 void TestRunnerCatalog::aPinMovedInTheCatalogIsOfferedWithoutALauncherRelease()
 {
-    // Whiplash has no repository to ask, so a moved pin was its only update, and a pin compiled into
+    // A runner hosted on a mirror with no repository to ask (larp) has a moved pin as its only update, and a pin compiled into
     // the launcher reached players only with a launcher release. A fetched catalog moves it at once.
     AppSettings settings(m_dir.filePath(QStringLiteral("pin.ini")));
     settings.setRunnerCatalogUrl(m_server.url().toString());

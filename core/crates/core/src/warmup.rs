@@ -20,6 +20,22 @@ pub const CANCELLED: u8 = 4;
 pub const ANOTHER_CORE: u8 = 3;
 #[cfg(windows)]
 pub const NO_DEVICE: u8 = 2;
+/// The exit code of a warm-up process that stopped to give back what the driver kept for the pipelines it refused,
+/// for the warm-up that started it to start another ([`supervise`]).
+#[cfg(windows)]
+const RESTART: u8 = 5;
+/// Set on a warm-up process another started: how many started before it, and the PID of the one that started it.
+#[cfg(windows)]
+const CHILD: &str = "XSEMU_WARMUP_CHILD";
+#[cfg(windows)]
+const PARENT: &str = "XSEMU_WARMUP_PARENT";
+/// The file a warm-up process that stops to restart leaves its counters and seconds in, for the next to go on from.
+#[cfg(windows)]
+const CARRY: &str = "XSEMU_WARMUP_CARRY";
+/// How long after a warm-up process starts the host's heaps are first read as its own: the telemetry's host pass reads
+/// them every 10 s.
+#[cfg(windows)]
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(25);
 
 #[cfg(windows)]
 /// DXIL bytes from which a compile counts among the giants the progress lines name.
@@ -72,6 +88,35 @@ impl Drop for Running<'_> {
 
 fn get(n: &AtomicU64) -> u64 {
     n.load(Ordering::Relaxed)
+}
+
+/// What a warm-up process that stopped to restart hands the next: its counters, all but those running, and its seconds.
+fn carried(counts: &Counts, secs: f64) -> serde_json::Value {
+    json!({
+        "failed": get(&counts.failed),
+        "compiled": get(&counts.compiled),
+        "kept": get(&counts.kept),
+        "same": get(&counts.same),
+        "rays_off": get(&counts.rays_off),
+        "compile_ms": get(&counts.compile_ms),
+        "read_back": get(&counts.read_back),
+        "read_back_ms": get(&counts.read_back_ms),
+        "secs": secs,
+    })
+}
+
+/// Takes up what [`carried`] handed on into `counts`; the seconds it ran.
+fn carry_on(counts: &Counts, v: &serde_json::Value) -> f64 {
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    counts.failed.store(n("failed"), Ordering::Relaxed);
+    counts.compiled.store(n("compiled"), Ordering::Relaxed);
+    counts.kept.store(n("kept"), Ordering::Relaxed);
+    counts.same.store(n("same"), Ordering::Relaxed);
+    counts.rays_off.store(n("rays_off"), Ordering::Relaxed);
+    counts.compile_ms.store(n("compile_ms"), Ordering::Relaxed);
+    counts.read_back.store(n("read_back"), Ordering::Relaxed);
+    counts.read_back_ms.store(n("read_back_ms"), Ordering::Relaxed);
+    v["secs"].as_f64().unwrap_or(0.0)
 }
 
 /// The phase of the launcher's list this warm-up runs: the pipelines a run bound.
@@ -264,10 +309,10 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     use xsemu_gpu::xs::record::Record;
     use xsemu_gpu::xs::warm::{Built, Translated, Warmer};
     use xsemu_settings::Store;
-    use xsemu_telemetry::Owner;
     use xsemu_telemetry::alloc::owner_scope;
     use xsemu_telemetry::sampler::{self, Sampler};
     use xsemu_telemetry::thread::{Role, spawn, spawn_with_stack};
+    use xsemu_telemetry::{Domain, Owner};
 
     let json_out = opts.progress_json;
     let started = Instant::now();
@@ -286,6 +331,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         ExitCode::SUCCESS
     };
     let Some(game) = &opts.game else { return nothing("no game folder given: nothing to warm up") };
+    let child: Option<u32> = std::env::var(CHILD).ok().and_then(|n| n.parse().ok());
     if !opts.check
         && let Some(pid) = other_core()
     {
@@ -302,6 +348,10 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         }
     }
     let on = |id: &str| store.key::<bool>(id).map(|k| store.get(k)).unwrap_or(false);
+    let restart_mb = store.key::<i64>("warmup.restart_mb").map(|k| store.get(k).max(0) as u64).unwrap_or(0);
+    if !opts.check && child.is_none() && restart_mb > 0 {
+        return supervise();
+    }
     if !on("gpu.shader_cache") {
         return nothing("gpu.shader_cache is off, so a run reads no cache a warm-up could fill");
     }
@@ -398,17 +448,34 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let threads = if opts.threads == 0 { xsemu_gpu::xs::compile::threads() } else { opts.threads };
     xsemu_gpu::xs::compile::set_threads(threads);
     let total = record.pipelines.len() as u64;
+    let counts = Arc::new(Counts::default());
+    let carry = std::env::var_os(CARRY).map(std::path::PathBuf::from);
+    let before_secs = match carry.as_ref().filter(|_| child.is_some_and(|n| n > 0)) {
+        Some(file) => std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).map_or(0.0, |v| carry_on(&counts, &v)),
+        None => 0.0,
+    };
+    // a warm-up started again after one stopped to give memory back goes on where that one stopped: the pipelines it
+    // tried are counted done, and the launcher sees one warm-up
+    if child.is_some_and(|n| n > 0) {
+        let (pipelines, keys): (Vec<_>, Vec<_>) = std::mem::take(&mut record.pipelines)
+            .into_iter()
+            .zip(std::mem::take(&mut record.keys))
+            .filter(|(_, k)| !record.warmed.contains(&(*k, host)))
+            .unzip();
+        counts.done.store(total - pipelines.len() as u64, Ordering::Relaxed);
+        (record.pipelines, record.keys) = (pipelines, keys);
+    } else {
+        say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
+    }
     let read_backs = Arc::new(xsemu_gpu::xs::pipeline_cache::ReadBacks::under(&exe_name()));
     let owed: Arc<Vec<bool>> = Arc::new(record.keys.iter().map(|k| !record.is_warmed(k, &read_back)).collect());
     let pipelines = Arc::new(record.pipelines);
     let pipeline_keys = Arc::new(record.keys);
-    say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
     let cancel = Arc::new(AtomicBool::new(false));
     if json_out {
         let cancel = cancel.clone();
         let _ = spawn("warm-up-stdin", Role::Io, move || watch(std::io::stdin().lock(), &cancel));
     }
-    let counts = Arc::new(Counts::default());
     let next = Arc::new(AtomicU64::new(0));
     let keys = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let said = Arc::new(AtomicU64::new(0));
@@ -515,26 +582,60 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         })
         .collect();
     let mut held = xsemu_gpu::xs::compile::held_for_memory();
+    let host_heaps_mb = || {
+        sampler::try_latest().and_then(|s| {
+            s.owners.iter().find(|r| r.owner == Owner::HostHeaps && r.domain == Domain::Ram).map(|r| r.bytes.max(0) as u64 >> 20)
+        })
+    };
+    let (mut baseline, mut restart) = (None, false);
     while workers.iter().any(|w| !w.is_finished()) {
         std::thread::sleep(Duration::from_millis(250));
+        if child.is_some()
+            && !restart
+            && started.elapsed() >= SETTLE
+            && let Some(mb) = host_heaps_mb()
+        {
+            let b = *baseline.get_or_insert(mb);
+            if restart_due(mb.saturating_sub(b), restart_mb) {
+                eprintln!(
+                    "xsemu-core: warm-up: host.heaps {mb} MB, {} MB past this process's {b} MB (warmup.restart_mb {restart_mb}): \
+                     a new warm-up process once the running builds end",
+                    mb - b
+                );
+                restart = true;
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
         if phase_started.elapsed().as_millis() % 1000 >= 250 {
             continue;
         }
         let now = xsemu_gpu::xs::compile::held_for_memory();
         let ram = sampler::try_latest().map(|s| s.system.available >> 20).filter(|&mb| mb > 0);
-        let line = progress_line(BOUND, &counts, total, phase_started.elapsed().as_secs_f64(), ram, now > held);
+        let line = progress_line(BOUND, &counts, total, before_secs + phase_started.elapsed().as_secs_f64(), ram, now > held);
         held = now;
         say(json_out, &line, || summary(&counts, total, phase_started.elapsed().as_secs_f64()));
     }
     for w in workers {
         let _ = w.join();
     }
-    let secs = phase_started.elapsed().as_secs_f64();
+    let secs = before_secs + phase_started.elapsed().as_secs_f64();
     let line = progress_line(BOUND, &counts, total, secs, None, false);
     say(json_out, &line, String::new);
     eprintln!("xsemu-core: warm-up: {}", summary(&counts, total, secs));
     for line in xsemu_gpu::xs::pipeline_stats::status() {
         eprintln!("xsemu-core: {line}");
+    }
+    if restart && get(&counts.done) < total {
+        // the next process counts what this one tried as done; one that came out the same as another is covered once
+        // that other one's compile ends, which the next process tries if this one didn't finish it
+        for n in same_as_another.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            xsemu_gpu::xs::record::warmed(&pipeline_keys[*n], &host);
+        }
+        xsemu_gpu::xs::record::finish(Duration::from_secs(5));
+        if let Some(file) = &carry {
+            let _ = std::fs::write(file, carried(&counts, before_secs + started.elapsed().as_secs_f64()).to_string());
+        }
+        return ExitCode::from(RESTART);
     }
     let cancelled = cancel.load(Ordering::Relaxed) && get(&counts.done) < total;
     // a pipeline that came out the same as another is tried once that other one's compile ends, which only a complete
@@ -547,7 +648,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
             }
         }
     }
-    say(json_out, &done_line(&counts, total, started.elapsed().as_secs_f64(), cancelled), || summary(&counts, total, secs));
+    say(json_out, &done_line(&counts, total, before_secs + started.elapsed().as_secs_f64(), cancelled), || summary(&counts, total, secs));
     if cancelled { ExitCode::from(CANCELLED) } else { ExitCode::SUCCESS }
 }
 
@@ -563,6 +664,61 @@ fn exe_name() -> String {
     exe().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Runs the warm-up in processes of its own, one after another: each stops once the host's heaps have grown
+/// `warmup.restart_mb` past what they were when it settled ([`RESTART`]), since the driver keeps what it allocated for
+/// every pipeline it refused for the life of the process, and the next goes on where it stopped. Their lines go to the
+/// launcher as one warm-up's; a cancel on stdin reaches the one running.
+#[cfg(windows)]
+fn supervise() -> std::process::ExitCode {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("xsemu-core: warm-up: this program's path: {e}");
+            return std::process::ExitCode::from(1);
+        }
+    };
+    let carry = std::env::temp_dir().join(format!("xsemu-warmup-{}.json", std::process::id()));
+    let _gone = Removed(carry.clone());
+    for n in 0u32.. {
+        let status = std::process::Command::new(&exe)
+            .args(std::env::args_os().skip(1))
+            .env(CHILD, n.to_string())
+            .env(PARENT, std::process::id().to_string())
+            .env(CARRY, &carry)
+            .status();
+        match status.map(|s| s.code()) {
+            Ok(Some(code)) if code == i32::from(RESTART) => {
+                eprintln!("xsemu-core: warm-up: process {n} stopped to give its memory back; starting process {}", n + 1)
+            }
+            Ok(Some(code)) => return std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Ok(None) => return std::process::ExitCode::from(1),
+            Err(e) => {
+                eprintln!("xsemu-core: warm-up: starting process {n}: {e}");
+                return std::process::ExitCode::from(1);
+            }
+        }
+    }
+    unreachable!("0.. never ends")
+}
+
+/// A file removed when dropped.
+#[cfg(windows)]
+struct Removed(std::path::PathBuf);
+
+#[cfg(windows)]
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// When the host's heaps, grown `grown_mb` past what they were once the warm-up process settled, call for a new
+/// process: at `restart_mb` or more, unless `restart_mb` is 0.
+#[cfg(any(windows, test))]
+fn restart_due(grown_mb: u64, restart_mb: u64) -> bool {
+    restart_mb > 0 && grown_mb >= restart_mb
+}
+
 /// Another `xsemu-core.exe` process than this one, by its PID.
 #[cfg(windows)]
 fn other_core() -> Option<u32> {
@@ -574,13 +730,14 @@ fn other_core() -> Option<u32> {
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
     let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
     let me = std::process::id();
+    let parent: Option<u32> = std::env::var(PARENT).ok().and_then(|p| p.parse().ok());
     let mut found = None;
     // SAFETY: walks the snapshot with an entry of the size it says.
     let mut more = unsafe { Process32FirstW(snap, &mut e) }.is_ok();
     while more {
         let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
         let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-        if e.th32ProcessID != me && name.eq_ignore_ascii_case("xsemu-core.exe") {
+        if e.th32ProcessID != me && Some(e.th32ProcessID) != parent && name.eq_ignore_ascii_case("xsemu-core.exe") {
             found = Some(e.th32ProcessID);
             break;
         }
@@ -595,6 +752,34 @@ fn other_core() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restarted_warm_up_goes_on_with_the_counters_and_seconds_the_last_handed_on() {
+        let before = Counts::default();
+        for (n, v) in [
+            (&before.failed, 3),
+            (&before.compiled, 40),
+            (&before.kept, 7),
+            (&before.same, 2),
+            (&before.rays_off, 1),
+            (&before.compile_ms, 9000),
+            (&before.read_back, 11),
+            (&before.read_back_ms, 500),
+        ] {
+            n.store(v, Ordering::Relaxed);
+        }
+        let next = Counts::default();
+        let secs = carry_on(&next, &serde_json::from_str(&carried(&before, 312.5).to_string()).unwrap());
+        assert_eq!(secs, 312.5);
+        assert_eq!(done_line(&next, 100, secs, false), done_line(&before, 100, 312.5, false));
+    }
+
+    #[test]
+    fn a_new_process_is_due_once_the_host_heaps_grow_the_setting() {
+        assert!(!restart_due(4095, 4096));
+        assert!(restart_due(4096, 4096));
+        assert!(!restart_due(60_000, 0), "0 never restarts");
+    }
 
     /// A recorded shape without the common case (from before it, or after a report), and a pipeline built with no
     /// shape, are warmed as a run's first binds build them: each tagged program for its common case, the others as
