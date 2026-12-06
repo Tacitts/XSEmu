@@ -123,19 +123,21 @@ QList<SaveTransfer::Target> SaveTransfer::targets(const Title& title, const AppS
             continue;
         }
         // a runner's save layout is what its own spec declares: the VIctory lineage names
-        // VICTORY_DATA_DIR (DARNER_DATA_DIR since Darner's rename) for its profile and Leonida's
-        // runtime names LEONIDA_DATA_DIR. Only a
-        // declared entry counts — the same variable in the launcher's own environment (a standalone
-        // install on the machine) is not that runner's storage, so a runner that declares none has no
-        // layout to write into.
-        const auto declares = [spec](const QString& name) {
-            return std::any_of(spec->environment.cbegin(), spec->environment.cend(),
-                               [&name](const QPair<QString, QString>& entry) { return entry.first == name; });
-        };
-        const QString dataVariable = declares(QStringLiteral("VICTORY_DATA_DIR"))   ? QStringLiteral("VICTORY_DATA_DIR")
-                                     : declares(QStringLiteral("DARNER_DATA_DIR"))  ? QStringLiteral("DARNER_DATA_DIR")
-                                     : declares(QStringLiteral("LEONIDA_DATA_DIR")) ? QStringLiteral("LEONIDA_DATA_DIR")
-                                                                                    : QString();
+        // VICTORY_DATA_DIR (DARNER_DATA_DIR since Darner's rename) for its profile, Leonida's runtime
+        // LEONIDA_DATA_DIR and larp (and every build of it) LARP_DATA_DIR. All four keep the same
+        // container layout under <data>/<title id>/saves/<XUID>/<SCID>. Only a declared entry counts —
+        // the same variable in the launcher's own environment (a standalone install on the machine)
+        // is not that runner's storage, so a runner that declares none has no layout to write into.
+        static const QStringList profileVariables = {QStringLiteral("VICTORY_DATA_DIR"), QStringLiteral("DARNER_DATA_DIR"),
+                                                     QStringLiteral("LEONIDA_DATA_DIR"), QStringLiteral("LARP_DATA_DIR")};
+        QString dataVariable;
+        for (const QString& name : profileVariables) {
+            if (std::any_of(spec->environment.cbegin(), spec->environment.cend(),
+                            [&name](const QPair<QString, QString>& entry) { return entry.first == name; })) {
+                dataVariable = name;
+                break;
+            }
+        }
         const auto tokens = spec->tokens({}, {}, title.package, QStringLiteral("lockhart"), 0);
         const QString victoryData = dataVariable.isEmpty()
             ? QString()

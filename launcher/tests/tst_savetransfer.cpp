@@ -82,9 +82,7 @@ private slots:
             if (target.runner == QLatin1String("xsemu")) {
                 QCOMPARE(target.format, SaveStore::Format::Core);
                 QVERIFY(target.root.startsWith(temp.filePath(QStringLiteral("core/"))));
-            } else if (target.runner == QLatin1String("xvalkyrie") || target.runner == QLatin1String("openscarlett")
-                       || target.runner == QLatin1String("larp") || target.runner == QLatin1String("larp-amd")
-                       || target.runner == QLatin1String("larp-gimzzy")) {
+            } else if (target.runner == QLatin1String("xvalkyrie") || target.runner == QLatin1String("openscarlett")) {
                 QVERIFY(!target.format);
             } else {
                 QCOMPARE(target.format, SaveStore::Format::Victory);
@@ -93,9 +91,9 @@ private slots:
             if (target.format)
                 ++usable;
         }
-        // every runner but five (XValkyrie, OpenScarlett, larp, larp (AMD), larp (GIMZZY)) has a VIctory-lineage profile (VIctory-SandBar among them); Darner names its
-        // profile DARNER_DATA_DIR
-        QCOMPARE(usable, 13);
+        // every runner but two (XValkyrie, OpenScarlett) has a VIctory-lineage profile (VIctory-SandBar among them); Darner names its
+        // profile DARNER_DATA_DIR and the larp builds LARP_DATA_DIR
+        QCOMPARE(usable, 16);
         QCOMPARE(targets.size(), 18);
         QVERIFY(!QDir(temp.filePath(QStringLiteral("runners"))).exists());
 
