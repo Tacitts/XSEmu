@@ -567,12 +567,27 @@ fn sampler_of(
 }
 
 /// An image instruction, for the console lane being written.
+/// `image_bvh_intersect_ray` and `image_bvh64_intersect_ray` as a ray that misses every node: the Core builds no
+/// acceleration structures, so each of the four result dwords is the invalid node pointer (all ones), which a box
+/// node gives for a child the ray misses and a traversal pushes nothing for; read as a triangle's hit distance it is a
+/// NaN no range test takes. The program runs on and keeps its other effects.
+fn rays_miss(cx: &mut Ctx<'_, '_>, m: &Mimg) -> Result<()> {
+    let miss = cx.i32(-1);
+    for k in 0..4 {
+        cx.vdst(m.vdata + k, miss);
+    }
+    Ok(())
+}
+
 pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
     if op == Op::ImageGetResinfo {
         return resinfo(cx, m);
     }
     if op == Op::ImageGetLod {
         return lod_query(cx, m);
+    }
+    if matches!(op, Op::ImageBvhIntersectRay | Op::ImageBvh64IntersectRay) {
+        return rays_miss(cx, m);
     }
     if !taken(op) {
         return Err(Refusal::Op(op));

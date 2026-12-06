@@ -983,6 +983,7 @@ fn memory_cases() -> Vec<Case> {
         })
         .chain([mask_offsets()])
         .chain(group_info_cases())
+        .chain(rays_miss_cases())
         .chain(vector_load_cases())
         .chain(store_cases())
         .chain(sub_dword_cases())
@@ -3255,6 +3256,58 @@ fn group_info_cases() -> Vec<Case> {
             user_data: Vec::new(),
             floats: vec![false; 3],
             dump: vec![Operand::Vgpr(1), Operand::Vgpr(2), Operand::Vgpr(if pairs { 3 } else { 1 })],
+            memory: Vec::new(),
+            images: Vec::new(),
+        })
+        .collect()
+}
+
+/// A ray traced with `image_bvh_intersect_ray` and `image_bvh64_intersect_ray` in every other lane: each lane EXEC
+/// enables takes the result of a ray that misses every node (four invalid node pointers), the others keep theirs.
+fn rays_miss_cases() -> Vec<Case> {
+    use Operand::*;
+    let mut a = Asm::new();
+    for k in 0..8 {
+        a.v("v_add_nc_u32", 20 + k, &[Vgpr(0), Int(k as i8)]);
+    }
+    a.sop1("s_mov_b64", Sgpr(24), ExecLo);
+    a.sop1("s_mov_b32", ExecLo, Literal(0x5555_5555));
+    for (op, vdata) in [(crate::isa::Op::ImageBvhIntersectRay, 20), (crate::isa::Op::ImageBvh64IntersectRay, 24)] {
+        let m = crate::isa::Mimg {
+            dmask: 0xF,
+            dim: 0,
+            unorm: false,
+            glc: false,
+            dlc: false,
+            slc: false,
+            r128: true,
+            tfe: false,
+            lwe: false,
+            a16: false,
+            d16: false,
+            vaddr: vec![4],
+            nsa: false,
+            vdata,
+            srsrc: 8,
+            ssamp: 0,
+        };
+        a.inst(op, Fields::Mimg(m));
+    }
+    a.sop1("s_mov_b64", ExecLo, Sgpr(24));
+    let code = a.finish();
+    let dump: Vec<Operand> = (20..28).map(Vgpr).collect();
+    [Wave::W32, Wave::W64]
+        .into_iter()
+        .map(|wave| Case {
+            pixel: None,
+            name: format!("rays-miss-{}", wave.lanes()),
+            code: code.clone(),
+            wave,
+            threads: 64,
+            groups: 1,
+            user_data: Vec::new(),
+            floats: vec![false; dump.len()],
+            dump: dump.clone(),
             memory: Vec::new(),
             images: Vec::new(),
         })

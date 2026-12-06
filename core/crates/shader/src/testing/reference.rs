@@ -1182,6 +1182,15 @@ impl State {
     /// border colour is picked by DST_SEL as a texel is.
     fn image(&mut self, op: Op, m: &Mimg, memory: &mut [(u64, Vec<u8>)]) -> Result<(), String> {
         let name = op.name();
+        if name.starts_with("image_bvh") {
+            let exec = self.exec();
+            for l in (0..self.lanes).filter(|l| exec >> l & 1 != 0) {
+                for k in 0..4 {
+                    self.v[l][usize::from(m.vdata) + k] = u32::MAX;
+                }
+            }
+            return Ok(());
+        }
         let form = sample_form(name);
         let sampling = form.is_some();
         let atomic = name.strip_prefix("image_atomic_");
