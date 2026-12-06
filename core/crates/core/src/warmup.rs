@@ -270,6 +270,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     );
 
     let threads = if opts.threads == 0 { DEFAULT_THREADS.min(xsemu_gpu::xs::compile::hardware_threads()) } else { opts.threads };
+    xsemu_gpu::xs::compile::set_threads(threads);
     let total = record.pipelines.len() as u64;
     let pipelines = Arc::new(record.pipelines);
     say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
