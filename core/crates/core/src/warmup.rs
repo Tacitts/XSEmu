@@ -152,6 +152,27 @@ fn say(json_out: bool, line: &str, human: impl FnOnce() -> String) {
     }
 }
 
+/// Each recorded pipeline's shape as a run's first binds build it: a program whose image accesses have a common case
+/// (`tagged`, by `translate::report_tag`) is built for it (`Known::images_common`, with a shape where it had none)
+/// until a run reports otherwise, and a report lasts one run, so every run's first builds are those. A record from
+/// before the common case, or a build after a report, has it off; warmed as recorded, it fills the caches with
+/// builds the next run's first binds don't ask for.
+#[cfg(any(windows, test))]
+fn as_first_built(pipelines: &mut [xsemu_gpu::xs::record::Pipeline], tagged: impl Fn(&xsemu_gpu::xs::record::Digest) -> bool) {
+    for p in pipelines {
+        let programs = p.programs();
+        if !programs.iter().any(&tagged) {
+            continue;
+        }
+        if p.shape.is_empty() {
+            p.shape = vec![xsemu_shader::translate::Known::default(); programs.len()];
+        }
+        for (k, d) in p.shape.iter_mut().zip(&programs) {
+            k.images_common |= tagged(d);
+        }
+    }
+}
+
 #[cfg(windows)]
 pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     use std::process::ExitCode;
@@ -212,13 +233,18 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if let Err(e) = xsemu_gpu::xs::record::open(Some(path.clone())) {
         eprintln!("xsemu-core: warm-up: the pipeline record can't be added to: {e}; samplers placed here aren't recorded");
     }
-    let record = match Record::read(&path) {
+    let mut record = match Record::read(&path) {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
     };
     drop(record_scope);
     if record.pipelines.is_empty() {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
+    }
+    if on("gpu.lazy_pipelines") && on("gpu.specialize_buffers") {
+        let tagged: std::collections::HashSet<_> =
+            record.programs.iter().filter(|(_, p)| xsemu_shader::translate::report_tag(&p.native).is_some()).map(|(&d, _)| d).collect();
+        as_first_built(&mut record.pipelines, |d| tagged.contains(d));
     }
     let _sampler = Sampler::start(|| Duration::from_secs(1));
     let gpu = match xsemu_gpu::device::Gpu::new(opts.warp) {
@@ -366,6 +392,24 @@ fn other_core() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recorded shape without the common case (from before it, or after a report), and a pipeline built with no
+    /// shape, are warmed as a run's first binds build them: each tagged program for its common case, the others as
+    /// recorded; a pipeline with no tagged program keeps its shape.
+    #[test]
+    fn recorded_shapes_are_warmed_as_a_runs_first_binds_build_them() {
+        use xsemu_gpu::xs::record::{Of, Pipeline};
+        use xsemu_shader::translate::Known;
+        let compute = |program: u8, shape: Vec<Known>| Pipeline { of: Of::Compute { program: [program; 16], threads: [64, 1, 1] }, shape };
+        let classed = Known { image_classes: vec![((0, 0), 1)], ..Known::default() };
+        let mut pipelines =
+            vec![compute(1, vec![classed.clone()]), compute(2, Vec::new()), compute(3, Vec::new()), compute(3, vec![classed.clone()])];
+        as_first_built(&mut pipelines, |d| d[0] != 3);
+        let common = Known { images_common: true, ..Known::default() };
+        assert_eq!(pipelines[0].shape, vec![Known { images_common: true, ..classed.clone() }]);
+        assert_eq!(pipelines[1].shape, vec![common]);
+        assert_eq!((pipelines[2].shape.clone(), pipelines[3].shape.clone()), (Vec::new(), vec![classed]));
+    }
 
     fn value(line: &str) -> serde_json::Value {
         serde_json::from_str(line).unwrap()
