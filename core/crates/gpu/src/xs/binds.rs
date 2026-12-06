@@ -81,10 +81,10 @@ pub fn buffers_in(at: u64, words: &[u32]) -> Vec<(u64, u64, u64)> {
         .collect()
 }
 
-/// A call of `kind` (a dispatch) running `programs`, reaching `buffers` (where each V# sits or the root address that
-/// names it, and the buffer's start and end) and the root addresses `direct`, with the outcome `dropped` (`None` for a call that ran): logs it if it reaches a watched
+/// A call of `kind` (a dispatch) running `programs`, reaching `buffers` through V#s (where each sits, the buffer's start
+/// and end) and `direct` through root addresses (each address, and the start and end of the buffer holding it), with the outcome `dropped` (`None` for a call that ran): logs it if it reaches a watched
 /// buffer, after making the buffers of the program the setting names watched.
-pub fn note(kind: &str, programs: &[Program], buffers: &[(u64, u64, u64)], direct: &[u64], dropped: Option<&str>) {
+pub fn note(kind: &str, programs: &[Program], buffers: &[(u64, u64, u64)], direct: &[(u64, u64, u64)], dropped: Option<&str>) {
     let setting = SETTING.load(Ordering::Relaxed);
     if setting == 0 {
         return;
@@ -92,20 +92,24 @@ pub fn note(kind: &str, programs: &[Program], buffers: &[(u64, u64, u64)], direc
     let _scope = owner_scope(Owner::GpuObjects);
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if setting < 1 << 32 && programs.iter().any(|p| p.id >> 32 == setting) {
-        for &(_, start, end) in buffers {
+        for &(_, start, end) in buffers.iter().chain(direct) {
             if s.watched.len() < WATCHED_MAX && !s.watched.contains(&(start, end)) {
                 s.watched.push((start, end));
                 eprintln!("xsemu-core: gpu.binds_diag: watching {start:#x}..{end:#x}, which {} reaches", names(programs));
             }
         }
     }
-    let watched = |at: u64| s.watched.iter().any(|&(lo, hi)| lo <= at && at < hi);
     let overlaps = |start: u64, end: u64| s.watched.iter().any(|&(lo, hi)| start < hi && lo < end);
     let reach: Vec<String> = buffers
         .iter()
         .filter(|&&(_, start, end)| overlaps(start, end))
         .map(|&(at, start, end)| format!("V# at {at:#x} over {start:#x}..{end:#x}"))
-        .chain(direct.iter().filter(|&&a| watched(a)).map(|a| format!("root address {a:#x}")))
+        .chain(
+            direct
+                .iter()
+                .filter(|&&(_, start, end)| overlaps(start, end))
+                .map(|&(a, start, end)| format!("root address {a:#x} in {start:#x}..{end:#x}")),
+        )
         .collect();
     if reach.is_empty() {
         return;
@@ -145,6 +149,10 @@ mod tests {
         assert_eq!(STATE.lock().unwrap().watched, vec![(0x9000, 0x9100)]);
         note("dispatch", &[p(0x5555_0000_0000_0000)], &[(0x20, 0x9080, 0x9090)], &[], Some("still compiling: queued"));
         assert_eq!(STATE.lock().unwrap().seen.get(&(0x5555_0000_0000_0000, "dropped: still compiling".to_string())), Some(&1));
+        note("dispatch", &[p(0xda61_c17b_0000_0001)], &[], &[(0xa010, 0xa000, 0xa100)], None);
+        assert_eq!(STATE.lock().unwrap().watched, vec![(0x9000, 0x9100), (0xa000, 0xa100)], "a root-bound buffer is learnt too");
+        note("dispatch", &[p(0x6666_0000_0000_0000)], &[], &[(0xa020, 0xa000, 0xa100)], None);
+        assert_eq!(STATE.lock().unwrap().seen.get(&(0x6666_0000_0000_0000, "ran".to_string())), Some(&1));
         set(0);
     }
 

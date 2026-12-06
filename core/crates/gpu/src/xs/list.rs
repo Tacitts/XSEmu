@@ -687,12 +687,10 @@ impl Recorder {
             let words = unsafe { std::slice::from_raw_parts(p as *const u32, (len / 4) as usize) };
             buffers.extend(binds::buffers_in(p, words));
         }
-        let direct = binds::addresses(&args);
-        for &a in &direct {
-            if let Some(b) = super::resource::buffer_at(a) {
-                buffers.push((a, b.inner.address, b.inner.address + b.inner.desc.Width));
-            }
-        }
+        let direct: Vec<(u64, u64, u64)> = binds::addresses(&args)
+            .into_iter()
+            .map(|a| super::resource::buffer_at(a).map_or((a, a, a + 1), |b| (a, b.inner.address, b.inner.address + b.inner.desc.Width)))
+            .collect();
         let dropped = r.as_ref().err().map(|e| e.1.as_str());
         binds::note("dispatch", pipeline.inner.programs_named(), &buffers, &direct, dropped);
     }
