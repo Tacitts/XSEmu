@@ -397,6 +397,14 @@ void TestInGame::aPlayWaitingOnAStoppedCheckDoesNothing()
     QVERIFY(!played);
     QVERIFY(!warmedUp);
     QVERIFY(!QApplication::activeModalWidget());
+
+    qputenv("FAKE_XSEMU_CHECK_DELAY_MS", "3000");
+    LaunchErrors::confirmPlay(m_w.get(), *m_s, garden, [&] { played = true; }, [&] { warmedUp = true; });
+    QVERIFY(m_s->warmup.checking(garden.titleId()));
+    m_s->settings.setXsemuWarmup(false);
+    qunsetenv("FAKE_XSEMU_CHECK_DELAY_MS");
+    QTRY_VERIFY_WITH_TIMEOUT(played, 10000);
+    QVERIFY(!warmedUp);
 }
 
 // The XSEmu warm-up turned off: it can't start, Play never asks for it, and the Warm-up page and Game

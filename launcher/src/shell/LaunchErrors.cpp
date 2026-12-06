@@ -424,8 +424,9 @@ void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, s
                     return;
                 waiting->setProperty("decided", true);
                 waiting->deleteLater();
-                // a check stopped for another game or a warm-up leaves this Play to that action
-                if (!s.warmup.asked(game.titleId()))
+                // a check stopped for another game or a warm-up leaves this Play to that action; with the
+                // warm-up turned off meanwhile, it plays
+                if (s.settings.xsemuWarmup() && !s.warmup.asked(game.titleId()))
                     return;
                 offerWarmup(window, s, game, play, warmUp);
             };
