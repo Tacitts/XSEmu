@@ -1167,6 +1167,9 @@ pub struct Resource {
     pub offset: u64,
     pub cpu_visible: bool,
     pub serial: u64,
+    /// Whether the title has presented it as a plane: a draw into it waits for its pipeline rather than being skipped
+    /// while that compiles ([`super::compile::waits_for_dispatch`]'s rule for presented targets).
+    pub presented: std::sync::atomic::AtomicBool,
     heap: D3D12_HEAP_PROPERTIES,
     heap_flags: D3D12_HEAP_FLAGS,
     /// Host views made for descriptors that name this resource, by the view's bytes.
@@ -1611,6 +1614,7 @@ impl Resource {
             offset: 0,
             cpu_visible,
             serial: SERIAL.fetch_add(1, Ordering::Relaxed),
+            presented: std::sync::atomic::AtomicBool::new(false),
             heap,
             heap_flags,
             views: Mutex::new(Vec::new()),
