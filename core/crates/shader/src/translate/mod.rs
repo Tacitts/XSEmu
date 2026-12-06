@@ -241,10 +241,10 @@ pub struct BufferPlace {
 /// beside a store reads its own view and the write view's copy of it (software filtering for a sample) isn't written.
 ///
 /// `images_common` builds the program's image accesses for the common case alone, which the host asks for until a
-/// run reports otherwise: an access whose T#'s number class no bind gave reads through the float view alone, its class
-/// checked as it runs, and a read whose T# the program chooses as it runs, which no bind can pair with a store, reads
-/// its own view, its slot compared with the stores'. One that finds an integer class or a store's slot reads 0 (writes
-/// nothing) or its own view and reports it (`binding::dynamic::report`, the word of [`report_tag`]), and the host
+/// run reports otherwise: a read whose T#'s number class no bind gave reads through the float view alone, its class
+/// checked as it runs (a store keeps every class, so none is lost), and a read whose T# the program chooses as it runs,
+/// which no bind can pair with a store, reads its own view, its slot compared with the stores'. One that finds an
+/// integer class or a store's slot reads 0 or its own view and reports it (`binding::dynamic::report`, the word of [`report_tag`]), and the host
 /// builds the program without this from then on: a switch over all three classes, and the write view's copy at a
 /// store's slot, as every build that isn't for a bind's shape has.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -590,12 +590,13 @@ fn translate_with(
         cx.images = images
             .into_iter()
             .map(|(at, mut bound)| {
-                let classed = images::classed(program.blocks[at.0].insts[at.1].op);
+                let op = program.blocks[at.0].insts[at.1].op;
+                let classed = images::classed(op);
                 bound.class = bound.place.fixed().filter(|_| classed).and_then(|place| {
                     let &(_, class) = known.image_classes.iter().find(|(p, _)| *p == place)?;
                     Some((class, known.image_guarded.contains(&place)))
                 });
-                if bound.class.is_none() && classed && known.images_common {
+                if bound.class.is_none() && classed && !images::writes(op) && known.images_common {
                     (bound.class, bound.speculative) = (Some((0, true)), true);
                 }
                 (at, bound)
