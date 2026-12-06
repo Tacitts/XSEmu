@@ -141,6 +141,56 @@ pub fn store_refusal(key: &[u8; 16]) {
     counter.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The kept pipelines a warm-up gave the driver under one executable name (`CachedPSO`), by key, which names the adapter
+/// and driver: NVIDIA's driver keeps what it makes of a compiled form in a cache of its own for each executable name, so
+/// a read-back counts only under the name it ran under. One file in the cache's folder for each name, its keys appended
+/// 16 bytes at a time; a torn last key is cut off as the file is read, so the keys after it line up.
+pub struct ReadBacks {
+    keys: Mutex<std::collections::HashSet<[u8; 16]>>,
+    file: Option<PathBuf>,
+}
+
+impl ReadBacks {
+    /// The keys read back under `name` (compared in lower case), from the folder pipelines are kept in; none, and none
+    /// kept, while pipelines aren't.
+    pub fn under(name: &str) -> ReadBacks {
+        let name = name.to_lowercase();
+        let file = FOLDER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .map(|f| f.join(format!("read-back-{}.xrb", md5(name.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())));
+        let bytes = file.as_ref().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+        let (whole, torn) = bytes.as_chunks::<16>();
+        if !torn.is_empty()
+            && let Some(f) = &file
+            && std::fs::write(f, whole.as_flattened()).is_err()
+        {
+            STATS.unwritten.fetch_add(1, Ordering::Relaxed);
+        }
+        ReadBacks { keys: Mutex::new(whole.iter().copied().collect()), file }
+    }
+
+    pub fn has(&self, key: &[u8; 16]) -> bool {
+        self.keys.lock().unwrap_or_else(|e| e.into_inner()).contains(key)
+    }
+
+    /// Adds `key`, kept for the warm-ups after when pipelines are kept.
+    pub fn mark(&self, key: &[u8; 16]) {
+        use std::io::Write;
+        let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        if !keys.insert(*key) {
+            return;
+        }
+        if let Some(f) = &self.file {
+            let appended = std::fs::OpenOptions::new().create(true).append(true).open(f).and_then(|mut f| f.write_all(key));
+            if appended.is_err() {
+                STATS.unwritten.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 /// Writes `bytes` beside `path` and renames them into place; false if either fails.
 fn write(path: &std::path::Path, bytes: &[u8]) -> bool {
     static WRITES: AtomicU64 = AtomicU64::new(0);
@@ -199,6 +249,38 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         assert_ne!(key(&[b"ab", b"c"]), key(&[b"a", b"bc"]));
         assert_eq!(key(&[b"ab", b"c"]), key(&[b"ab", b"c"]));
+    }
+
+    /// Keys read back under a name are found again under that name, in any case, and not under another; a torn last key
+    /// is left out.
+    #[test]
+    fn read_backs_are_kept_per_executable_name() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("xsemu-read-back-test-{}", std::process::id()));
+        set_folder(Some(dir.clone()), b"adapter, driver 1").unwrap();
+        let (a, b) = (key(&[b"a"]), key(&[b"b"]));
+        let here = ReadBacks::under("xsemu-core.exe");
+        here.mark(&a);
+        here.mark(&a);
+        assert!(here.has(&a) && !here.has(&b));
+        let again = ReadBacks::under("XSEmu-Core.EXE");
+        assert!(again.has(&a) && !again.has(&b), "read back from the folder, the name in any case");
+        assert!(!ReadBacks::under("xsemu-core-2.exe").has(&a), "another name's driver cache holds none of it");
+        let file =
+            std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "xrb"));
+        let file = file.unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 16, "a key marked twice is kept once");
+        std::fs::write(&file, [&a[..], &b[..7]].concat()).unwrap();
+        let torn = ReadBacks::under("xsemu-core.exe");
+        assert!(torn.has(&a) && !torn.has(&b));
+        torn.mark(&b);
+        let after = ReadBacks::under("xsemu-core.exe");
+        assert!(after.has(&a) && after.has(&b), "a key marked after a torn one reads back whole");
+        set_folder(None, &[]).unwrap();
+        let off = ReadBacks::under("xsemu-core.exe");
+        off.mark(&b);
+        assert!(off.has(&b), "kept in memory while pipelines aren't kept");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

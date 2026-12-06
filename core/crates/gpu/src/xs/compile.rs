@@ -683,13 +683,14 @@ struct Queue {
 
 impl Queue {
     /// The most needed job that may start, and whether it is large; among those needed as much, the one wanted most
-    /// recently ([`Slot::wanted`]), then the first to come. A large one starts only when `large_may_start`, else the
-    /// queue's large jobs stay where they are and the first pick among the rest is taken; `large_may_start` is asked
-    /// only when a large job is the pick, so a draw waiting on one gets it as soon as memory holds it.
-    fn next(&mut self, mut large_may_start: impl FnMut() -> bool) -> Option<(Job, bool)> {
+    /// recently ([`Slot::wanted`]), then the first to come. A large one starts only when `large_may_start` at its
+    /// level, else the queue's large jobs stay where they are and the first pick among the rest is taken;
+    /// `large_may_start` is asked only when a large job is the pick, so a draw waiting on one gets it as soon as memory
+    /// holds it. It is asked once: a level lower than one it refused is refused too.
+    fn next(&mut self, mut large_may_start: impl FnMut(u8) -> bool) -> Option<(Job, bool)> {
         let mut asked = None;
-        let mut may = || *asked.get_or_insert_with(&mut large_may_start);
-        for jobs in self.jobs.iter_mut().rev() {
+        for (level, jobs) in self.jobs.iter_mut().enumerate().rev() {
+            let mut may = || *asked.get_or_insert_with(|| large_may_start(level as u8));
             let pick = |only_small: bool| {
                 let mut best: Option<(usize, u32)> = None;
                 for (i, q) in jobs.iter().enumerate() {
@@ -764,8 +765,8 @@ impl Pool {
                         return;
                     }
                     let mut slot = None;
-                    let picked = q.next(|| {
-                        slot = LargeSlot::take();
+                    let picked = q.next(|level| {
+                        slot = LargeSlot::take(level);
                         slot.is_some()
                     });
                     if self.name == "gpu.compile" {
@@ -838,12 +839,15 @@ const LARGE_PEAK: u64 = 800 << 20;
 const MEMORY_FLOOR: u64 = 1 << 30;
 
 /// The large driver compiles running and the ones waiting for memory to start, and times one waited.
-static LARGE: Mutex<Large> = Mutex::new(Large { running: 0, waiting: Vec::new() });
+static LARGE: Mutex<Large> = Mutex::new(Large { running: 0, on_own_peak: false, waiting: Vec::new() });
 static LARGE_ENDED: Condvar = Condvar::new();
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
 struct Large {
     running: usize,
+    /// Whether one of them started for the present on its own peak alone ([`room_at`]): only one at a time may, as the
+    /// sampler's reading doesn't yet show what those started since hold.
+    on_own_peak: bool,
     /// Each waiting compile's [`Needed`]: the address of its job's need, 0 for one compiled where it's asked for.
     waiting: Vec<usize>,
 }
@@ -927,7 +931,7 @@ fn running() -> std::sync::MutexGuard<'static, Running> {
 /// A driver compile let start: counted running until it is dropped, and with `large`, its place among the large ones
 /// given back then.
 pub struct Admitted {
-    large: bool,
+    large: Option<Start>,
     id: u64,
 }
 
@@ -937,8 +941,8 @@ impl Drop for Admitted {
         running.started.remove(&self.id);
         running.publish();
         drop(running);
-        if self.large {
-            LARGE.lock().unwrap_or_else(|e| e.into_inner()).running -= 1;
+        if let Some(start) = self.large {
+            LARGE.lock().unwrap_or_else(|e| e.into_inner()).end(start);
             LARGE_ENDED.notify_all();
         }
     }
@@ -956,7 +960,7 @@ pub fn admit(dxil: usize) -> Admitted {
 /// while its own peak doesn't fit ([`small_may_start`]).
 pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted> {
     if PRE_ADMITTED.get() {
-        return Some(Admitted { large: false, id: running().start() });
+        return Some(Admitted { large: None, id: running().start() });
     }
     if dxil < LARGE_DXIL {
         while !small_may_start(dxil) {
@@ -966,16 +970,17 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
             HELD.fetch_add(1, Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        return Some(Admitted { large: false, id: running().start() });
+        return Some(Admitted { large: None, id: running().start() });
     }
     let me = NEED.get();
     let mut large = LARGE.lock().unwrap_or_else(|e| e.into_inner());
     large.waiting.push(me);
     running().hold(1);
-    loop {
-        let go = first(need_at(me), large.waiting.iter().map(|&w| need_at(w))) && large_may_start(large.running);
-        if go {
-            break;
+    let start = loop {
+        if first(need_at(me), large.waiting.iter().map(|&w| need_at(w)))
+            && let Some(start) = large.may_start(need_at(me))
+        {
+            break start;
         }
         if give_up() {
             let at = large.waiting.iter().position(|&w| w == me).expect("waiting");
@@ -987,15 +992,15 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
         }
         HELD.fetch_add(1, Ordering::Relaxed);
         large = LARGE_ENDED.wait_timeout(large, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
-    }
+    };
     let at = large.waiting.iter().position(|&w| w == me).expect("waiting");
     large.waiting.swap_remove(at);
-    large.running += 1;
+    large.begin(start);
     drop(large);
     LARGE_ENDED.notify_all();
     let mut running = running();
     running.hold(-1);
-    Some(Admitted { large: true, id: running.start() })
+    Some(Admitted { large: Some(start), id: running.start() })
 }
 
 /// [`admit`] without waiting: `None` while the compile may not start, so the caller can take other work meanwhile and
@@ -1003,16 +1008,18 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
 pub fn try_admit(dxil: usize) -> Option<Admitted> {
     if PRE_ADMITTED.get() || dxil < LARGE_DXIL {
         let go = PRE_ADMITTED.get() || small_may_start(dxil);
-        return go.then(|| Admitted { large: false, id: running().start() });
+        return go.then(|| Admitted { large: None, id: running().start() });
     }
     let mut large = LARGE.lock().unwrap_or_else(|e| e.into_inner());
-    if !(first(need_at(NEED.get()), large.waiting.iter().map(|&w| need_at(w))) && large_may_start(large.running)) {
+    let mine = need_at(NEED.get());
+    let start = first(mine, large.waiting.iter().map(|&w| need_at(w))).then(|| large.may_start(mine)).flatten();
+    let Some(start) = start else {
         HELD.fetch_add(1, Ordering::Relaxed);
         return None;
-    }
-    large.running += 1;
+    };
+    large.begin(start);
     drop(large);
-    Some(Admitted { large: true, id: running().start() })
+    Some(Admitted { large: Some(start), id: running().start() })
 }
 
 /// The host heap a driver compile peaks at for each byte of its DXIL: the most measured for an ordinary compile, 370 to
@@ -1041,11 +1048,54 @@ fn large_cap() -> usize {
     (threads() / 2).max(1)
 }
 
-/// Whether one more large compile may start beside `running` ones: under [`large_cap`], and while the PC's available
-/// memory, as the sampler last saw it, holds it ([`room`]).
-fn large_may_start(running: usize) -> bool {
-    running < large_cap()
-        && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, running))
+/// How a large compile starts: beside the running ones' peaks ([`room`]), or for the present on its own peak alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Start {
+    Beside,
+    OnOwnPeak,
+}
+
+impl Large {
+    /// How one more large compile needed as much as `level` may start, if it may, with the PC's available memory as the
+    /// sampler last saw it ([`room_at`]). One for a call that feeds the present may go one past [`large_cap`]; any other
+    /// stays under it.
+    fn may_start(&self, level: u8) -> Option<Start> {
+        let feeds = level > Need::Blocking as u8;
+        if self.running >= large_cap() + usize::from(feeds) {
+            return None;
+        }
+        match xsemu_telemetry::sampler::try_latest() {
+            Some(s) if s.system.available != 0 => room_at(s.system.available, self.running, feeds, self.on_own_peak),
+            _ => Some(Start::Beside),
+        }
+    }
+
+    fn begin(&mut self, start: Start) {
+        self.running += 1;
+        self.on_own_peak |= start == Start::OnOwnPeak;
+    }
+
+    fn end(&mut self, start: Start) {
+        self.running -= 1;
+        if start == Start::OnOwnPeak {
+            self.on_own_peak = false;
+        }
+    }
+}
+
+/// How `available` bytes hold one more large compile beside `running` ones, if they do. Any compile but the present's
+/// leaves one more peak free ([`room`] for one more), so the present's never wait behind the rest for memory; one for a
+/// call that feeds the present takes [`room`] like before, or else, while no other has (`on_own_peak`), starts on its
+/// own peak above [`MEMORY_FLOOR`] alone, however many run. One always runs.
+fn room_at(available: u64, running: usize, feeds: bool, on_own_peak: bool) -> Option<Start> {
+    let own = available.saturating_sub(MEMORY_FLOOR) >= LARGE_PEAK;
+    match feeds {
+        _ if running == 0 => Some(Start::Beside),
+        true if room(available, running) => Some(Start::Beside),
+        true if own && !on_own_peak => Some(Start::OnOwnPeak),
+        false if room(available, running + 1) => Some(Start::Beside),
+        _ => None,
+    }
 }
 
 /// Whether the PC's available memory, read now, holds [`MEMORY_FLOOR`] and one more [`LARGE_PEAK`]: a driver that gives
@@ -1070,25 +1120,26 @@ thread_local! {
 }
 
 /// A large compile's place, taken by the pool as it starts a large job and given back when the job ends.
-struct LargeSlot;
+struct LargeSlot(Start);
 
 impl LargeSlot {
-    /// A place for one more large compile, if memory holds it ([`room`]); none waits for one.
-    fn take() -> Option<LargeSlot> {
+    /// A place for one more large compile needed as much as `level`, if memory holds it ([`room_at`]); none waits for
+    /// one.
+    fn take(level: u8) -> Option<LargeSlot> {
         let mut large = LARGE.lock().unwrap_or_else(|e| e.into_inner());
-        let go = large.waiting.iter().all(|&w| need_at(w) < Need::Blocking as u8) && large_may_start(large.running);
-        if !go {
+        let start = large.waiting.iter().all(|&w| need_at(w) < Need::Blocking as u8).then(|| large.may_start(level)).flatten();
+        let Some(start) = start else {
             HELD.fetch_add(1, Ordering::Relaxed);
             return None;
-        }
-        large.running += 1;
-        Some(LargeSlot)
+        };
+        large.begin(start);
+        Some(LargeSlot(start))
     }
 }
 
 impl Drop for LargeSlot {
     fn drop(&mut self) {
-        LARGE.lock().unwrap_or_else(|e| e.into_inner()).running -= 1;
+        LARGE.lock().unwrap_or_else(|e| e.into_inner()).end(self.0);
         LARGE_ENDED.notify_all();
         if let Some(Some(pool)) = POOL.get() {
             pool.ready.notify_all();
@@ -1272,8 +1323,9 @@ fn gate() -> String {
         (0, _) => String::new(),
         _ if large >= large_cap() => format!(": {large} large running, as many as half the compile threads take"),
         (_, 0) => ": free RAM not known yet".to_string(),
-        (_, a) if !room(a, large) => format!(
-            ": {:.1} GB free RAM, below the {:.0} GB left to the PC and {:.1} GB for each of {} large and one more",
+        (_, a) if room_at(a, large, false, false).is_none() => format!(
+            ": {:.1} GB free RAM, below the {:.0} GB left to the PC and {:.1} GB for each of {} large, one more and one kept \
+             for the present's",
             gb(a),
             gb(MEMORY_FLOOR),
             gb(LARGE_PEAK),
@@ -1373,7 +1425,7 @@ mod tests {
 
     fn drain(pool: &Pool) {
         loop {
-            let job = pool.lock().next(|| true);
+            let job = pool.lock().next(|_| true);
             match job {
                 Some((job, _)) => job(),
                 None => break,
@@ -1399,7 +1451,7 @@ mod tests {
         q.jobs[Need::Bound as usize].push_back(queued(4, false, 9, job("skipped now, later")));
         q.jobs[Need::Ahead as usize].push_back(queued(5, false, 0, job("ahead")));
         q.jobs[Need::Blocking as usize].push_back(queued(6, false, 0, job("blocking")));
-        while let Some((job, _)) = q.next(|| true) {
+        while let Some((job, _)) = q.next(|_| true) {
             job();
         }
         assert_eq!(
@@ -1419,16 +1471,16 @@ mod tests {
         q.jobs[Need::Bound as usize].push_back(queued(1, false, 2, job("small, stale")));
         q.jobs[Need::Bound as usize].push_back(queued(2, true, 9, job("large, now")));
         q.jobs[Need::Bound as usize].push_back(queued(3, false, 8, job("small, recent")));
-        let (job, large) = q.next(|| false).expect("a small one");
+        let (job, large) = q.next(|_| false).expect("a small one");
         assert!(!large);
         job();
-        let (job, large) = q.next(|| true).expect("room now");
+        let (job, large) = q.next(|_| true).expect("room now");
         assert!(large);
         job();
         assert_eq!(*ran.lock().unwrap(), ["small, recent", "large, now"]);
         let mut asked = false;
         let (job, _) = q
-            .next(|| {
+            .next(|_| {
                 asked = true;
                 true
             })
@@ -1473,7 +1525,7 @@ mod tests {
         pool.submit(2, Need::Bound, false, true, build_wanted.clone(), job("its compile"));
         pool.submit(3, Need::Bound, true, true, build_wanted.clone(), job("a large compile"));
         let mut q = pool.lock();
-        while let Some((job, large)) = q.next(|| false) {
+        while let Some((job, large)) = q.next(|_| false) {
             assert!(!large);
             job();
         }
@@ -1494,7 +1546,7 @@ mod tests {
         q.jobs[Need::Ahead as usize].push_back(queued(3, false, 0, job("small ahead")));
         q.jobs[Need::Bound as usize].push_back(queued(4, false, 0, job("small bound")));
         let asked = std::cell::Cell::new(0);
-        let no_room = || {
+        let no_room = |_| {
             asked.set(asked.get() + 1);
             false
         };
@@ -1505,7 +1557,7 @@ mod tests {
         assert_eq!(*ran.lock().unwrap(), ["small bound", "small ahead"], "the small ones, most needed first");
         assert_eq!(q.large(), 2, "the large ones stay queued");
         assert_eq!(asked.get(), 3, "memory asked once a pick that passes a large job");
-        let (job, large) = q.next(|| true).expect("room now");
+        let (job, large) = q.next(|_| true).expect("room now");
         assert!(large);
         job();
         assert_eq!(ran.lock().unwrap().last(), Some(&"large bound"), "the most needed large one first");
@@ -1516,21 +1568,21 @@ mod tests {
         assert_eq!(peak_of(0), PEAK_LEAST);
         assert_eq!(peak_of(100 << 10), 540 * (100 << 10));
         let _gate = gate_state();
-        assert!(try_admit(LARGE_DXIL - 1).is_some_and(|a| !a.large), "no sampler in tests, so its peak fits");
+        assert!(try_admit(LARGE_DXIL - 1).is_some_and(|a| a.large.is_none()), "no sampler in tests, so its peak fits");
     }
 
     #[test]
     fn large_compiles_take_at_most_half_the_compile_threads() {
         let _gate = gate_state();
         let was = CONFIGURED.swap(4, Ordering::Relaxed);
-        let two = [LargeSlot::take(), LargeSlot::take()];
+        let two = [LargeSlot::take(Need::Bound as u8), LargeSlot::take(Need::Bound as u8)];
         assert!(two.iter().all(Option::is_some), "no sampler in tests, so memory holds them");
-        assert!(LargeSlot::take().is_none(), "a third would leave fewer than half the threads to ordinary pipelines");
+        assert!(LargeSlot::take(Need::Bound as u8).is_none(), "a third would leave fewer than half the threads to ordinary pipelines");
         drop(two);
         CONFIGURED.store(1, Ordering::Relaxed);
-        let one = LargeSlot::take();
+        let one = LargeSlot::take(Need::Bound as u8);
         assert!(one.is_some(), "one always runs");
-        assert!(LargeSlot::take().is_none());
+        assert!(LargeSlot::take(Need::Bound as u8).is_none());
         drop(one);
         CONFIGURED.store(was, Ordering::Relaxed);
         assert_eq!(LARGE.lock().unwrap().running, 0);
@@ -1539,11 +1591,11 @@ mod tests {
     #[test]
     fn a_job_the_pool_starts_as_large_passes_its_own_admit_at_once() {
         let _gate = gate_state();
-        let slot = LargeSlot::take().expect("no sampler in tests, so memory holds it");
+        let slot = LargeSlot::take(Need::Bound as u8).expect("no sampler in tests, so memory holds it");
         assert_eq!(LARGE.lock().unwrap().running, 1);
         PRE_ADMITTED.set(true);
         let admitted = admit_unless(LARGE_DXIL, || panic!("never waits"));
-        assert!(admitted.as_ref().is_some_and(|a| !a.large), "its place is the pool's");
+        assert!(admitted.as_ref().is_some_and(|a| a.large.is_none()), "its place is the pool's");
         PRE_ADMITTED.set(false);
         drop((admitted, slot));
         assert_eq!(LARGE.lock().unwrap().running, 0);
@@ -1556,6 +1608,50 @@ mod tests {
         assert!(room(MEMORY_FLOOR + 2 * LARGE_PEAK, 1), "two peaks above the floor");
         assert!(!room(MEMORY_FLOOR + 2 * LARGE_PEAK, 2));
         assert!(!room(MEMORY_FLOOR + 10 * LARGE_PEAK - 1, 9), "below by a byte");
+    }
+
+    #[test]
+    fn a_large_compile_for_the_present_needs_only_its_own_peak_and_the_rest_leave_one_free_for_it() {
+        use Start::*;
+        assert_eq!((room_at(0, 0, false, false), room_at(0, 0, true, true)), (Some(Beside), Some(Beside)), "one always runs");
+        assert_eq!(room_at(MEMORY_FLOOR + LARGE_PEAK, 6, true, false), Some(OnOwnPeak), "one peak above the floor, however many run");
+        assert_eq!(room_at(MEMORY_FLOOR + LARGE_PEAK, 6, true, true), None, "but one at a time: the reading doesn't show the first yet");
+        assert_eq!(room_at(MEMORY_FLOOR + 7 * LARGE_PEAK, 6, true, true), Some(Beside), "beside them all, as before");
+        assert_eq!(room_at(MEMORY_FLOOR + LARGE_PEAK - 1, 1, true, false), None, "below by a byte");
+        assert_eq!(room_at(MEMORY_FLOOR + 2 * LARGE_PEAK, 1, false, false), None, "its own and the running one's, none for the present");
+        assert_eq!(room_at(MEMORY_FLOOR + 3 * LARGE_PEAK, 1, false, false), Some(Beside));
+    }
+
+    #[test]
+    fn only_one_large_compile_at_a_time_runs_on_its_own_peak() {
+        let mut large = Large { running: 6, on_own_peak: false, waiting: Vec::new() };
+        large.begin(Start::OnOwnPeak);
+        assert!(large.on_own_peak);
+        assert_eq!(
+            room_at(MEMORY_FLOOR + LARGE_PEAK, large.running, true, large.on_own_peak),
+            None,
+            "the same reading lets no second one in"
+        );
+        large.begin(Start::Beside);
+        large.end(Start::Beside);
+        assert!(large.on_own_peak, "another's end leaves it");
+        large.end(Start::OnOwnPeak);
+        assert_eq!((large.running, large.on_own_peak), (6, false));
+    }
+
+    #[test]
+    fn a_large_compile_for_the_present_may_go_one_past_the_cap() {
+        let _gate = gate_state();
+        let was = CONFIGURED.swap(4, Ordering::Relaxed);
+        let two = [LargeSlot::take(Need::Blocking as u8), LargeSlot::take(Need::Blocking as u8)];
+        assert!(two.iter().all(Option::is_some), "no sampler in tests, so memory holds them");
+        assert!(LargeSlot::take(Need::Blocking as u8).is_none(), "a draw's own wait stays under the cap");
+        let present = LargeSlot::take(Level::feeds(0).0);
+        assert!(present.is_some(), "the present's goes one past it");
+        assert!(LargeSlot::take(Level::feeds(0).0).is_none(), "and only one");
+        drop((two, present));
+        CONFIGURED.store(was, Ordering::Relaxed);
+        assert_eq!(LARGE.lock().unwrap().running, 0);
     }
 
     #[test]
@@ -1825,12 +1921,12 @@ mod tests {
         q.jobs[Level::feeds(0).0 as usize].push_back(queued(1, true, 0, job("large, feeds 0")));
         q.jobs[Level::feeds(1).0 as usize].push_back(queued(2, false, 0, job("small, feeds 1")));
         q.jobs[Need::Blocking as usize].push_back(queued(3, false, 0, job("small, blocking")));
-        while let Some((job, large)) = q.next(|| false) {
+        while let Some((job, large)) = q.next(|_| false) {
             assert!(!large);
             job();
         }
         assert_eq!(*ran.lock().unwrap(), ["small, feeds 1", "small, blocking"]);
-        let (job, large) = q.next(|| true).expect("room now");
+        let (job, large) = q.next(|_| true).expect("room now");
         assert!(large);
         job();
         assert_eq!(ran.lock().unwrap().last(), Some(&"large, feeds 0"));

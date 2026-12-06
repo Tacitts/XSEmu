@@ -52,6 +52,10 @@ pub struct Counts {
     pub compiled: AtomicU64,
     pub kept: AtomicU64,
     pub same: AtomicU64,
+    /// Found compiled in the pipeline cache and given to the driver, as no warm-up had under this executable's name
+    /// ([`read_back_host`]), and the milliseconds the driver took over them.
+    pub read_back: AtomicU64,
+    pub read_back_ms: AtomicU64,
     pub rays_off: AtomicU64,
     /// Driver compiles running, past the compile memory gate, and those of them of at least `GIANT_DXIL` bytes.
     pub in_flight: AtomicU64,
@@ -95,6 +99,8 @@ fn carried(counts: &Counts, secs: f64) -> serde_json::Value {
         "same": get(&counts.same),
         "rays_off": get(&counts.rays_off),
         "compile_ms": get(&counts.compile_ms),
+        "read_back": get(&counts.read_back),
+        "read_back_ms": get(&counts.read_back_ms),
         "secs": secs,
     })
 }
@@ -108,6 +114,8 @@ fn carry_on(counts: &Counts, v: &serde_json::Value) -> f64 {
     counts.same.store(n("same"), Ordering::Relaxed);
     counts.rays_off.store(n("rays_off"), Ordering::Relaxed);
     counts.compile_ms.store(n("compile_ms"), Ordering::Relaxed);
+    counts.read_back.store(n("read_back"), Ordering::Relaxed);
+    counts.read_back_ms.store(n("read_back_ms"), Ordering::Relaxed);
     v["secs"].as_f64().unwrap_or(0.0)
 }
 
@@ -130,6 +138,7 @@ pub fn progress_line(phase: &str, counts: &Counts, total: u64, secs: f64, ram_fr
         "giants_compiling": get(&counts.giants),
         "in_flight": get(&counts.in_flight),
         "failed": get(&counts.failed),
+        "read_back": get(&counts.read_back),
         "phase": phase,
         "paused_for_ram": paused_for_ram,
     });
@@ -145,7 +154,7 @@ pub fn progress_line(phase: &str, counts: &Counts, total: u64, secs: f64, ram_fr
 /// The last line: what the pass built, whether it ran out its list, and its exit code.
 pub fn done_line(counts: &Counts, total: u64, secs: f64, cancelled: bool) -> String {
     let left = total.saturating_sub(get(&counts.done));
-    let built = get(&counts.compiled) + get(&counts.kept) + get(&counts.same);
+    let built = get(&counts.compiled) + get(&counts.kept) + get(&counts.same) + get(&counts.read_back);
     json!({
         "ev": "warmup_done",
         "built": built,
@@ -158,6 +167,7 @@ pub fn done_line(counts: &Counts, total: u64, secs: f64, cancelled: bool) -> Str
         "code": if cancelled && left > 0 { CANCELLED } else { 0 },
         "compiled": get(&counts.compiled),
         "kept": get(&counts.kept),
+        "read_back": get(&counts.read_back),
         "same": get(&counts.same),
         "rays_off": get(&counts.rays_off),
     })
@@ -188,9 +198,37 @@ fn host(adapter: &[u8], rays: [bool; 2]) -> xsemu_gpu::xs::record::Digest {
     xsemu_gpu::xs::record::host(&[adapter, &build, &rays.map(u8::from)].concat())
 }
 
-/// `--check`'s line: the recorded pipelines, and those no warm-up has built for this adapter and driver.
-pub fn check_line(pipelines: usize, unwarmed: usize) -> String {
-    json!({"ev": "warmup_check", "pipelines": pipelines, "unwarmed": unwarmed}).to_string()
+/// What a read-back mark is good for: the adapter and driver `adapter` names and the name this Core's executable has,
+/// in lower case, whatever its folder or build. NVIDIA's driver keeps what it makes of a compiled form it is given
+/// (`CachedPSO`) in a cache of its own for each executable name: a pipeline given to it under one name is read back
+/// again at full cost under another, and a new build under the same name finds it.
+#[cfg(any(windows, test))]
+fn read_back_host(adapter: &[u8], exe: &std::path::Path) -> xsemu_gpu::xs::record::Digest {
+    let name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    xsemu_gpu::xs::record::host(&[b"read back under".as_slice(), adapter, name.as_bytes()].concat())
+}
+
+/// The longest read-back counted as one the driver had kept, or cheap enough not to matter: one it took longer over is
+/// given to it again by the next warm-up, which finds it kept if this one's exit kept it.
+#[cfg(windows)]
+const READ_BACK_KEPT_MS: f64 = 1000.0;
+
+/// Whether what building a pipeline came to leaves nothing for the driver to read back under this executable's name:
+/// compiled here, read back quickly, nothing to read back, or a failure another warm-up would only repeat.
+#[cfg(windows)]
+fn read_back_settled(outcome: &Result<Option<xsemu_gpu::xs::warm::Built>, String>) -> bool {
+    use xsemu_gpu::xs::warm::Built;
+    match outcome {
+        Ok(Some(Built::ReadBack { ms })) => *ms <= READ_BACK_KEPT_MS,
+        Ok(Some(Built::Cancelled)) | Ok(None) => false,
+        Ok(Some(Built::Kept | Built::Compiled { .. } | Built::RaysOff)) | Err(_) => true,
+    }
+}
+
+/// `--check`'s line: the recorded pipelines, those no warm-up has built for this adapter and driver or read back under
+/// this executable's name, and of them the ones only owed a read-back.
+pub fn check_line(pipelines: usize, unwarmed: usize, read_back_owed: usize) -> String {
+    json!({"ev": "warmup_check", "pipelines": pipelines, "unwarmed": unwarmed, "read_back_owed": read_back_owed}).to_string()
 }
 
 pub fn error_line(message: &str) -> String {
@@ -216,12 +254,14 @@ pub fn watch(input: impl BufRead, cancel: &AtomicBool) {
 /// A one-line account of a pass for stderr.
 pub fn summary(counts: &Counts, total: u64, secs: f64) -> String {
     format!(
-        "{} of {total} recorded pipelines in {secs:.1} s: {} compiled ({:.1} s of driver compiles), {} already compiled, {} the same as \
-         another, {} tracing rays with gpu.raytracing off, {} failed",
+        "{} of {total} recorded pipelines in {secs:.1} s: {} compiled ({:.1} s of driver compiles), {} already compiled, {} read back \
+         ({:.1} s), {} the same as another, {} tracing rays with gpu.raytracing off, {} failed",
         get(&counts.done),
         get(&counts.compiled),
         get(&counts.compile_ms) as f64 / 1e3,
         get(&counts.kept),
+        get(&counts.read_back),
+        get(&counts.read_back_ms) as f64 / 1e3,
         get(&counts.same),
         get(&counts.rays_off),
         get(&counts.failed)
@@ -282,7 +322,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     };
     let nothing = |why: &str| {
         if opts.check {
-            say(json_out, &check_line(0, 0), || why.to_string());
+            say(json_out, &check_line(0, 0, 0), || why.to_string());
             return ExitCode::SUCCESS;
         }
         let counts = Counts::default();
@@ -345,19 +385,23 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if opts.check {
         let read_ms = read_started.elapsed().as_secs_f64() * 1e3;
         let adapter_started = Instant::now();
-        let host = match xsemu_gpu::device::driver_identity(opts.warp) {
-            Ok(identity) => host(&identity, rays(&on)),
+        let (host, read_back) = match xsemu_gpu::device::driver_identity(opts.warp) {
+            Ok(identity) => (host(&identity, rays(&on)), read_back_host(&identity, &exe())),
             Err(e) => return fail(NO_DEVICE, format!("no D3D12 adapter: {e}")),
         };
-        let unwarmed = record.unwarmed(&host);
+        let unwarmed = record.unwarmed_for(&[host, read_back]);
+        let read_back_owed = record.unwarmed(&read_back);
         let total = record.keys.len();
         eprintln!(
             "xsemu-core: warm-up --check: the record read in {read_ms:.0} ms, the adapter in {:.0} ms, {:.0} ms in all",
             adapter_started.elapsed().as_secs_f64() * 1e3,
             started.elapsed().as_secs_f64() * 1e3
         );
-        say(json_out, &check_line(total, unwarmed), || {
-            format!("{unwarmed} of {total} recorded pipelines not warmed up for this Core, GPU and driver")
+        say(json_out, &check_line(total, unwarmed, read_back_owed), || {
+            format!(
+                "{unwarmed} of {total} recorded pipelines not warmed up for this Core, GPU and driver, {read_back_owed} not read back under \
+                 this executable's name"
+            )
         });
         return ExitCode::SUCCESS;
     }
@@ -373,6 +417,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         Err(e) => return fail(NO_DEVICE, format!("no D3D12 device: {e}")),
     };
     let host = host(&gpu.driver_identity(), rays(&on));
+    let read_back = read_back_host(&gpu.driver_identity(), &exe());
     let caches = std::path::absolute(sandbox.join("xsemu-shader-cache"))
         .and_then(|f| xsemu_shader::cache::set_folder(Some(f)))
         .and_then(|()| std::path::absolute(sandbox.join("xsemu-pipeline-cache")))
@@ -422,6 +467,8 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     } else {
         say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
     }
+    let read_backs = Arc::new(xsemu_gpu::xs::pipeline_cache::ReadBacks::under(&exe_name()));
+    let owed: Arc<Vec<bool>> = Arc::new(record.keys.iter().map(|k| !record.is_warmed(k, &read_back)).collect());
     let pipelines = Arc::new(record.pipelines);
     let pipeline_keys = Arc::new(record.keys);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -447,19 +494,30 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                 said.clone(),
                 waiting.clone(),
             );
-            let (pipeline_keys, same_as_another) = (pipeline_keys.clone(), same_as_another.clone());
+            let (pipeline_keys, same_as_another, owed, read_backs) =
+                (pipeline_keys.clone(), same_as_another.clone(), owed.clone(), read_backs.clone());
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
-                let compile = |t: Translated, wait: bool| warmer.compile(t, &cancel, wait, |dxil| counts.running(dxil));
+                let compile =
+                    |t: Translated, read_back: bool, wait: bool| warmer.compile(t, read_back, &cancel, wait, |dxil| counts.running(dxil));
                 let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
                 let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
                     Err(why) => Some(Err(why)),
                     Ok(Err(built)) => Some(Ok(Some(built))),
                     Ok(Ok(t)) if !again && !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some(Ok(None)),
-                    Ok(Ok(t)) => match compile(t, wait) {
-                        Ok(Err(_)) => None,
-                        built => Some(built.map(|b| b.ok())),
-                    },
+                    Ok(Ok(t)) => {
+                        let (key, owed) = (t.key, !read_backs.has(&t.key));
+                        match compile(t, owed, wait) {
+                            Ok(Err(_)) => None,
+                            built => {
+                                let built = built.map(|b| b.ok());
+                                if owed && read_back_settled(&built) {
+                                    read_backs.mark(&key);
+                                }
+                                Some(built)
+                            }
+                        }
+                    }
                 };
                 while !cancel.load(Ordering::Relaxed) {
                     let mut outcome = None;
@@ -494,10 +552,17 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                         Ok(None) => same_as_another.lock().unwrap_or_else(|e| e.into_inner()).push(n),
                         _ => xsemu_gpu::xs::record::warmed(&pipeline_keys[n], &host),
                     }
+                    if owed[n] && read_back_settled(&outcome) {
+                        xsemu_gpu::xs::record::warmed(&pipeline_keys[n], &read_back);
+                    }
                     match outcome {
                         Ok(Some(Built::Cancelled)) => break,
                         Ok(None) => counts.same.fetch_add(1, Ordering::Relaxed),
                         Ok(Some(Built::Kept)) => counts.kept.fetch_add(1, Ordering::Relaxed),
+                        Ok(Some(Built::ReadBack { ms })) => {
+                            counts.read_back_ms.fetch_add(ms as u64, Ordering::Relaxed);
+                            counts.read_back.fetch_add(1, Ordering::Relaxed)
+                        }
                         Ok(Some(Built::RaysOff)) => counts.rays_off.fetch_add(1, Ordering::Relaxed),
                         Ok(Some(Built::Compiled { ms, .. })) => {
                             counts.compile_ms.fetch_add(ms as u64, Ordering::Relaxed);
@@ -578,10 +643,25 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if !cancelled {
         for n in same_as_another.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             xsemu_gpu::xs::record::warmed(&pipeline_keys[*n], &host);
+            if owed[*n] {
+                xsemu_gpu::xs::record::warmed(&pipeline_keys[*n], &read_back);
+            }
         }
     }
     say(json_out, &done_line(&counts, total, before_secs + started.elapsed().as_secs_f64(), cancelled), || summary(&counts, total, secs));
     if cancelled { ExitCode::from(CANCELLED) } else { ExitCode::SUCCESS }
+}
+
+/// This Core's executable, as the driver names its cache after it.
+#[cfg(windows)]
+fn exe() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_default()
+}
+
+/// This Core's executable's file name.
+#[cfg(windows)]
+fn exe_name() -> String {
+    exe().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Runs the warm-up in processes of its own, one after another: each stops once the host's heaps have grown
@@ -683,6 +763,8 @@ mod tests {
             (&before.same, 2),
             (&before.rays_off, 1),
             (&before.compile_ms, 9000),
+            (&before.read_back, 11),
+            (&before.read_back_ms, 500),
         ] {
             n.store(v, Ordering::Relaxed);
         }
@@ -760,8 +842,50 @@ mod tests {
 
     #[test]
     fn a_check_says_how_many_recorded_pipelines_no_warm_up_has_built() {
-        let v: serde_json::Value = serde_json::from_str(&check_line(1909, 12)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&check_line(1909, 12, 5)).unwrap();
         assert_eq!((v["ev"].as_str(), v["pipelines"].as_u64(), v["unwarmed"].as_u64()), (Some("warmup_check"), Some(1909), Some(12)));
+        assert_eq!(v["read_back_owed"].as_u64(), Some(5));
+    }
+
+    /// A read-back mark holds for the executable's name on one adapter and driver, whatever folder or build it is.
+    #[test]
+    fn a_read_back_mark_holds_for_the_executables_name_on_one_driver() {
+        use std::path::Path;
+        let at = |exe: &str| read_back_host(b"adapter 1, driver 2", Path::new(exe));
+        assert_eq!(at("D:/a/xsemu-core.exe"), at("C:/runners/app/xsemu-core.exe"), "another folder");
+        assert_eq!(at("D:/a/xsemu-core.exe"), at("D:/a/XSEmu-Core.EXE"), "the name's case");
+        assert_ne!(at("D:/a/xsemu-core.exe"), at("D:/a/xsemu-core-2.exe"), "another name");
+        assert_ne!(at("D:/a/xsemu-core.exe"), read_back_host(b"adapter 1, driver 3", Path::new("D:/a/xsemu-core.exe")), "another driver");
+    }
+
+    /// A pipeline is settled under this executable's name once compiled, read back quickly, or with nothing to read
+    /// back; a slow read-back, a cancel, or one waiting on another the same is tried again.
+    #[cfg(windows)]
+    #[test]
+    fn a_pipeline_is_settled_unless_its_read_back_was_slow_or_never_ran() {
+        use xsemu_gpu::xs::warm::Built;
+        let settled = |o: Result<Option<Built>, String>| read_back_settled(&o);
+        assert!(settled(Ok(Some(Built::ReadBack { ms: 49.0 }))));
+        assert!(settled(Ok(Some(Built::ReadBack { ms: READ_BACK_KEPT_MS }))));
+        assert!(!settled(Ok(Some(Built::ReadBack { ms: 790.0 + READ_BACK_KEPT_MS }))), "slow: the driver had none of it");
+        assert!(settled(Ok(Some(Built::Compiled { ms: 9000.0, dxil: 1 }))), "compiled here, under this name");
+        assert!(settled(Ok(Some(Built::Kept))));
+        assert!(settled(Ok(Some(Built::RaysOff))));
+        assert!(settled(Err("refused".into())));
+        assert!(!settled(Ok(Some(Built::Cancelled))));
+        assert!(!settled(Ok(None)), "the same as another, settled with it at the end");
+    }
+
+    /// The progress and last lines count the pipelines given to the driver to read back.
+    #[test]
+    fn the_lines_count_read_backs() {
+        let counts = Counts::default();
+        counts.read_back.store(7, Ordering::Relaxed);
+        counts.done.store(7, Ordering::Relaxed);
+        let p = value(&progress_line(BOUND, &counts, 10, 1.0, None, false));
+        assert_eq!(p["read_back"].as_u64(), Some(7));
+        let d = value(&done_line(&counts, 7, 1.0, false));
+        assert_eq!((d["read_back"].as_u64(), d["built"].as_u64()), (Some(7), Some(7)));
     }
 
     #[test]
