@@ -3,13 +3,13 @@
 //! whatever words the SGPRs hold, so the shader looks those words up in the dynamic table
 //! ([`crate::binding::dynamic`]) as it runs, and takes the remap position the host mirrored them into. Words the table
 //! doesn't hold read remap position 0, null in both remaps, and the wave's first lane asks the host for them, once per
-//! hash until the host takes the request. No step branches: a lane that doesn't ask writes through the null view.
+//! hash until the host's next take. No step branches: a lane that doesn't ask writes through the null view.
 
 use super::descriptors::Bank;
 use super::{Ctx, NU, Slot, Value};
 use crate::binding::{Bindings, dynamic};
 use crate::dxil::entry::shape;
-use crate::dxil::{BinOp, Pred};
+use crate::dxil::{Attr, BinOp, Pred};
 
 /// The remap position of the `count`-dword descriptor of `bank` in SGPRs from `first`, as the dynamic table holds it.
 pub(super) fn position(cx: &mut Ctx<'_, '_>, first: u8, count: u8, bank: Bank) -> Value {
@@ -75,8 +75,8 @@ fn hash(cx: &mut Ctx<'_, '_>, words: &[Value]) -> Value {
 }
 
 /// Writes a request for `words` (bank `kind`) where `missed` and the lane is its wave's first and its hash's bit isn't
-/// set yet, in the ring record its count names, dword 0 last; every other lane's atomics and stores go through the null
-/// write view.
+/// set yet, in the ring record its count names: the rest first, then a fence over device memory, then dword 0, so the
+/// host never sees dword 0 before the words. Every other lane's atomics and stores go through the null write view.
 fn request(cx: &mut Ctx<'_, '_>, index: Value, hash: Value, missed: Value, kind: u32, words: &[Value]) {
     let null = cx.null_write_index();
     let first = cx.op_call("dx.op.waveIsFirstLane", 110, cx.t.i1, &[], NU, &[]);
@@ -115,14 +115,21 @@ fn request(cx: &mut Ctx<'_, '_>, index: Value, hash: Value, missed: Value, kind:
     let at = cx.b.bin(BinOp::Mul, slot, size);
     let base = cx.i32(dynamic::REQUESTS.into());
     let at = cx.b.bin(BinOp::Add, at, base);
-    let head = cx.i32((kind | (words.len() as u32) << 8).into());
-    let record: Vec<Value> = std::iter::once(head).chain(words.iter().copied()).collect();
+    let shape = cx.i32((kind | (words.len() as u32) << 8).into());
+    let record: Vec<Value> = std::iter::once(shape).chain(words.iter().copied()).collect();
     let params = [&[cx.t.handle][..], &[cx.t.i32; 6], &[cx.t.i8]].concat();
-    for (row, chunk) in record.chunks(4).enumerate().rev() {
-        let offset = cx.i32((16 * row) as i64);
-        let row_at = cx.b.bin(BinOp::Add, at, offset);
-        let v: Vec<Value> = (0..4).map(|c| chunk.get(c).copied().unwrap_or(zero)).collect();
-        let m = cx.b.module.i8(0xF);
-        cx.op_call("dx.op.bufferStore.i32", 69, cx.t.void, &params, NU, &[view, row_at, undef, v[0], v[1], v[2], v[3], m]);
+    let store = |cx: &mut Ctx<'_, '_>, byte: usize, v: &[Value]| {
+        let offset = cx.i32(byte as i64);
+        let byte_at = cx.b.bin(BinOp::Add, at, offset);
+        let m = cx.b.module.i8((1i64 << v.len()) - 1);
+        let v: Vec<Value> = (0..4).map(|c| v.get(c).copied().unwrap_or(undef)).collect();
+        cx.op_call("dx.op.bufferStore.i32", 69, cx.t.void, &params, NU, &[view, byte_at, undef, v[0], v[1], v[2], v[3], m]);
+    };
+    for (row, chunk) in record.chunks(4).enumerate() {
+        store(cx, 4 + 16 * row, chunk);
     }
+    let fence = cx.i32(2);
+    cx.op_call("dx.op.barrier", 80, cx.t.void, &[cx.t.i32], &[Attr::NoDuplicate, Attr::NoUnwind], &[fence]);
+    let tag = cx.b.bin(BinOp::Add, n, one);
+    store(cx, 0, &[tag]);
 }
