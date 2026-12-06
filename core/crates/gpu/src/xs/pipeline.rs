@@ -1255,7 +1255,8 @@ fn compiled(
         let _admitted = admit();
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    Ok(Pending::make(Need::Ahead, move || {
+    let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
+    Ok(Pending::make_gated(Need::Ahead, gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
         let _admitted = admit();
         let made = timed(&host);
