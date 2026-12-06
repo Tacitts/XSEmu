@@ -826,8 +826,10 @@ fn ablated(at: u32, inst: &Inst) -> bool {
         }
     }
     let Ok(w) = std::env::var("XSEMU_ABLATE") else { return false };
-    let Some((a, b)) = w.split_once('-').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))) else { return false };
-    if at < a || at >= b || matches!(inst.fields, Fields::Sopp { .. }) {
+    let inside = w.split(',').any(|w| {
+        w.split_once('-').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).is_some_and(|(a, b)| at >= a && at < b)
+    });
+    if !inside || matches!(inst.fields, Fields::Sopp { .. }) {
         return false;
     }
     let kind = match &inst.fields {
