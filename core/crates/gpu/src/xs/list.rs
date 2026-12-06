@@ -520,10 +520,10 @@ impl Recorder {
         let static_tables = pso.static_tables();
         let volatile = super::compile::specializes_volatile() && !pso.volatile_changed.load(Ordering::Relaxed);
         let bindless = &self.device.inner.bindless;
-        let images_written = found.written.is_some_and(|tag| bindless.written(tag));
+        let images_common = found.report_tag.is_some_and(|tag| !bindless.reported(tag));
         let (places, pairs) = (&found.places[..], &found.pairs[..]);
         if places.is_empty() && pairs.is_empty() && found.images.is_empty() && found.tables.is_empty() {
-            return Known { images_written, ..Known::default() };
+            return Known { images_common, ..Known::default() };
         }
         let r = self.lock();
         let args = if compute { &r.roots.compute } else { &r.roots.graphics };
@@ -559,7 +559,7 @@ impl Recorder {
             }
         }
         known.images_apart = !pairs.is_empty() && binder::images_apart(layout, args, &r.roots, pairs);
-        known.images_written = images_written;
+        known.images_common = images_common;
         known
     }
 

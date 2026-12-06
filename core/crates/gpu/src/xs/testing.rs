@@ -6517,11 +6517,12 @@ mod compute {
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
-    /// A read whose T# the program chooses as it runs (from the heap at an SGPR offset), beside a store that the run
-    /// never reaches through the same slot, reads its own view; at the store's slot it reports that to the host, which
-    /// from its next sync builds the program with reads there filtering the write view (`Known::images_written`).
+    /// A read whose T# the program chooses as it runs (from the heap at an SGPR offset) at the slot of a store the run
+    /// doesn't reach, in a build that isn't for a bind's shape (as every pipeline built at creation is): built for every
+    /// case, not `Known::images_common`, it reads the texture through the write view there and reports nothing, though
+    /// the program has a tag to report by.
     #[test]
-    fn a_read_at_a_stores_slot_chosen_as_the_program_runs_is_reported() {
+    fn a_read_at_a_stores_slot_chosen_as_the_program_runs_reads_the_write_view_in_a_build_for_every_case() {
         let Some(d) = title_device() else { return };
         if let Some(lacks) = host_lacks() {
             super::skip(&format!("the host can't run translated programs ({lacks})"));
@@ -6548,7 +6549,7 @@ mod compute {
         a.image("image_store", 4, 1, 8, 0, 0xF, 1);
         a.place(skip);
         let program = NativeProgram { code: a.finish(), ..load_from_the_heap() };
-        let tag = xsemu_shader::translate::written_tag(&program).expect("a read that reports");
+        let tag = xsemu_shader::translate::report_tag(&program).expect("a read that reports");
         let cs = container(&program);
         let root = signature(&d);
         let create: Create = call(d.as_raw(), "CreateComputePipelineState");
@@ -6560,7 +6561,11 @@ mod compute {
         let at = gpu_address(&memory);
         let back = committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(1024), 0x400);
         let color = [0.25f32, 0.5, 0.75, 1.0];
-        let texture = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &target(8), 0x4);
+        let writable = D3D12_RESOURCE_DESC {
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..target(8)
+        };
+        let texture = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &writable, 0x4);
         let (_rtv_heap, rtv) = rtv_heap(&d);
         let make_rtv: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u64) = call(d.as_raw(), "CreateRenderTargetView");
         let (heap, first) = descriptor_heap(&d, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2);
@@ -6604,15 +6609,14 @@ mod compute {
             unsafe { std::slice::from_raw_parts(map(&back).cast::<f32>(), 256) }.to_vec()
         };
 
-        let bindless = super::bindless_of(&d);
-        assert!(!bindless.written(tag));
-        let got = dispatch();
         let want = color.map(|c| (c * 255.0).round() / 255.0);
-        for (t, texel) in got.chunks(4).enumerate() {
-            assert!(texel.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-6), "thread {t}: {texel:?}, not {want:?}");
+        for _ in 0..2 {
+            let got = dispatch();
+            for (t, texel) in got.chunks(4).enumerate() {
+                assert!(texel.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-6), "thread {t}: {texel:?}, not {want:?}");
+            }
         }
-        dispatch();
-        assert!(bindless.written(tag), "the report taken at the next sync");
+        assert!(!super::bindless_of(&d).reported(tag), "a build for every case reports nothing");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 

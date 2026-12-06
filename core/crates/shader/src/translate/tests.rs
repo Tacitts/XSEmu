@@ -6,10 +6,10 @@ use crate::dxil::tests::dxv;
 use crate::isa::{Valu, ValuEnc};
 
 /// A wave32 compute program with `user` user SGPRs, the group's x id after them and three thread-id VGPRs.
-/// `native` translated as it is built once a run found a read whose T# it chooses as it runs at a store's slot
-/// ([`Known::images_written`]).
-fn translate_written(native: &NativeProgram) -> std::result::Result<Translated, Refusals> {
-    translate_with(native, &[], false, None, &[], None, &Known { images_written: true, ..Known::default() })
+/// `native` translated for the common case of its image accesses, as a bind asks for until a run reports otherwise
+/// ([`Known::images_common`]).
+fn translate_common(native: &NativeProgram) -> std::result::Result<Translated, Refusals> {
+    translate_with(native, &[], false, None, &[], None, &Known { images_common: true, ..Known::default() })
 }
 
 fn cs(code: Vec<u32>, user: u8) -> NativeProgram {
@@ -867,18 +867,18 @@ fn images_through_a_table_and_a_heap_translate_to_valid_dxil() {
             ("loads", a, &[1, 2][..], false, false),
             ("stores", b, &[1][..], false, false),
             ("loads-of-stored", c, &[1][..], true, true),
-            ("loads-beside-stores", d, &[1, 2][..], false, true),
+            ("loads-beside-stores", d, &[1, 2][..], true, false),
         ];
-        for (name, a, slots, uav_loads, written_uav_loads) in cases {
+        for (name, a, slots, uav_loads, common_uav_loads) in cases {
             let mut p = with_images(a.finish());
             p.wave = wave;
             let t = translate(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(t.heap_slots, slots);
             assert_eq!(t.uav_loads, uav_loads, "{name}");
             check(&format!("images-{name}-{wave:?}"), &t);
-            let w = translate_written(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(w.uav_loads, written_uav_loads, "{name}, written");
-            check(&format!("images-{name}-written-{wave:?}"), &w);
+            let c = translate_common(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(c.uav_loads, common_uav_loads, "{name}, common case");
+            check(&format!("images-{name}-common-{wave:?}"), &c);
         }
     }
 }
@@ -1280,7 +1280,7 @@ fn descriptors_chosen_as_the_program_runs_translate_to_valid_dxil() {
             param(RootType::Table, 4, 1),
             param(RootType::ResourceHeap, 6, 2),
         ];
-        let t = translate_written(&p).unwrap_or_else(|e| panic!("{e}"));
+        let t = translate(&p).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(t.heap_slots, [0, 1, 2, 3]);
         assert_eq!((t.samplers.len(), t.samples), (0, 2));
         assert!(t.uav_loads);
@@ -1366,7 +1366,7 @@ fn samples_beside_stores_filter_the_write_view_in_valid_dxil() {
                 a.image("image_sample_lz", 8 + 4 * mode, 0, 16, 48 + 4 * mode, 0xF, dim);
             }
             let name = format!("samples-beside-stores-{dim}-{filtering}");
-            let t = translate_written(&with_images(a.finish())).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let t = translate(&with_images(a.finish())).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!((t.samplers.len(), t.samples), (8, 8), "{name}");
             assert!(t.uav_loads, "{name}");
             check(&name, &t);
@@ -1375,34 +1375,35 @@ fn samples_beside_stores_filter_the_write_view_in_valid_dxil() {
 }
 
 /// Reads whose T# the program chooses as it runs (from the heap at an SGPR offset) beside a store, which no bind can
-/// pair: built before a run found one at the store's slot, they read their own view and report reaching it (a request
-/// of bank 2 naming the program by its tag), with no copy that filters the write view; built after, they filter it.
+/// pair or give a number class: built for the common case, they read their own view through the float view alone and
+/// report a store's slot or another class (a store of 1 into the program's report word), with no switch over the
+/// classes or copy that filters the write view; built for every case, they have both.
 #[test]
-fn reads_chosen_as_the_program_runs_beside_a_store_report_until_a_run_finds_one_there() {
-    let program = |store: bool| {
+fn reads_chosen_as_the_program_runs_beside_a_store_are_built_for_the_common_case_until_a_run_reports_otherwise() {
+    let program = |images: bool| {
         let mut a = crate::testing::Asm::new();
         image_descriptors(&mut a);
         a.sop1("s_mov_b32", Operand::Sgpr(1), Operand::Int(0));
         a.smem("s_load_dwordx4", 44, 0, 16, None);
-        if store {
+        if images {
             a.image("image_store", 4, 0, 24, 0, 0x1, 1);
+            a.image("image_sample_l", 40, 0, 16, 44, 0xF, 1);
+            a.image("image_load", 48, 0, 16, 0, 0xF, 1);
         }
-        a.image("image_sample_l", 40, 0, 16, 44, 0xF, 1);
-        a.image("image_load", 48, 0, 16, 0, 0xF, 1);
         a.global("global_store_dwordx4", 0, 40, 20, None, 0);
         a.global("global_store_dwordx4", 0, 48, 20, None, 16);
         with_images(a.finish())
     };
-    let (p, alone) = (program(true), program(false));
-    assert!(written_tag(&p).is_some(), "reads that report");
-    assert_eq!(written_tag(&alone), None, "no store to reach");
-    let first = translate(&p).unwrap_or_else(|e| panic!("{e}"));
-    let after = translate_written(&p).unwrap_or_else(|e| panic!("{e}"));
-    assert!(!first.uav_loads && after.uav_loads);
-    let (f, a) = (first.container.len(), after.container.len());
-    assert!(f + f / 3 < a, "{f} bytes before a run found one at the store's slot, {a} after");
-    check("reads-chosen-as-it-runs-beside-a-store", &first);
-    check("reads-chosen-as-it-runs-beside-a-store-written", &after);
+    let p = program(true);
+    assert!(report_tag(&p).is_some(), "reads that report");
+    assert_eq!(report_tag(&program(false)), None, "no image access to report");
+    let common = translate_common(&p).unwrap_or_else(|e| panic!("{e}"));
+    let every = translate(&p).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!common.uav_loads && every.uav_loads);
+    let (c, e) = (common.container.len(), every.container.len());
+    assert!(c + c / 2 < e, "{c} bytes for the common case, {e} for every case");
+    check("reads-chosen-as-it-runs-beside-a-store-common", &common);
+    check("reads-chosen-as-it-runs-beside-a-store", &every);
 }
 
 /// Cube samples whose T# a store may reach through another descriptor (the store through the cube's T# as a 2D array,
@@ -1440,7 +1441,7 @@ fn cube_samples_beside_stores_filter_the_write_view_in_valid_dxil() {
         }
         let code = a.finish();
         let name = format!("cube-samples-beside-stores-{filtering}");
-        let t = translate_written(&with_images(code.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let t = translate(&with_images(code.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!((t.samplers.len(), t.samples), (8, 8), "{name}");
         assert!(t.uav_loads, "{name}");
         check(&name, &t);
@@ -1448,7 +1449,7 @@ fn cube_samples_beside_stores_filter_the_write_view_in_valid_dxil() {
             let mut p = ps(code.clone(), wave, 1);
             p.layout = vec![param(RootType::Table, 4, 1), param(RootType::ResourceHeap, 6, 2)];
             let name = format!("cube-samples-beside-stores-{filtering}-pixel-{wave:?}");
-            let t = translate_written(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let t = translate(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
             check(&name, &t);
         }
     }
@@ -1480,7 +1481,7 @@ fn compared_samples_beside_stores_filter_the_write_view_in_valid_dxil() {
                 a.finish()
             };
             let name = format!("compared-samples-beside-stores-{dim}-{filtering}");
-            let t = translate_written(&with_images(code(&["image_sample_c_lz", "image_sample_c_l", "image_sample_c"])))
+            let t = translate(&with_images(code(&["image_sample_c_lz", "image_sample_c_l", "image_sample_c"])))
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!((t.samplers.len(), t.samples), (8, 8), "{name}");
             assert!(t.uav_loads, "{name}");
@@ -1516,13 +1517,13 @@ fn implicit_samples_beside_stores_pick_their_view_by_level_in_valid_dxil() {
         }
         let mut p = ps(a.finish(), wave, 1);
         p.layout = vec![param(RootType::Table, 4, 1), param(RootType::ResourceHeap, 6, 2)];
-        let t = translate_written(&p).unwrap_or_else(|e| panic!("{wave:?}: {e}"));
+        let t = translate(&p).unwrap_or_else(|e| panic!("{wave:?}: {e}"));
         assert_eq!((t.samplers.len(), t.samples), (1, 6), "{wave:?}");
         assert!(t.uav_loads, "{wave:?}");
         check(&format!("implicit-samples-beside-stores-{wave:?}"), &t);
         let mut c = with_images(p.code.clone());
         c.wave = wave;
-        let t = translate_written(&c).unwrap_or_else(|e| panic!("compute {wave:?}: {e}"));
+        let t = translate(&c).unwrap_or_else(|e| panic!("compute {wave:?}: {e}"));
         check(&format!("implicit-samples-beside-stores-compute-{wave:?}"), &t);
     }
 }
