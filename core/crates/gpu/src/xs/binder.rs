@@ -225,7 +225,7 @@ pub fn known(
     known
 }
 
-/// Under `gpu.frame_diag`: the title memory each root CBV, SRV or UAV of `layout` names (its first 256 bytes) and each
+/// Under `gpu.frame_diag`: the title memory each root CBV, SRV or UAV of `layout` names (up to its first 4096 bytes, its size not known here) and each
 /// V# at `places` covers, as `(base, bytes)`, read from where the root arguments put them now, whatever table holds it.
 pub fn buffer_ranges(layout: &[RootParam], args: &RootArgs, places: &[BufferPlace], read: impl Fn(u64) -> Option<u32>) -> Vec<(u64, u64)> {
     let mut ranges = Vec::new();
@@ -233,7 +233,7 @@ pub fn buffer_ranges(layout: &[RootParam], args: &RootArgs, places: &[BufferPlac
         if let (RootType::Descriptor, &Arg::Address(a)) = (p.root, args.get(usize::from(p.slot)))
             && a != 0
         {
-            ranges.push((a, 256));
+            ranges.push((a, 4096));
         }
     }
     for &place in places {

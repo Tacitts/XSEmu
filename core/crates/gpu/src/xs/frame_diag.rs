@@ -12,7 +12,7 @@
 //! frame list by list. Repeats every `gpu.frame_diag_every` seconds, `gpu.frame_diag_count` frames in all.
 //!
 //! Three more readbacks for what a black lit image can come from. Under `gpu.frame_diag_buffers_of`, each draw or
-//! dispatch running a program whose id starts with those 32 bits has the first [`BUFFER_BYTES`] of every buffer it
+//! dispatch running a program whose id starts with those 32 bits has the first `gpu.frame_diag_buffer_bytes` of every buffer it
 //! binds (each root CBV, SRV or UAV, and each V# at a place the translation traced) copied right after it, as an
 //! exposure value is read. A title writes packed light as R32_UINT through one texture and samples it through an
 //! R9G9B9E5 one placed at the same address: at the frame's close each live R9G9B9E5 texture and each texture at its
@@ -45,9 +45,9 @@ const MOST_BYTES: u64 = 1536 << 20;
 const MOST_PER_TEXTURE: usize = 6;
 /// The most events one frame logs.
 const MOST_EVENTS: usize = 400_000;
-/// The most bytes of one buffer a call binds that are copied, the most such copies a frame takes, and the size of the
-/// readback buffers they share.
-const BUFFER_BYTES: u64 = 256;
+/// The most bytes of one buffer a call binds that are copied (`gpu.frame_diag_buffer_bytes`), the most such copies a
+/// frame takes, and the size of the readback buffers they share.
+const MOST_BUFFER_BYTES: u32 = 4096;
 const MOST_BUFFERS: usize = 2048;
 const POOL_BYTES: u64 = 64 << 10;
 /// The most R9G9B9E5 textures a frame copies with the textures at their addresses.
@@ -76,6 +76,8 @@ struct Diag {
     min_size: u32,
     /// The first 32 bits of the program ids whose calls' buffers are copied (`gpu.frame_diag_buffers_of`; 0, none).
     buffers_of: u32,
+    /// The most bytes of each such buffer copied (`gpu.frame_diag_buffer_bytes`).
+    buffer_bytes: u64,
     /// Title memory read at each `ExecuteCommandLists`: its address and bytes (`gpu.frame_diag_watch_at`).
     watch: Option<(u64, u32)>,
     capture: Option<Capture>,
@@ -207,6 +209,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Diag>> {
 pub struct Reads {
     pub min_size: u32,
     pub buffers_of: u32,
+    pub buffer_bytes: u32,
     pub watch_at: u64,
     pub watch_bytes: u32,
 }
@@ -225,6 +228,7 @@ pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32, reads: Read
         taken: 0,
         min_size: reads.min_size,
         buffers_of: reads.buffers_of,
+        buffer_bytes: u64::from(reads.buffer_bytes.clamp(16, MOST_BUFFER_BYTES) & !3),
         watch: (reads.watch_at != 0).then_some((reads.watch_at, reads.watch_bytes.clamp(4, 4096) & !3)),
         capture: None,
         queue: None,
@@ -337,12 +341,12 @@ pub fn wants_buffers(programs: impl IntoIterator<Item = u64>) -> bool {
 }
 
 /// A buffer a call binds, for [`buffers`]: its title address and size, and the host buffer pieces under its first
-/// [`BUFFER_BYTES`] with the title memory heap they hold open, or why there are none.
+/// [`buffer_bytes`] with the title memory heap they hold open, or why there are none.
 pub type Bound = (u64, u64, Result<(Vec<(ID3D12Resource, u64, u64)>, Option<std::sync::Arc<super::resource::Chunk>>), String>);
 
 /// The most bytes of a bound buffer [`buffers`] copies.
 pub fn buffer_bytes(bytes: u64) -> u64 {
-    bytes.min(BUFFER_BYTES)
+    bytes.min(lock().as_ref().map_or(0, |d| d.buffer_bytes))
 }
 
 /// Copies the first bytes of each buffer the call `l` just recorded for list `list` binds, after a global barrier, so
@@ -350,7 +354,9 @@ pub fn buffer_bytes(bytes: u64) -> u64 {
 pub fn buffers(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, bound: Vec<Bound>) {
     let _scope = owner_scope(Owner::Telemetry);
     let mut s = lock();
-    let Some(c) = s.as_mut().and_then(|d| d.capture.as_mut()) else { return };
+    let Some(d) = s.as_mut() else { return };
+    let most = d.buffer_bytes;
+    let Some(c) = d.capture.as_mut() else { return };
     let enhanced = super::commands::enhanced(l);
     let mut fenced = false;
     for (address, bytes, spans) in bound {
@@ -359,7 +365,7 @@ pub fn buffers(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize
             (Ok(_), None) => Err("the host has no enhanced barriers, which the copy needs".into()),
             (Ok(_), Some(_)) if c.buffers.len() >= MOST_BUFFERS => Err(format!("past the {MOST_BUFFERS} buffer copies a frame takes")),
             (Ok((pieces, chunk)), Some(l7)) => {
-                let len = pieces.iter().map(|p| p.2).sum::<u64>().min(BUFFER_BYTES) & !3;
+                let len = pieces.iter().map(|p| p.2).sum::<u64>().min(most) & !3;
                 match slot(device, c, len) {
                     Err(why) => Err(why),
                     Ok((pool, offset)) => {

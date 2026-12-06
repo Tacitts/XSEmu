@@ -237,6 +237,7 @@ fn main_loop(
                 let reads = xsemu_gpu::xs::frame_diag::Reads {
                     min_size: int("gpu.frame_diag_min_size")? as u32,
                     buffers_of: int("gpu.frame_diag_buffers_of")? as u32,
+                    buffer_bytes: int("gpu.frame_diag_buffer_bytes")? as u32,
                     watch_at: int("gpu.frame_diag_watch_at")? as u64,
                     watch_bytes: int("gpu.frame_diag_watch_bytes")? as u32,
                 };

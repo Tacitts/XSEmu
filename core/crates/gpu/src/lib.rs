@@ -71,8 +71,16 @@ pub const SETTINGS: &[Def] = &[
         id: "gpu.frame_diag_buffers_of",
         group: "GPU",
         label: "Frame diagnosis buffers of",
-        help: "Diagnostics (0, off, by default): in each frame gpu.frame_diag_at diagnoses, every draw or dispatch running a program whose id starts with these 32 bits (the first 8 hex digits frame.txt shows) has the first 256 bytes of each buffer it binds read back right after it.",
+        help: "Diagnostics (0, off, by default): in each frame gpu.frame_diag_at diagnoses, every draw or dispatch running a program whose id starts with these 32 bits (the first 8 hex digits frame.txt shows) has the first gpu.frame_diag_buffer_bytes of each buffer it binds read back right after it.",
         kind: Kind::Int { min: 0, max: 0xFFFF_FFFF, default: 0, unit: "" },
+        apply: Apply::Restart,
+    },
+    Def {
+        id: "gpu.frame_diag_buffer_bytes",
+        group: "GPU",
+        label: "Frame diagnosis buffer bytes",
+        help: "Diagnostics: how many bytes of each buffer gpu.frame_diag_buffers_of reads back, at most the buffer's own size.",
+        kind: Kind::Int { min: 16, max: 4096, default: 256, unit: "bytes" },
         apply: Apply::Restart,
     },
     Def {
