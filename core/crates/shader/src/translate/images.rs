@@ -42,10 +42,10 @@
 //! offsets, with the S#'s addressing, border colour and comparison, as a store's gather does from its write view.
 //! `image_get_resinfo` reads no view: it works the size out from the T#'s own fields in SGPRs ([`resinfo`]), and
 //! `image_get_lod` reads none either: it works the level out in the shader from the quad's derivatives, the T#'s size
-//! and the S#'s and T#'s clamps ([`lod_query`]). A view's
-//! component type has to match its format's, which is only known when the shader runs, so each access branches on the
-//! T#'s number format (in the SGPRs the load filled): UINT and SINT formats go through an integer view, every other
-//! format through a float one (a float image's atomics as compare-exchanges). A load gives the channels `dmask` picks,
+//! and the S#'s and T#'s clamps ([`lod_query`]). Without
+//! a class from a bind, an access branches on the T#'s number format (in the SGPRs the load filled): UINT and SINT
+//! formats go through an integer view, every other format through a float one (a float image's atomics as
+//! compare-exchanges); a build for a bind's common case reads (but D16 ones) through the float view alone ([`super::Known::images_common`]). A load gives the channels `dmask` picks,
 //! in order, to `v[vdata]` on, and a store writes the ones it picks, the rest 0; with D16 16 bits each, two to a VGPR,
 //! and with A16 the address likewise, all but its leading VGPRs: texel offsets, a reference and derivatives stay
 //! 32-bit (16-bit derivatives are the `_g16` forms, as LLVM lowers them on targets that have those) and a bias is a
@@ -90,6 +90,9 @@ pub(super) struct Bound {
     /// The number class a bind found its T# to have ([`super::Known::image_classes`]), and whether it is checked as the
     /// program runs.
     pub class: Option<(u8, bool)>,
+    /// For a read through the read view whose T# is chosen as the program runs beside stores it may be one of, without
+    /// [`super::Known::images_common`]: the stores' places (root slot and byte offset), which the read reports reaching.
+    pub report: Vec<(u32, i64)>,
 }
 
 /// Every image instruction's [`Bound`], by block and index.
@@ -316,11 +319,12 @@ pub(super) fn bind(
     native: &NativeProgram,
     statics: &mut PlaceSampler<'_>,
     apart: bool,
+    common: bool,
 ) -> Result<(Bounds, Follows, Vec<ConstantTable>)> {
     let mut several = Vec::new();
     loop {
         let mut traced = Traced { several, ..Traced::default() };
-        match bind_with(sources, native, statics, apart, &mut traced) {
+        match bind_with(sources, native, statics, apart, common, &mut traced) {
             Err(Refusal::Form(_, why)) if why == SEVERAL => several = traced.several,
             r => return r.map(|found| (found, traced.follows, traced.tables)),
         }
@@ -335,12 +339,15 @@ pub(super) fn pairs(b: &Bound) -> Vec<super::ImagePair> {
 }
 
 /// [`bind`], with the tables of the parameters `traced.several` names at their constants' entries; with `apart`, a read
-/// at fixed places beside stores at fixed places reads its own view.
+/// at fixed places beside stores at fixed places reads its own view. With `common`, a read whose T# is chosen as the
+/// program runs, which no bind can pair with a store, reads its own view too and reports reaching a store's slot
+/// ([`Bound::report`]).
 fn bind_with(
     sources: &Sources,
     native: &NativeProgram,
     statics: &mut PlaceSampler<'_>,
     apart: bool,
+    common: bool,
     traced: &mut Traced,
 ) -> Result<Bounds> {
     let mut found = Vec::new();
@@ -365,7 +372,8 @@ fn bind_with(
                 true => Some(sampler_of(sources, native, (b, i), inst.op, m.ssamp, statics, traced)?),
                 false => None,
             };
-            found.push(((b, i), inst.op, Bound { place, view, sampler, gather: is_gather(inst.op), class: None }));
+            let gather = is_gather(inst.op);
+            found.push(((b, i), inst.op, Bound { place, view, sampler, gather, class: None, report: Vec::new() }));
         }
     }
     let stores: Vec<Bound> = found.iter().filter(|(_, op, _)| writes(*op)).map(|(_, _, b)| b.clone()).collect();
@@ -427,6 +435,13 @@ fn bind_with(
                 return Err(Refusal::Form(*op, BESIDE_REFUSED));
             }
             _ => {}
+        }
+        if let View::WriteIfStoredAt(stores) = &at.view
+            && mine.is_none()
+            && common
+        {
+            at.report = stores.clone();
+            at.view = View::Read;
         }
     }
     Ok(found.into_iter().map(|(at, _, b)| (at, b)).collect())
@@ -668,11 +683,12 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
         at_level = !level_is_zero(cx, at.0, at.1);
     }
     let bound = cx.images.get(&(cx.cur, cx.index)).cloned().ok_or(Refusal::Form(op, "a T# the binding pass didn't place"))?;
-    if at_level && (cube || bound.view != View::Read) {
+    let beside = bound.view != View::Read || !bound.report.is_empty();
+    if at_level && (cube || beside) {
         return Err(Refusal::Form(op, GATHER_LEVEL_REFUSED));
     }
     let clamped = sampled.is_some_and(|s| s.clamp);
-    if clamped && bound.view != View::Read {
+    if clamped && beside {
         return Err(Refusal::Form(op, CLAMP_BESIDE_REFUSED));
     }
     cx.part("view index");
@@ -1350,18 +1366,15 @@ fn views(
     let (srsrc, ssamp) = (m.srsrc, m.ssamp);
     let write = (bound.view != View::Read).then(|| cx.write_view(position));
     match &bound.view {
-        View::Read => (class, &[false], write),
+        View::Read => {
+            if let Some(hit) = at_slot(cx, position, &bound.report) {
+                super::dynamic::report(cx, hit);
+            }
+            (class, &[false], write)
+        }
         View::Write => (class, &[true], write),
         View::WriteIfStoredAt(stores) => {
-            let mine = position;
-            let mut hit = None;
-            for &(k, offset) in stores {
-                let theirs = cx.i32(offset >> RESOURCE_STRIDE.trailing_zeros());
-                let theirs = cx.console_slot(k, theirs);
-                let same = cx.b.cmp(Pred::IEq, mine, theirs);
-                hit = Some(hit.map_or(same, |h| cx.b.bin(BinOp::Or, h, same)));
-            }
-            let mut hit = hit.expect("a store to compare with");
+            let mut hit = at_slot(cx, position, stores).expect("a store to compare with");
             if bound.sampler.is_some() {
                 let mut past_level_0 = match level {
                     Some(level) => reads_past_level_0(cx, srsrc, ssamp, level),
@@ -1385,6 +1398,18 @@ fn views(
             (cx.b.bin(BinOp::Add, class, add), &[false, true], write)
         }
     }
+}
+
+/// Whether remap position `mine` is the console slot of one of `stores` (root slot and byte offset); `None` for none.
+fn at_slot(cx: &mut Ctx<'_, '_>, mine: Value, stores: &[(u32, i64)]) -> Option<Value> {
+    let mut hit = None;
+    for &(k, offset) in stores {
+        let theirs = cx.i32(offset >> RESOURCE_STRIDE.trailing_zeros());
+        let theirs = cx.console_slot(k, theirs);
+        let same = cx.b.cmp(Pred::IEq, mine, theirs);
+        hit = Some(hit.map_or(same, |h| cx.b.bin(BinOp::Or, h, same)));
+    }
+    hit
 }
 
 /// A store's four channels as raw bits: the ones `dmask` enables from `v[vdata]` on (with D16 16-bit, two to a VGPR,

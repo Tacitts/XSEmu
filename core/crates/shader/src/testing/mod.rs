@@ -3262,10 +3262,12 @@ fn group_info_cases() -> Vec<Case> {
         .collect()
 }
 
-/// Rays that miss every node (four invalid node pointers): `image_bvh_intersect_ray` and `image_bvh64_intersect_ray`
-/// in every other lane, where each lane EXEC enables takes the miss and the others keep their registers; and a
-/// traversal loop, which tests a node, carries on while a lane has a child to visit (at most 16 times) and ends after
-/// the root with every lane's miss.
+/// Rays that miss every node: `image_bvh_intersect_ray` and `image_bvh64_intersect_ray` in every other lane, each
+/// lane's node pointer its thread's index (so every node type, triangles 0 to 3 and boxes from 4), where each lane EXEC
+/// enables takes its node type's miss and the others keep their registers; a traversal loop from a box root, which
+/// tests a node, carries on while a lane has a child to visit (at most 16 times) and ends after the root with every
+/// lane's miss; and a triangle's miss through a range test written as a rejection, `!(0 > t || t >= 100)` with
+/// `t = t_num * t_denom` (the quotient where `t_denom` is 1.0, and a NaN where either is), which takes no hit.
 fn rays_miss_cases() -> Vec<Case> {
     use Operand::*;
     let bvh = |op, vdata| {
@@ -3290,6 +3292,7 @@ fn rays_miss_cases() -> Vec<Case> {
         (op, Fields::Mimg(m))
     };
     let mut t = Asm::new();
+    t.v("v_mov_b32", 4, &[Int(5)]);
     t.v("v_mov_b32", 20, &[Vgpr(0)]);
     t.sop1("s_mov_b32", Sgpr(40), Int(0));
     let (visit, done) = (t.label(), t.label());
@@ -3307,7 +3310,21 @@ fn rays_miss_cases() -> Vec<Case> {
     t.v("v_mov_b32", 29, &[Int(1)]);
     t.v("v_cndmask_b32", 30, &[Int(0), Vgpr(29)]);
     let traversal = t.finish();
+    let mut r = Asm::new();
+    r.v("v_and_b32", 4, &[Int(3), Vgpr(0)]);
+    let (op, fields) = bvh(crate::isa::Op::ImageBvh64IntersectRay, 20);
+    r.inst(op, fields);
+    r.v("v_mul_f32", 41, &[Vgpr(20), Vgpr(21)]);
+    r.v("v_mov_b32", 29, &[Int(1)]);
+    r.v("v_cmp_gt_f32", 0, &[Int(0), Vgpr(41)]);
+    r.v("v_cndmask_b32", 42, &[Int(0), Vgpr(29)]);
+    r.v("v_cmp_le_f32", 0, &[Literal(100f32.to_bits()), Vgpr(41)]);
+    r.v("v_cndmask_b32", 43, &[Int(0), Vgpr(29)]);
+    r.v("v_or_b32", 44, &[Vgpr(42), Vgpr(43)]);
+    r.v("v_xor_b32", 45, &[Int(1), Vgpr(44)]);
+    let range = r.finish();
     let mut a = Asm::new();
+    a.v("v_mov_b32", 4, &[Vgpr(0)]);
     for k in 0..8 {
         a.v("v_add_nc_u32", 20 + k, &[Vgpr(0), Int(k as i8)]);
     }
@@ -3321,10 +3338,12 @@ fn rays_miss_cases() -> Vec<Case> {
     let code = a.finish();
     let dump: Vec<Operand> = (20..28).map(Vgpr).collect();
     let walked: Vec<Operand> = (20..24).chain(30..32).map(Vgpr).collect();
+    let ranged: Vec<Operand> = (20..24).chain([41, 45]).map(Vgpr).collect();
     [Wave::W32, Wave::W64]
         .into_iter()
         .flat_map(|wave| {
-            [("rays-miss", &code, &dump), ("rays-traversal", &traversal, &walked)].map(move |(name, code, dump)| (wave, name, code, dump))
+            [("rays-miss", &code, &dump), ("rays-traversal", &traversal, &walked), ("rays-range", &range, &ranged)]
+                .map(move |(name, code, dump)| (wave, name, code, dump))
         })
         .map(|(wave, name, code, dump)| Case {
             pixel: None,

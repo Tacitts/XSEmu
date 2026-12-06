@@ -151,6 +151,11 @@ impl Tracked {
         }
     }
 
+    /// `subresource`'s host state after the work submitted so far.
+    pub fn submitted(&self, subresource: u32) -> Option<D3D12_RESOURCE_STATES> {
+        self.states.lock().unwrap_or_else(|e| e.into_inner()).get(subresource as usize).copied()
+    }
+
     fn states(&self) -> Vec<D3D12_RESOURCE_STATES> {
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
