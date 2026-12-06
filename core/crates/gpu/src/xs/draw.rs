@@ -789,10 +789,23 @@ unsafe extern "system" fn execute_indirect(
     };
     // SAFETY: the title's resource pointers, which the planning above found to be the Core's.
     let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
+    let mark = crate::removed::marks().then(|| {
+        let programs: Vec<String> = rec.programs().iter().map(|p| format!("{:016x}/{}", p.id, p.dwords)).collect();
+        format!(
+            "ExecuteIndirect {kind:?} of {}, at most {max} records of {} bytes at {:#x}, count at {:#x}",
+            programs.join("+"),
+            s.inner.stride,
+            address(arguments, at).unwrap_or(0),
+            (!count.is_null()).then(|| address(count, count_at)).flatten().unwrap_or(0)
+        )
+    });
     // SAFETY: a recording host list; the buffers are the title's, live until the GPU is done with them, or the
     // allocator's, kept until it is reset.
     let issue = |l: &ID3D12GraphicsCommandList| {
         if let Some(((a, a_at), (c, c_at))) = &recorded {
+            if let Some(text) = &mark {
+                crate::removed::mark(l, text);
+            }
             unsafe { l.ExecuteIndirect(&host, max, a, *a_at, c.as_ref(), *c_at) }
         }
     };
