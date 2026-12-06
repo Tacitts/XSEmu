@@ -876,7 +876,8 @@ fn images_through_a_table_and_a_heap_translate_to_valid_dxil() {
 
 /// Descriptors no table or heap load reaches (a table's T# changed by scalar ALU, an S# in user SGPRs of no parameter)
 /// translate to valid DXIL that looks their words up in the dynamic table, and need no root slot of their own; a store
-/// through one and a load through a table beside it translate too.
+/// through one and a load through a table beside it translate too, and a load through one beside a store through
+/// another, which may hold the same words, is refused by name.
 #[test]
 fn descriptors_from_no_table_load_are_looked_up_by_their_words() {
     for wave in [Wave::W32, Wave::W64] {
@@ -890,8 +891,17 @@ fn descriptors_from_no_table_load_are_looked_up_by_their_words() {
         let mut b = a.clone();
         a.image("image_load", 4, 0, 8, 0, 0xF, 1);
         a.image("image_sample_lz", 4, 0, 8, 0, 0xF, 1);
+        let mut c = b.clone();
         b.image("image_store", 4, 0, 24, 0, 0xF, 1);
         b.image("image_load", 4, 0, 16, 0, 0xF, 1);
+        c.image("image_store", 4, 0, 24, 0, 0xF, 1);
+        c.image("image_load", 4, 0, 8, 0, 0xF, 1);
+        let mut p = with_images(c.finish());
+        p.wave = wave;
+        assert_eq!(
+            translate(&p).map(|_| ()).map_err(|e| e.to_string()),
+            Err("image_load with a load through a T# looked up by its words beside a store through one".into())
+        );
         for (name, a, slots) in [("loads", a, &[][..]), ("stores", b, &[2][..])] {
             let mut p = with_images(a.finish());
             p.wave = wave;

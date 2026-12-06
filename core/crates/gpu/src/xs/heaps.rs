@@ -31,6 +31,9 @@ pub const RESOURCE_REMAP: u32 = 3;
 /// The pair every null or unmirrored console slot names: a null SRV here, a null UAV `uav_offset` above.
 pub const NULL_PAIR: u32 = 4;
 const FIRST_FREE: u32 = 5;
+/// The host sampler (and its twin `PLAIN_SAMPLERS` above) that sampler remap entry 0 names, outside the pool: what an
+/// S# looked up by its words that the dynamic table doesn't hold samples with.
+const NULL_SAMPLER: u32 = PLAIN_SAMPLERS - 1;
 
 /// The host heap's size: the most every resource binding tier allows.
 pub const HEAP_DESCRIPTORS: u32 = 1_000_000;
@@ -92,6 +95,14 @@ impl Upload {
         // SAFETY: the caller's contract; the mapping lives as long as `self`.
         unsafe { self.at.cast::<T>().add(index).write_unaligned(value) }
     }
+}
+
+/// A remap's entries with entry 0 kept: null for the device's life, as the binding contract has it for descriptors
+/// looked up by their words (`xsemu_shader::binding::dynamic`).
+fn kept_null(entries: u32) -> Ranges {
+    let mut r = Ranges::new(entries);
+    r.alloc(1);
+    r
 }
 
 fn buffer_desc(bytes: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
@@ -318,14 +329,14 @@ impl Bindless {
             sampler_stride,
             uav_formats: uav_formats(device),
             state: Mutex::new(State {
-                samplers_pool: SamplerPool::new(PLAIN_SAMPLERS),
+                samplers_pool: SamplerPool::new(NULL_SAMPLER),
                 ranges: {
                     let mut r = Ranges::new(descriptors / 2);
                     r.alloc(FIRST_FREE);
                     r
                 },
-                remap_ranges: Ranges::new(REMAP_ENTRIES),
-                slot_ranges: Ranges::new(RESOURCE_REMAP_ENTRIES),
+                remap_ranges: kept_null(REMAP_ENTRIES),
+                slot_ranges: kept_null(RESOURCE_REMAP_ENTRIES),
                 pairs: HashMap::new(),
                 kinds: HashMap::new(),
                 starved: BTreeSet::new(),
@@ -352,6 +363,10 @@ impl Bindless {
         b.structured(REMAP, &b.remap.buffer, REMAP_ENTRIES, 4);
         b.structured(RESOURCE_REMAP, &b.resource_remap.buffer, RESOURCE_REMAP_ENTRIES, 8);
         b.null_pair(NULL_PAIR);
+        let null_sampler = translate::sampler(&[0; 4]).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        b.make_sampler(NULL_SAMPLER, &null_sampler);
+        // SAFETY: inside the remap: entry 0, kept null, names the null sampler.
+        unsafe { b.remap.write(0, NULL_SAMPLER) };
         Ok(b)
     }
 

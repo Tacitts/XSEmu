@@ -293,8 +293,9 @@ pub(super) fn reads_sampler(op: Op) -> bool {
 
 /// The T# of every image instruction this module takes, by block and index, and what following the descriptors chosen
 /// as the program runs takes. A descriptor no table or heap load reaches is looked up by its words
-/// ([`Place::Dynamic`]); it is never at a table's console slot, so a load through one, or beside a store through one,
-/// reads the read view as a different slot does. A load goes through the write view when every place
+/// ([`Place::Dynamic`]); it is never at a table's console slot, so a load through one beside a store through a table,
+/// or through a table beside a store through one, reads the read view as a different slot does, and one beside a store
+/// through another, which may hold the same words, is refused by name. A load goes through the write view when every place
 /// its T# may be is a constant offset of a root slot one store's may be at, and through the read view when every place the
 /// load's may be is a different constant offset of the root slot of every place each store's may be. Otherwise
 /// (another root slot, which may reach the same heap, an SGPR offset or a T# followed as the program runs) the two are
@@ -373,6 +374,9 @@ fn bind_with(
             continue;
         }
         if matches!(at.place, Place::Dynamic { .. }) {
+            if stores.iter().any(|s| matches!(s.place, Place::Dynamic { .. })) {
+                return Err(Refusal::Form(*op, "a load through a T# looked up by its words beside a store through one"));
+            }
             at.view = View::Read;
             continue;
         }

@@ -2,8 +2,8 @@
 //! address the program works out, built or changed by scalar ALU, chosen between definitions): the console reads
 //! whatever words the SGPRs hold, so the shader looks those words up in the dynamic table
 //! ([`crate::binding::dynamic`]) as it runs, and takes the remap position the host mirrored them into. Words the table
-//! doesn't hold read the null descriptor the header names, and the wave's first lane asks the host for them, once per
-//! hash until the host takes the requests. No step branches: a lane that doesn't ask writes through the null view.
+//! doesn't hold read remap position 0, null in both remaps, and the wave's first lane asks the host for them, once per
+//! hash until the host takes the request. No step branches: a lane that doesn't ask writes through the null view.
 
 use super::descriptors::Bank;
 use super::{Ctx, NU, Slot, Value};
@@ -14,9 +14,9 @@ use crate::dxil::{BinOp, Pred};
 /// The remap position of the `count`-dword descriptor of `bank` in SGPRs from `first`, as the dynamic table holds it.
 pub(super) fn position(cx: &mut Ctx<'_, '_>, first: u8, count: u8, bank: Bank) -> Value {
     let words: Vec<Value> = (0..count).map(|i| cx.get(Slot::from(first) + u16::from(i))).collect();
-    let (table, buckets, bucket, keys, null_dword, kind) = match bank {
-        Bank::Resource => (dynamic::RESOURCES, dynamic::RESOURCE_BUCKETS, dynamic::RESOURCE_BUCKET, 8, 1, 0),
-        Bank::Sampler => (dynamic::SAMPLERS, dynamic::SAMPLER_BUCKETS, dynamic::SAMPLER_BUCKET, 4, 2, 1),
+    let (table, buckets, bucket, keys, kind) = match bank {
+        Bank::Resource => (dynamic::RESOURCES, dynamic::RESOURCE_BUCKETS, dynamic::RESOURCE_BUCKET, 8, 0),
+        Bank::Sampler => (dynamic::SAMPLERS, dynamic::SAMPLER_BUCKETS, dynamic::SAMPLER_BUCKET, 4, 1),
     };
     let index = cx.bindings_dword(Bindings::DYNAMIC_DWORD);
     let view = cx.heap_view(index, shape::RAW_BUFFER, true, 0, false);
@@ -54,12 +54,9 @@ pub(super) fn position(cx: &mut Ctx<'_, '_>, first: u8, count: u8, bank: Bank) -
         found = cx.b.select(hit, entry, found);
     }
     let missed = cx.b.cmp(Pred::IEq, found, zero);
-    let header = cx.i32(dynamic::HEADER.into());
-    let header = cx.raw_load(view, header, None, 0x7);
-    let null = cx.b.extract_value(header, null_dword);
     let one = cx.i32(1);
     let entry = cx.b.bin(BinOp::Sub, found, one);
-    let position = cx.b.select(missed, null, entry);
+    let position = cx.b.select(missed, zero, entry);
     request(cx, index, hash, missed, kind, &words);
     position
 }
@@ -77,8 +74,9 @@ fn hash(cx: &mut Ctx<'_, '_>, words: &[Value]) -> Value {
     cx.b.bin(BinOp::Xor, h, high)
 }
 
-/// Writes a request for `words` (bank `kind`) where `missed` and the lane is its wave's first, its hash's bit not set
-/// yet and the requests not full; every other lane's atomics and stores go through the null write view.
+/// Writes a request for `words` (bank `kind`) where `missed` and the lane is its wave's first and its hash's bit isn't
+/// set yet, in the ring record its count names, dword 0 last; every other lane's atomics and stores go through the null
+/// write view.
 fn request(cx: &mut Ctx<'_, '_>, index: Value, hash: Value, missed: Value, kind: u32, words: &[Value]) {
     let null = cx.null_write_index();
     let first = cx.op_call("dx.op.waveIsFirstLane", 110, cx.t.i1, &[], NU, &[]);
@@ -111,12 +109,8 @@ fn request(cx: &mut Ctx<'_, '_>, index: Value, hash: Value, missed: Value, kind:
     let view = through(cx, fresh);
     let (add, count) = (cx.i32(0), cx.i32(dynamic::HEADER.into()));
     let n = cx.op_call("dx.op.atomicBinOp.i32", 78, cx.t.i32, &params, NU, &[view, add, count, undef, undef, one]);
-    let most = cx.i32(dynamic::MAX_REQUESTS.into());
-    let room = cx.b.cmp(Pred::IUlt, n, most);
-    let writes = cx.b.bin(BinOp::And, fresh, room);
-    let view = through(cx, writes);
-    let last = cx.i32((dynamic::MAX_REQUESTS - 1).into());
-    let slot = cx.b.select(room, n, last);
+    let ring = cx.i32((dynamic::MAX_REQUESTS - 1).into());
+    let slot = cx.b.bin(BinOp::And, n, ring);
     let size = cx.i32(dynamic::RECORD.into());
     let at = cx.b.bin(BinOp::Mul, slot, size);
     let base = cx.i32(dynamic::REQUESTS.into());
@@ -124,7 +118,7 @@ fn request(cx: &mut Ctx<'_, '_>, index: Value, hash: Value, missed: Value, kind:
     let head = cx.i32((kind | (words.len() as u32) << 8).into());
     let record: Vec<Value> = std::iter::once(head).chain(words.iter().copied()).collect();
     let params = [&[cx.t.handle][..], &[cx.t.i32; 6], &[cx.t.i8]].concat();
-    for (row, chunk) in record.chunks(4).enumerate() {
+    for (row, chunk) in record.chunks(4).enumerate().rev() {
         let offset = cx.i32((16 * row) as i64);
         let row_at = cx.b.bin(BinOp::Add, at, offset);
         let v: Vec<Value> = (0..4).map(|c| chunk.get(c).copied().unwrap_or(zero)).collect();
