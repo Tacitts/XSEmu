@@ -20,7 +20,7 @@ class QUrl;
 // is what a fresh install takes. "Update available" is either a pin this launcher moved or a newer
 // release or commit the runner's own repository has (RunnerUpdate); a check never offers a downgrade.
 //
-//   const RunnerSpec* r = Runners::find(QStringLiteral("victory-dexnom"));
+//   const RunnerSpec* r = Runners::find(QStringLiteral("victory-lite"));
 //   QStringList args = r->expand(r->launchArgs, {{"gameDir", game.folder()}});
 struct RunnerSpec {
     enum class Vendor { Any, Amd, Nvidia };

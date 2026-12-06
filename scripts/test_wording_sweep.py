@@ -66,9 +66,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(wording_sweep.cpp_string_literals(source), ['a"b', "c", "d"])
 
     def test_project_names_stay_in_addresses_but_not_in_what_people_see(self) -> None:
-        name = next(r["name"] for r in catalog()["runners"] if r["id"] == "mandy")
+        name = next(r["name"] for r in catalog()["runners"] if r["id"] == "sandbar")
         self.assertEqual(wording_sweep.display_name_hits(name), [])
-        repo = next(r["repo"] for r in catalog()["runners"] if r["id"] == "mandy")
+        repo = next(r["repo"] for r in catalog()["runners"] if r["id"] == "sandbar")
         self.assertEqual(wording_sweep.display_name_hits(f"https://github.com/{repo}"), [])
         self.assertTrue(wording_sweep.display_name_hits(repo))
 

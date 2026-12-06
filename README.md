@@ -78,7 +78,7 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 | [`launcher/`](launcher/) | XSEmu Launcher, the Qt desktop app: library, runners, saves, settings, updates. |
 | `core/` | Reserved for the new XSEmu Core (being rebuilt from scratch). |
 | [`docs/`](docs/) | The launcher protocol and the save formats. |
-| [`scripts/`](scripts/) | Release packaging, runner pinning, the PR check, the Whiplash mirror. |
+| [`scripts/`](scripts/) | Release packaging, runner pinning, the PR check. |
 | [`tools/sgdb-proxy/`](tools/sgdb-proxy/) | The SteamGridDB proxy the launcher's cover art goes through. |
 | `assets/` | Logo and README images. |
 

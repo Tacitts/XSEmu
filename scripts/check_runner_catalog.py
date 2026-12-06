@@ -6,7 +6,8 @@ next launch. This script checks the file against runners/catalog.schema.json and
 schema cannot say:
 
   * every id is used once (settings, install folders and Runs with choices name runners by id),
-  * replacedBy and carrySettings' fromRunner name a runner in the list,
+  * replacedBy names a runner in the list (carrySettings' fromRunner may name one that left it: its
+    install folder outlives its entry on the PCs that have it),
   * a release runner that is not replaced names a repo, or an assetUrl holding {tag} (an index.json
     beside the {tag} folders lists its versions): otherwise nothing (the launcher's update check,
     scripts/pin_runners.py) can look for a newer release of it,
@@ -69,10 +70,6 @@ def problems(path: Path, validator) -> list[str]:
         replaced_by = runner.get("replacedBy")
         if replaced_by is not None and replaced_by not in ids:
             out.append(f"{runner_id}: replacedBy names {replaced_by!r}, which is not in the list")
-        for carry in runner.get("carrySettings") or []:
-            source = carry.get("fromRunner") if isinstance(carry, dict) else None
-            if source is not None and source not in ids:
-                out.append(f"{runner_id}: carrySettings' fromRunner names {source!r}, which is not in the list")
         # a wrong type is the schema's finding; here it only must not stop the other checks
         as_text = lambda value: value if isinstance(value, str) else ""  # noqa: E731
         homes = [(as_text(runner.get("forge")).rstrip("/").lower(), as_text(runner.get("repo")).lower())]

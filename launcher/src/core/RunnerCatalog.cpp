@@ -576,9 +576,9 @@ RunnerSpec protocolCore()
 }
 
 // %XSEMU_RUNNER_FEED% names a JSON file that re-pins runners, for tests and the screenshot lever:
-// {"kelvaroq": {"tag": "...", "asset": "...", "sha256": "...", "url": "file:///...", "executable": "...",
+// {"darner": {"tag": "...", "asset": "...", "sha256": "...", "url": "file:///...", "executable": "...",
 //   "launchArgs": [...], "precache": [{"args": [...], "parser": "...", "check": true, "closeStdin": true}],
-//   "cacheDir": "..."}, "victory-dexnom": {"commit": "...", "repo": "file:///...", "buildSteps": [[...]],
+//   "cacheDir": "..."}, "victory-lite": {"commit": "...", "repo": "file:///...", "buildSteps": [[...]],
 //   "artifacts": {"built": "in-bin"}}}
 // A "repo" is on GitHub unless the entry names its "forge" too. A re-pinned runner keeps none of the
 // curated mirrors; "mirrors": [{"forge": "...", "repo": "...", "url": "file:///..."}] names its own.
