@@ -59,6 +59,30 @@ pub enum Count {
     /// Of the submits' time taking written pages, after the take: finding the textures over them (logged as
     /// milliseconds).
     FillFindUs,
+    /// Of the fills' planning: the console layout and its untile support (`states::texture_surface`), committing the
+    /// texture's title memory, the host description and footprints, finding the subresources the written pages hold,
+    /// a reserved texture's checks (covered, mapped, its tiles mapped or unmapped), and the GPU untile's source. In
+    /// nanoseconds, logged as milliseconds.
+    FillSurfaceNs,
+    FillCommitNs,
+    FillFootprintNs,
+    FillWrittenNs,
+    FillReservedNs,
+    FillSourceNs,
+    /// Textures a fill planned: just placed, refilled for pages written, and the rest (a reserved texture's bare
+    /// subresources); refills none of whose subresources the written pages hold; subresources planned and skipped;
+    /// layouts made (`gpu.fill_plans`).
+    FillFresh,
+    FillRefills,
+    FillBare,
+    FillRefillsEmpty,
+    FillSubresources,
+    FillSubresourcesSkipped,
+    FillLayouts,
+    /// Of the fills' planning: packing the subresources' footprints and taking the textures' states (in nanoseconds,
+    /// logged as milliseconds); and GPU sources found before and reused (`gpu.fill_plans`).
+    FillPackNs,
+    FillSourcesReused,
     /// Subresources a fill untiled on the CPU while `gpu.untile_on_gpu` is on, by why: a volume, no address terms for
     /// its layout, bytes not all mapped from sections, mapped from more than one, from one out of its order, memory the
     /// host can't open as a heap, and the rest (past the scratch buffer's 32-bit offsets).
@@ -158,7 +182,14 @@ const MICROS: [Count; 11] = [
     Count::SyncUs,
 ];
 /// The counters kept in nanoseconds and logged in milliseconds.
-const NANOS: [Count; 8] = [
+const NANOS: [Count; 15] = [
+    Count::FillPackNs,
+    Count::FillSurfaceNs,
+    Count::FillCommitNs,
+    Count::FillFootprintNs,
+    Count::FillWrittenNs,
+    Count::FillReservedNs,
+    Count::FillSourceNs,
     Count::SyncWaitNs,
     Count::LookupNs,
     Count::ViewNs,
@@ -195,6 +226,21 @@ const NAMES: [&str; COUNTS] = [
     "subresources untiled on the GPU",
     "subresources untiled on the CPU",
     "ms finding written textures",
+    "ms planning layouts",
+    "ms committing fills",
+    "ms in footprints",
+    "ms finding written subresources",
+    "ms in reserved checks",
+    "ms finding GPU sources",
+    "fresh textures",
+    "written refills",
+    "bare refills",
+    "refills with no subresource written",
+    "subresources planned",
+    "subresources skipped",
+    "fill layouts made",
+    "ms packing fills",
+    "GPU sources reused",
     "CPU-untiled volumes",
     "CPU-untiled without address terms",
     "CPU-untiled not all in section views",

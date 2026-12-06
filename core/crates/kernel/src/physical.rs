@@ -747,9 +747,19 @@ pub fn unbacked() -> u64 {
 
 /// Commits every page mapped in `[address, address + len)` that isn't yet, as the title's
 /// `VirtualProtect` needs before it changes them.
+/// A page whose section's bit says it's backed is committed in every view of it, so only the others are looked at.
 pub fn back(address: u64, len: u64) {
     let (start, end) = (address / PAGE * PAGE, address.saturating_add(len));
-    let pages = sections::within(start, end - start).into_iter().flat_map(|v| (v.address..v.address + v.len).step_by(PAGE as usize));
+    let views = sections::within(start, end - start);
+    let bits = BITS.read().unwrap_or_else(|e| e.into_inner());
+    let pages: Vec<u64> = views
+        .iter()
+        .filter_map(|v| Some((v, bits.get(&v.section.id)?)))
+        .flat_map(|(v, b)| {
+            (v.address..v.address + v.len).step_by(PAGE as usize).filter(move |va| !b.is_backed((v.offset + (va - v.address)) / PAGE))
+        })
+        .collect();
+    drop(bits);
     for va in pages {
         let committed = if HOLDING.get() { commit_at(va) } else { CHANGING.outside(va, || commit_at(va)) };
         if let Some(Ok(Some(page))) = committed {

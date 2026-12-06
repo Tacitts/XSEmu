@@ -220,6 +220,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.fill_plans",
+        group: "GPU",
+        label: "Plan texture fills from shared layouts",
+        help: "A texture filled from title memory is planned from its description's layout (its console surface and each subresource's footprint), made at its first fill and shared by the textures with the same description, instead of laid out again at every fill.",
+        kind: Kind::Bool { default: true },
+        apply: Apply::Live,
+    },
+    Def {
         id: "gpu.untile_on_gpu",
         group: "GPU",
         label: "Untile textures on the GPU",

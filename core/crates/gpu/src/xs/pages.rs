@@ -138,7 +138,7 @@ pub fn plan<'a>(batches: impl IntoIterator<Item = (u64, &'a [Range])>, pool: u64
 
 /// The pools a device's title registered, by base; a pool's handle is its base.
 #[derive(Default)]
-pub struct Pools(Mutex<BTreeMap<u64, u64>>);
+pub struct Pools(Mutex<BTreeMap<u64, u64>>, std::sync::atomic::AtomicU64);
 
 impl Pools {
     /// `RegisterPagePoolX`: the handle, or none for an empty or misaligned pool.
@@ -147,6 +147,7 @@ impl Pools {
             return None;
         }
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(base, u64::from(pages));
+        self.1.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Some(base)
     }
 
@@ -157,7 +158,14 @@ impl Pools {
 
     /// `UnregisterPagePoolX`: whether `handle` named a pool.
     pub fn unregister(&self, handle: u64) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle).is_some()
+        let removed = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle).is_some();
+        self.1.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        removed
+    }
+
+    /// How many times pools were registered or unregistered.
+    pub fn changes(&self) -> u64 {
+        self.1.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 

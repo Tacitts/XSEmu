@@ -35,6 +35,7 @@ struct Keys {
     compile_threads: Key<i64>,
     analysis_threads: Key<i64>,
     untile_on_gpu: Key<bool>,
+    fill_plans: Key<bool>,
     untile_pool_windows: Key<bool>,
     untile_verify: Key<i64>,
 }
@@ -160,12 +161,14 @@ fn main_loop(
         compile_threads: store.key("gpu.compile_threads").map_err(invalid)?,
         analysis_threads: store.key("gpu.analysis_threads").map_err(invalid)?,
         untile_on_gpu: store.key("gpu.untile_on_gpu").map_err(invalid)?,
+        fill_plans: store.key("gpu.fill_plans").map_err(invalid)?,
         untile_pool_windows: store.key("gpu.untile_pool_windows").map_err(invalid)?,
         untile_verify: store.key("gpu.untile_verify").map_err(invalid)?,
     };
     xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
     xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
     xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
+    xsemu_gpu::xs::set_fill_plans(store.get(keys.fill_plans));
     xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
     xsemu_gpu::xs::untile_gpu::set_verify(store.get(keys.untile_verify).clamp(0, 4096) as u32);
 
@@ -515,6 +518,7 @@ fn main_loop(
         xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
         xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
         xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
+        xsemu_gpu::xs::set_fill_plans(store.get(keys.fill_plans));
         xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
         xsemu_gpu::xs::untile_gpu::set_verify(store.get(keys.untile_verify).clamp(0, 4096) as u32);
         let cap = store.get(keys.frame_cap);
