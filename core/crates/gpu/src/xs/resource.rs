@@ -561,6 +561,37 @@ impl Chunk {
     }
 }
 
+/// The title's allocation at `base` opened as a heap. The host opens only an allocation whose pages all have one
+/// protection, and write tracking keeps the pages under watched textures read-only while the rest stay writable: when
+/// the host turns it down, it is opened again with the allocation's watched pages written and writable for the call
+/// (their textures are filled again), which leaves only an allocation the title protected unevenly itself refused.
+fn open_allocation(d3: &ID3D12Device3, base: u64) -> windows::core::Result<ID3D12Heap> {
+    // SAFETY: the start of a committed allocation in this process.
+    let first = unsafe { d3.OpenExistingHeapFromAddress(base as *const c_void) };
+    let Err(e) = first else { return first };
+    let len = allocation_len(base);
+    if len == 0 {
+        return Err(e);
+    }
+    let _writable = xsemu_memory::watch::writing(base, len);
+    // SAFETY: as above.
+    unsafe { d3.OpenExistingHeapFromAddress(base as *const c_void) }
+}
+
+/// The bytes of the allocation at `base`, its regions walked; 0 when there is none.
+fn allocation_len(base: u64) -> u64 {
+    let mut at = base;
+    loop {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a query of our own address space.
+        let n = unsafe { VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        if n == 0 || info.AllocationBase as u64 != base || info.RegionSize == 0 {
+            return at - base;
+        }
+        at += info.RegionSize as u64;
+    }
+}
+
 impl Chunks {
     /// The chunk holding all of `[address, address + len)` as one run of its heap, and the heap
     /// offset of `address`: an open window of the section the range is mapped from, in order, that
@@ -698,8 +729,13 @@ impl Chunks {
             }
             Source::Allocation(base) => (None, base as *const c_void, None),
         };
-        // SAFETY: the start of a committed allocation in this process: the section's view, or the title's allocation.
-        let heap: ID3D12Heap = unsafe { d3.OpenExistingHeapFromAddress(at)? };
+        let heap = match source {
+            Source::Section(..) => {
+                // SAFETY: the start of the section's view, committed above.
+                unsafe { d3.OpenExistingHeapFromAddress(at)? }
+            }
+            Source::Allocation(base) => open_allocation(&d3, base)?,
+        };
         // SAFETY: a valid heap.
         let size = unsafe { heap.GetDesc() }.SizeInBytes;
         if let Some((id, start)) = window {

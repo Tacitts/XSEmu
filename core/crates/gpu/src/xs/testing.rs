@@ -891,6 +891,25 @@ mod resources {
         }
     }
 
+    /// Title memory some of whose pages write tracking holds read-only opens as a heap all the same: the host opens only
+    /// an allocation with one protection throughout.
+    #[test]
+    fn title_memory_with_watched_pages_opens_as_a_heap() {
+        use crate::xs::device::Device;
+        let Some(d) = crate::xs::entry::tests::private_device() else { return };
+        // SAFETY: the device is ours.
+        let device = unsafe { crate::xs::com::downcast::<Device>(d.as_raw()) }.unwrap();
+        let size = 0x20000;
+        let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+        region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+        xsemu_memory::watch::arm(region.base(), 0x1000);
+        let opened = device.inner.chunks.open(&device.inner.gpu.device, &device.inner.bindless, region.base(), size as u64);
+        xsemu_memory::watch::disarm(region.base(), 0x1000);
+        let (chunk, into) = opened.expect("opened with one page watched");
+        assert_eq!(into, 0);
+        assert!(chunk.size >= size as u64);
+    }
+
     /// A texture placed on title memory holds the title's tiled bytes, untiled, by the time the
     /// title's first submit after placing it runs: every subresource, each element where the
     /// console's layout put it.
