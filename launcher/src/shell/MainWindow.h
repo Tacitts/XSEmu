@@ -53,6 +53,8 @@ protected:
 #endif
 
 private:
+    // play() once its checks and the runner's setup steps are through: starts the run
+    void start(const Game& game);
     void syncMode();
 
     Services& m_s;
