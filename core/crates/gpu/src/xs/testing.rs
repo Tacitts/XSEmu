@@ -4360,6 +4360,39 @@ mod device_family {
         assert_eq!(unsafe { ((region.base() + 0x100) as *const u64).read_volatile() }, 0xabcd_0000_1234);
     }
 
+    /// An allocation made again at the base of one released while something still holds the chunk opened over it
+    /// opens as a chunk of its own, never the released allocation's heap.
+    #[test]
+    fn an_allocation_made_again_at_a_released_base_opens_as_a_chunk_of_its_own() {
+        use xsemu_memory::{Protect, Region};
+        use xsemu_telemetry::Owner;
+        let Some(_d) = title_device() else { return };
+        let dev = &crate::xs::entry::device().unwrap().inner;
+        let mut first = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        first.commit(0, 0x20000, Protect::ReadWrite).unwrap();
+        let base = first.base();
+        let Ok((held, _)) = dev.chunks.open(&dev.gpu.device, &dev.bindless, base, 8) else {
+            skip("this host's D3D12 cannot open title memory as a heap");
+            return;
+        };
+        drop(first);
+        let Ok(mut again) = Region::reserve(Some(base), 0x10000, Owner::TitleGraphics) else { return };
+        again.commit(0, 0x10000, Protect::ReadWrite).unwrap();
+        let opened = dev.chunks.open(&dev.gpu.device, &dev.bindless, base, 8);
+        let fresh = opened.as_ref().ok().map(|(c, _)| !std::sync::Arc::ptr_eq(c, &held));
+        let size = opened.as_ref().ok().map(|(c, _)| c.size);
+        let mapped_before = dev.bindless.lookup(base) != crate::xs::bindless::Entry::UNMAPPED;
+        drop(held);
+        let mapped_after = dev.bindless.lookup(base) != crate::xs::bindless::Entry::UNMAPPED;
+        drop(opened);
+        drop(again);
+        assert_eq!(fresh, Some(true), "a chunk of its own, not the released allocation's");
+        assert_eq!(size, Some(0x10000));
+        assert!(mapped_before, "the new chunk's pages are in the directory");
+        assert!(mapped_after, "and stay there once the released allocation's chunk goes");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
     /// Title memory an open chunk's allocation holds is found in that chunk, without asking the host
     /// where the allocation starts; past its end, after the title releases address space until the
     /// host is asked again, and once it's closed, there's none.

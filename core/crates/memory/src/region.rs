@@ -164,6 +164,7 @@ impl Drop for Region {
     fn drop(&mut self) {
         // SAFETY: releases the whole reservation this value owns, once.
         let _ = unsafe { VirtualFree(self.base, 0, MEM_RELEASE) };
+        crate::released_at(self.base as u64);
     }
 }
 

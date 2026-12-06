@@ -72,6 +72,9 @@ pub struct Chunk {
     bindless: Arc<Bindless>,
     /// [`xsemu_memory::releases`] when an allocation's chunk was last found to hold its addresses.
     confirmed: AtomicU64,
+    /// [`xsemu_memory::releases_at`] its allocation's base when it was opened: once that moves, the allocation it was
+    /// opened over is gone, and an allocation at the same base is another one, opened as a chunk of its own.
+    generation: u64,
     /// A section's view the heap was opened from, unmapped after the heap and its buffer are released: the last field,
     /// so it drops after them.
     _view: Option<SectionView>,
@@ -157,11 +160,11 @@ impl Chunk {
         };
         super::activity::add(super::activity::Count::KeptFromGpu, left_out);
         for r in lost {
-            self.bindless.unmap_pages(r.start, r.end - r.start);
+            self.bindless.unmap_pages_of(views, r.start, r.end - r.start);
         }
         for (i, r) in gained.iter().enumerate() {
             if !self.bindless.map_pages(views, r.start, r.end - r.start, r.start - base) {
-                self.bindless.unmap_pages(r.start, r.end - r.start);
+                self.bindless.unmap_pages_of(views, r.start, r.end - r.start);
                 reached.pages = super::bindless::page_changes(&gained[i..], &pages).0;
                 reached.seen = None;
                 return Err(windows::core::Error::new(
@@ -179,7 +182,10 @@ impl Chunk {
 impl Drop for Chunk {
     fn drop(&mut self) {
         for r in std::mem::take(&mut self.reached.lock().unwrap_or_else(|e| e.into_inner()).pages) {
-            self.bindless.unmap_pages(r.start, r.end - r.start);
+            match &self.views {
+                Some(views) => self.bindless.unmap_pages_of(views, r.start, r.end - r.start),
+                None => self.bindless.unmap_pages(r.start, r.end - r.start),
+            }
         }
         if let Some(v) = self.views.take() {
             self.bindless.free_views(v);
@@ -555,6 +561,15 @@ impl Chunks {
 }
 
 impl Chunk {
+    /// Whether the chunk still holds what `source` names now: a window always; an allocation while nothing has been
+    /// released at its base since it was opened.
+    fn current(&self, source: Source) -> bool {
+        match source {
+            Source::Allocation(base) => self.generation == xsemu_memory::releases_at(base),
+            Source::Section(..) => true,
+        }
+    }
+
     /// The buffer over the whole heap, where the host could make one.
     pub fn raw(&self) -> Option<&ID3D12Resource> {
         self._raw.as_ref()
@@ -595,7 +610,7 @@ impl Chunks {
             }
         };
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        let chunk = match open.get(&source).and_then(Weak::upgrade) {
+        let chunk = match open.get(&source).and_then(Weak::upgrade).filter(|c| c.current(source)) {
             Some(c) => c,
             None => {
                 let c = Arc::new(self.open_new(device, bindless, source, handle, 0)?);
@@ -670,7 +685,7 @@ impl Chunks {
         let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         let (&source, chunk) = open.range(Source::Allocation(0)..=Source::Allocation(address)).next_back()?;
         let Source::Allocation(base) = source else { return None };
-        let current = |c: &Arc<Chunk>| address < base + c.size && c.confirmed.load(Ordering::Relaxed) == releases;
+        let current = |c: &Arc<Chunk>| address < base + c.size && c.confirmed.load(Ordering::Relaxed) == releases && c.current(source);
         chunk.upgrade().filter(current).map(|_| base)
     }
 
@@ -683,6 +698,10 @@ impl Chunks {
         handle: isize,
         len: u64,
     ) -> windows::core::Result<Chunk> {
+        let generation = match source {
+            Source::Allocation(base) => xsemu_memory::releases_at(base),
+            Source::Section(..) => 0,
+        };
         let d3: ID3D12Device3 = device.cast()?;
         let (view, at, window) = match source {
             Source::Section(id, start) => {
@@ -718,6 +737,7 @@ impl Chunks {
                 pages: self.pages.clone(),
                 bindless: bindless.clone(),
                 confirmed: AtomicU64::new(0),
+                generation: 0,
                 _view: view,
             });
         }
@@ -742,6 +762,7 @@ impl Chunks {
             pages: self.pages.clone(),
             bindless: bindless.clone(),
             confirmed: AtomicU64::new(0),
+            generation,
             _view: None,
         })
     }

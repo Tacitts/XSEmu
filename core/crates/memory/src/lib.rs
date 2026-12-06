@@ -35,6 +35,25 @@ pub fn released() {
     RELEASES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
+const BASES: usize = 4096;
+static BASE_RELEASES: [std::sync::atomic::AtomicU64; BASES] = [const { std::sync::atomic::AtomicU64::new(0) }; BASES];
+
+fn base_slot(base: u64) -> &'static std::sync::atomic::AtomicU64 {
+    &BASE_RELEASES[((base >> 16).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52) as usize % BASES]
+}
+
+/// How many times an allocation starting at `base` has been given back ([`released_at`]), shared by the bases that
+/// hash alike: something opened over the allocation at `base` still describes the one there while this is unchanged.
+pub fn releases_at(base: u64) -> u64 {
+    base_slot(base).load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Records that the allocation starting at `base` was given back, by the title or by the Core.
+pub fn released_at(base: u64) {
+    base_slot(base).fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    released();
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use xsemu_telemetry::Owner;
