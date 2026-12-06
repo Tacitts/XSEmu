@@ -1237,7 +1237,7 @@ mod resources {
             *mut *mut c_void,
         ) -> Hresult = call(d.as_raw(), "CreatePlacedResourceX");
         let mut regions = Vec::new();
-        let mut placed = |dimension, format: u32, width: u64, height: u32, depth: u16, mips: u16| {
+        let mut placed = |dimension, layout: i32, format: u32, width: u64, height: u32, depth: u16, mips: u16| {
             let desc = D3D12_RESOURCE_DESC {
                 Dimension: dimension,
                 Width: width,
@@ -1246,6 +1246,7 @@ mod resources {
                 MipLevels: mips,
                 Format: DXGI_FORMAT(format as i32),
                 Flags: D3D12_RESOURCE_FLAG_NONE,
+                Layout: D3D12_TEXTURE_LAYOUT(layout),
                 ..target(1)
             };
             let size = 0x40_0000;
@@ -1262,10 +1263,10 @@ mod resources {
             unsafe { crate::xs::com::downcast::<crate::xs::resource::Resource>(t.as_raw()) }.unwrap()
         };
         let textures = [
-            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 28, 200, 120, 3, 5),
-            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 71, 256, 128, 2, 6),
-            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 61, 130, 70, 1, 3),
-            placed(D3D12_RESOURCE_DIMENSION_TEXTURE3D, 28, 64, 32, 8, 4),
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 28, 200, 120, 3, 5),
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 71, 256, 128, 2, 6),
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 61, 130, 70, 1, 3),
+            placed(D3D12_RESOURCE_DIMENSION_TEXTURE3D, 261, 28, 64, 16, 8, 4),
         ];
         for texture in &textures {
             let r = resource(texture);
@@ -1323,7 +1324,7 @@ mod resources {
                 assert_eq!(end, at, "{wanted:?}");
             }
         }
-        let twin = placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 28, 200, 120, 3, 5);
+        let twin = placed(D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 28, 200, 120, 3, 5);
         let (a, b, other) = (resource(&textures[0]), resource(&twin), resource(&textures[1]));
         let la = dev.fills.layout(&dev.gpu.device, &a.inner).unwrap();
         let lb = dev.fills.layout(&dev.gpu.device, &b.inner).unwrap();
