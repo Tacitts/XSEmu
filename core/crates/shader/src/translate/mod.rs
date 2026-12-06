@@ -216,7 +216,7 @@ pub struct BufferPlace {
 /// (DST_SEL, format, OOB_SELECT) at its place, so its typed accesses and range checks are written for that shape alone
 /// and the generic decode of every format and range mode isn't. A pipeline is built again for another shape.
 ///
-/// `buffer_runs` names the places whose V#'s whole range the binder found in one directory run, each with its entry
+/// `buffer_runs` names the places whose V#'s range (`KnownRun::range`) the binder found in one directory run, each with its entry
 /// of `Bindings::known_runs` (`crate::binding`'s known runs): an access there whose range check bounds it by that range
 /// (its known word 3 says OOB_SELECT 3 and it has no index, or OOB_SELECT 0 and no SGPR offset), and every scalar load
 /// there (`s_buffer_load_*`, whose range the run's holds), reads the entry's views instead of the directory.

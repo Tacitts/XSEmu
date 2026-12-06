@@ -14,6 +14,8 @@
 //! pipeline. A title makes its whole library of pipelines at start and binds a few of them, so the rest never cost a
 //! translation, a compile or the driver's memory. Off, a creation call builds the pipeline as it always did.
 
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -30,7 +32,7 @@ use xsemu_telemetry::alloc::owner_scope;
 use super::abi::{Guid, IID_BLOB, Iface};
 use super::capture;
 use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, Hresult, S_OK, Unknown, hand_out};
-use super::compile::{self, Need, Pending, Progress};
+use super::compile::{self, Level, Need, Pending, Progress};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
 use super::failures::{failed, failed_each};
@@ -103,6 +105,33 @@ type Building = Pending<Result<Built, Refusal>>;
 
 /// The most shapes one pipeline is built for; a bind of another takes the build that reads each V# as it runs.
 const VARIANTS: usize = 4;
+
+/// The shapes one program is built for across every pipeline, at most: past them, a pipeline asking for another builds
+/// that program for none (`Known::default`), which reads each V# and T# as it runs, so its builds can't run away.
+const PROGRAM_SHAPES: usize = 4;
+
+/// The shapes each program has been built for in this run, by its [`Found::id`].
+static SHAPES: Mutex<Option<HashMap<u64, Vec<Known>>>> = Mutex::new(None);
+
+/// `shape` with each program past [`PROGRAM_SHAPES`] other shapes built for none, the rest counted; `ids` are its
+/// programs' [`Found::id`]s.
+fn capped(ids: &[u64], mut shape: Shape) -> Shape {
+    let mut shapes = SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+    let shapes = shapes.get_or_insert_with(HashMap::new);
+    for (k, id) in shape.iter_mut().zip(ids) {
+        let seen = shapes.entry(*id).or_default();
+        if *k == Known::default() || seen.contains(k) {
+            continue;
+        }
+        if seen.len() < PROGRAM_SHAPES {
+            seen.push(k.clone());
+        } else {
+            *k = Known::default();
+            STATS.capped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    shape
+}
 
 /// A built pipeline: what its draws and dispatches bind, and its host pipeline.
 pub struct Built {
@@ -283,6 +312,7 @@ impl StageRecipe {
                     tables: translate::table_reads(&native),
                     rays: translate::traces_rays(&native),
                     report_tag: translate::report_tag(&native),
+                    id: native.code.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &w| (h ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01B3)),
                 }
             })
         })
@@ -302,6 +332,8 @@ pub struct Found {
     /// The program's tag where it has image accesses that report finding what a build for the common case isn't for
     /// ([`translate::report_tag`]).
     pub report_tag: Option<u64>,
+    /// Its code's hash, which [`PROGRAM_SHAPES`] counts its shapes by across pipelines.
+    id: u64,
 }
 
 /// A translated program as a pipeline binds it.
@@ -425,15 +457,18 @@ impl PipelineState {
 
     /// What a draw or dispatch binds: the programs and the host pipeline, built the first time it is asked for under
     /// `gpu.lazy_pipelines`. `Err` when it was refused; while it is built or compiled, `Err` with
-    /// [`compile::COMPILING`], counted, under [`compile::skips`], else, or when the bind `must` have it (a draw into a
-    /// presented plane) or the pipeline [`waits`](PipelineState::waits) (a small dispatch), it waits.
+    /// [`compile::COMPILING`], counted, under [`compile::skips`], else, or when the bind `must` have it (a draw or dispatch
+    /// writing what feeds the present, [`super::feeds`], which `read` may find and set) or the pipeline
+    /// [`waits`](PipelineState::waits) (a small dispatch), it waits.
     ///
     /// Under `gpu.specialize_buffers`, `read` gives what the bind reads for a program of its root layout whose V#s are
     /// read at those places and whose images make those pairs, and the pipeline is built for those words and whether the
     /// pairs are apart; a bind of a shape past [`VARIANTS`], or that reads nothing, takes the build that reads each V#
     /// and checks each pair as it runs.
-    pub fn bind(&self, read: &Reads, must: bool) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
-        let must = must || self.waits;
+    pub fn bind(&self, read: &Reads, must: &Cell<Option<Level>>) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
+        if self.waits {
+            must.set(Some(must.get().map_or(Need::Blocking.into(), |l| l.max(Need::Blocking.into()))));
+        }
         let first = !self.bound_once.swap(true, Ordering::Relaxed);
         if first {
             STATS.bound.fetch_add(1, Ordering::Relaxed);
@@ -453,43 +488,60 @@ impl PipelineState {
             return Err((compile::RAYS_OFF, "its programs trace rays, and gpu.raytracing is off".into()));
         }
         let built = match self.shape(read, must)? {
-            Some(shape) => self.variant(shape),
+            Some((shape, ids)) => self.variant(shape, &ids),
             None => self.generic(),
         };
-        let built = ready(built, Waits::Translation, must)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
-        let host = ready(&built.host, Waits::Compile, must)?
+        let built = ready(built, Waits::Translation, must.get())?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
+        let host = ready(&built.host, Waits::Compile, must.get())?
             .as_ref()
             .map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
         Ok((&built.programs, host))
     }
 
+    /// Whether a bind now could run its calls: one that waits for the pipeline (`must`, its own dispatches' wait, or
+    /// `gpu.skip_compiling` off), or one of its builds compiled. False means a bind skips the call while the pipeline is
+    /// made, or always with its rays off, so the Core's own work for that call (an indirect call's argument gathers) can be
+    /// left out.
+    pub fn may_issue(&self, must: bool) -> bool {
+        if !self.device.inner.raytracing && self.skipped_without_rays() {
+            return false;
+        }
+        if must || self.waits || !compile::skips() {
+            return true;
+        }
+        let compiled = |b: &Building| matches!(b.peek(), Some(Ok(built)) if matches!(built.host.peek(), Some(Ok(_))));
+        self.built.get().into_iter().chain(self.variants.iter().filter_map(|v| v.get().map(|(_, b)| b))).any(compiled)
+    }
+
     /// What a bind reads for each of the pipeline's programs, under `gpu.specialize_buffers`; `None` where it reads no
     /// V# word and finds no images apart, or traces rays while `gpu.raytracing` is off. `Err` with [`compile::COMPILING`] while the places are found,
     /// as [`ready`] says.
-    fn shape(&self, read: &Reads, must: bool) -> Result<Option<Shape>, Refusal> {
+    fn shape(&self, read: &Reads, must: &Cell<Option<Level>>) -> Result<Option<(Shape, Vec<u64>)>, Refusal> {
         let Some(recipe) = self.recipe.as_ref().filter(|_| self.specialize) else { return Ok(None) };
-        let mut shape = Vec::new();
+        let (mut shape, mut ids) = (Vec::new(), Vec::new());
         for s in recipe.programs() {
-            let found = ready(s.places(), Waits::Analysis, must)?;
+            let found = ready(s.places(), Waits::Analysis, must.get())?;
             if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
             shape.push(read(&s.native.layout, found));
+            ids.push(found.id);
         }
         Ok(shape
             .iter()
             .any(|k| {
                 !k.buffer_word3.is_empty() || !k.image_classes.is_empty() || !k.table_runs.is_empty() || k.images_apart || k.images_common
             })
-            .then_some(shape))
+            .then_some((shape, ids)))
     }
 
-    /// The build for `shape`, made the first time a bind reads it; past [`VARIANTS`] shapes, the generic build.
-    fn variant(&self, shape: Shape) -> &Pending<Result<Built, Refusal>> {
+    /// The build for `shape`, made the first time a bind reads it (each program past [`PROGRAM_SHAPES`] built for none);
+    /// past [`VARIANTS`] shapes, the generic build. `ids` are its programs' [`Found::id`]s.
+    fn variant(&self, shape: Shape, ids: &[u64]) -> &Pending<Result<Built, Refusal>> {
         for slot in &self.variants {
             let (kept, built) = slot.get_or_init(|| {
                 STATS.shapes.fetch_add(1, Ordering::Relaxed);
-                (shape.clone(), self.build_later(shape.clone()))
+                (shape.clone(), self.build_later(capped(ids, shape.clone())))
             });
             if *kept == shape {
                 return built;
@@ -504,14 +556,14 @@ impl PipelineState {
         self.built.get_or_init(|| self.build_later(Vec::new()))
     }
 
-    /// The pipeline's build for `shape` as a job on the compile pool, named as the title named the pipeline; a refusal is
-    /// counted and logged once.
+    /// The pipeline's build for `shape` as a job on the analysis lane ([`Pending::analyze`]), whose driver compile then
+    /// queues on the compile pool, named as the title named the pipeline; a refusal is counted and logged once.
     fn build_later(&self, shape: Shape) -> Pending<Result<Built, Refusal>> {
         let device = self.device.clone();
         let recipe = self.recipe.clone().expect("only the tests' pipelines have no recipe, and they are built");
         STATS.asked.fetch_add(1, Ordering::Relaxed);
         note(&recipe, &shape);
-        let pending = Pending::make(Need::Bound, move || {
+        let pending = Pending::analyze(Need::Bound, move || {
             let _scope = owner_scope(Owner::GpuObjects);
             let built = build(&device, &recipe, true, &shape);
             if let Err((compile::RAYS_OFF, _)) = &built {
@@ -613,13 +665,16 @@ enum Waits {
 
 /// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made,
 /// saying what it `waits` for and whether that job is still queued; else once it is made. When the bind `must` have it (a
-/// small dispatch, [`compile::waits_for_dispatch`], or a draw into a presented plane), it waits for it, its job going
-/// first, up to [`compile::wait_limit`], and is skipped as any other once a wait for it ran out.
-fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: bool) -> Result<&T, Refusal> {
+/// small dispatch, [`compile::waits_for_dispatch`], or a call that feeds the present), it waits for it, its job going
+/// first at that [`Level`] (a call feeding the present ahead of every other, nearer first), up to
+/// [`compile::wait_limit`] and the frame's budget, and is skipped as any other once a wait for it ran out.
+fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: Option<Level>) -> Result<&T, Refusal> {
     if !compile::skips() {
         return Ok(pending.get());
     }
-    if must && let Some(v) = pending.get_within(compile::wait_limit()) {
+    if let Some(level) = must
+        && let Some(v) = pending.get_within(compile::wait_limit(), level)
+    {
         return Ok(v);
     }
     pending.try_get().ok_or_else(|| {
@@ -634,7 +689,7 @@ fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: boo
             (_, Progress::MemoryGate) => "compiling: driver compile held by the memory gate",
             (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
         };
-        let why = if must { format!("{why}, a wait for it given up") } else { why.to_string() };
+        let why = if must.is_some() { format!("{why}, a wait for it given up") } else { why.to_string() };
         (compile::COMPILING, why)
     })
 }
@@ -1978,6 +2033,21 @@ pub fn graphics() -> Vec<(&'static str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program built for [`PROGRAM_SHAPES`] shapes across pipelines is built for none in a fifth; its shapes so far,
+    /// and every other program's, still are, and a shape for none isn't counted.
+    #[test]
+    fn a_program_past_its_last_shape_is_built_for_none() {
+        let (one, other) = (0x5EED_0001u64, 0x5EED_0002u64);
+        let words = |w: u32| Known { buffer_word3: vec![(BufferPlace { param: 0, offset: 0 }, w)], ..Known::default() };
+        let shape = |a: u32, b: u32| vec![words(a), words(b)];
+        assert_eq!(capped(&[one, other], vec![Known::default(), words(9)]), vec![Known::default(), words(9)]);
+        for w in 1..=PROGRAM_SHAPES as u32 {
+            assert_eq!(capped(&[one, other], shape(w, 9)), shape(w, 9));
+        }
+        assert_eq!(capped(&[one, other], shape(99, 9)), vec![Known::default(), words(9)], "the fifth");
+        assert_eq!(capped(&[one, other], shape(2, 10)), shape(2, 10), "one it was built for, and another's second");
+    }
 
     #[test]
     fn a_refusal_on_one_stack_doesnt_answer_a_compile_on_a_larger_one() {

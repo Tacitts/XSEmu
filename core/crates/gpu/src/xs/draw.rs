@@ -45,8 +45,9 @@ pub struct DrawState {
     pub applied: bool,
     /// The expansion of the pipeline it was applied for, whose draws take the host topology it names.
     pub applied_expansion: Expanded,
-    /// Whether a render target is one the title has presented: its draws wait for their pipeline.
-    pub presents: bool,
+    /// How many passes back from the present the nearest render or depth target that feeds it is ([`super::feeds`]): its
+    /// draws wait for their pipeline.
+    pub feeds: Option<u8>,
     /// Under `gpu.frame_diag`, the host resources of the render targets and depth target.
     pub diag_targets: Vec<usize>,
     pub diag_depth: Option<usize>,
@@ -68,7 +69,7 @@ impl Default for DrawState {
             vertex_buffers: [[0; 4]; VERTEX_BUFFER_SLOTS as usize],
             applied: false,
             applied_expansion: Expanded::None,
-            presents: false,
+            feeds: None,
             diag_targets: Vec::new(),
             diag_depth: None,
         }
@@ -240,13 +241,20 @@ unsafe extern "system" fn set_render_targets(
         (Some(v), Some(Some(d))) => (v, Some(d)),
         _ => (Vec::new(), None),
     };
-    let presents = handles.iter().any(|&h| {
-        // SAFETY: a view descriptor in title memory, read once above.
-        unsafe { ViewRecord::read(h, RTV) }
-            .filter(|r| !r.is_null())
-            .and_then(|r| super::commands::resource(r.resource as *mut c_void))
-            .is_some_and(|r| r.presented.load(std::sync::atomic::Ordering::Relaxed))
-    });
+    let feeds = if super::feeds::any() {
+        let written = |h: u64, kind: u32| {
+            // SAFETY: a view descriptor in title memory, read once above.
+            unsafe { ViewRecord::read(h, kind) }
+                .filter(|r| !r.is_null())
+                .and_then(|r| super::commands::resource(r.resource as *mut c_void))
+                .map(|r| r.address)
+        };
+        // SAFETY: the title's depth handle, or null.
+        let depth = unsafe { depth_handle.as_ref() }.copied().and_then(|h| written(h, DSV));
+        super::feeds::nearest(handles.iter().filter_map(|&h| written(h, RTV)).chain(depth))
+    } else {
+        None
+    };
     let (diag_targets, diag_depth) = if super::frame_diag::armed() {
         let host = |h: u64, kind: u32| {
             // SAFETY: a view descriptor in title memory, read once above.
@@ -261,9 +269,7 @@ unsafe extern "system" fn set_render_targets(
     } else {
         (Vec::new(), None)
     };
-    rec(p).draw_state(|s| {
-        (s.targets, s.depth, s.presents, s.diag_targets, s.diag_depth) = (targets, depth, presents, diag_targets, diag_depth)
-    });
+    rec(p).draw_state(|s| (s.targets, s.depth, s.feeds, s.diag_targets, s.diag_depth) = (targets, depth, feeds, diag_targets, diag_depth));
 }
 
 /// `D3D12_INDEX_BUFFER_VIEW` as the title gives it: at its console address.
@@ -749,48 +755,57 @@ unsafe extern "system" fn execute_indirect(
             return;
         }
     };
-    let counting = counted.is_some();
-    let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
-        Ok(s) => s.into_iter(),
-        Err(why) => {
-            failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
-            super::activity::add(super::activity::Count::IndirectDropped, 1);
-            return;
-        }
-    };
-    let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
-    let copying = |l: &ID3D12GraphicsCommandList| {
-        let a = args.record(l);
-        let c = counted.as_ref().map_or((None, 0), |c| {
-            let (b, at) = c.record(l);
-            (Some(b), at)
-        });
-        (a, c)
-    };
-    let gather = match (&args, &counted) {
-        (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
-        (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
-        _ => super::call_times::Kind::InPlace,
-    };
-    let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
-    let Some(((a, a_at), (c, c_at))) = recorded else {
-        return;
+    // A call its bind will skip while its pipeline compiles takes no gather room and runs none of its gathers; should
+    // the pipeline be done by the bind, that one call is skipped all the same.
+    let recorded = if rec.may_issue(kind != Indirect::Dispatch) {
+        let counting = counted.is_some();
+        let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
+            Ok(s) => s.into_iter(),
+            Err(why) => {
+                failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
+                super::activity::add(super::activity::Count::IndirectDropped, 1);
+                return;
+            }
+        };
+        let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
+        let copying = |l: &ID3D12GraphicsCommandList| {
+            let a = args.record(l);
+            let c = counted.as_ref().map_or((None, 0), |c| {
+                let (b, at) = c.record(l);
+                (Some(b), at)
+            });
+            (a, c)
+        };
+        let gather = match (&args, &counted) {
+            (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
+            (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
+            _ => super::call_times::Kind::InPlace,
+        };
+        let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
+        let Some(recorded) = recorded else { return };
+        Some(recorded)
+    } else {
+        None
     };
     // SAFETY: the title's resource pointers, which the planning above found to be the Core's.
     let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
     // SAFETY: a recording host list; the buffers are the title's, live until the GPU is done with them, or the
     // allocator's, kept until it is reset.
-    let issue = |l: &ID3D12GraphicsCommandList| unsafe { l.ExecuteIndirect(&host, max, &a, a_at, c.as_ref(), c_at) };
+    let issue = |l: &ID3D12GraphicsCommandList| {
+        if let Some(((a, a_at), (c, c_at))) = &recorded {
+            unsafe { l.ExecuteIndirect(&host, max, a, *a_at, c.as_ref(), *c_at) }
+        }
+    };
     match kind {
         Indirect::Draw | Indirect::DrawIndexed => draw_with(p, SITE, 0, 0, false, issue),
         Indirect::DispatchMesh => draw_with(p, SITE, 0, 0, true, issue),
         Indirect::Dispatch => match rec.dispatch_prepared(
             |l, allocator, call, threads, predicate| {
-                let Some((pass, budget)) = guard else { return };
+                let (Some((pass, budget)), Some(((a, a_at), (c, c_at)))) = (guard, &recorded) else { return };
                 let checked = super::clamp::Checked { call, args: address(arguments, at).unwrap_or(0), threads: threads.iter().product() };
                 let records = super::clamp::Records {
-                    args: (&a, a_at),
-                    count: c.as_ref().map(|c| (c, c_at)),
+                    args: (a, *a_at),
+                    count: c.as_ref().map(|c| (c, *c_at)),
                     commands: max,
                     stride: s.inner.stride,
                     budget,

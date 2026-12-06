@@ -69,6 +69,8 @@ pub struct Stats {
     pub waits: Timed,
     /// Pipelines a draw or dispatch gave up waiting for (`gpu.wait_limit_ms`): skipped while they are made from then on.
     pub gave_up: AtomicU64,
+    /// Frames whose wait budget ran out (`gpu.wait_budget_ms`): the rest of their waits were skipped.
+    pub budget_spent: AtomicU64,
     pub late_refused: AtomicU64,
     /// Draws and dispatches skipped because their pipeline was still compiling (`gpu.skip_compiling`).
     pub skipped: AtomicU64,
@@ -78,6 +80,8 @@ pub struct Stats {
     /// which took its build that reads each V# as it runs.
     pub shapes: AtomicU64,
     pub past_shapes: AtomicU64,
+    /// Programs a build for a shape took no words for, being past their own shapes' cap (`pipeline::PROGRAM_SHAPES`).
+    pub capped: AtomicU64,
     /// Compiles of a graphics pipeline's stages after their DXIL was let go, which translated them again.
     pub dxil_again: AtomicU64,
     /// Pipelines whose programs trace rays, built as nothing while `gpu.raytracing` is off, and the draws and
@@ -99,11 +103,13 @@ pub static STATS: Stats = Stats {
     shared: AtomicU64::new(0),
     waits: Timed::new(),
     gave_up: AtomicU64::new(0),
+    budget_spent: AtomicU64::new(0),
     late_refused: AtomicU64::new(0),
     skipped: AtomicU64::new(0),
     asked: AtomicU64::new(0),
     shapes: AtomicU64::new(0),
     past_shapes: AtomicU64::new(0),
+    capped: AtomicU64::new(0),
     dxil_again: AtomicU64::new(0),
     rays_off: AtomicU64::new(0),
     rays_skipped: AtomicU64::new(0),
@@ -230,10 +236,11 @@ pub fn status() -> Vec<String> {
             s.rays_skipped.load(Ordering::Relaxed)
         ),
         format!(
-            "pipelines: builds asked {}; for the V# words bound {}; binds past a pipeline's last shape {}; stages translated again for a compile after their DXIL was let go {}",
+            "pipelines: builds asked {}; for the V# words bound {}; binds past a pipeline's last shape {}; programs past their own last shape {}; stages translated again for a compile after their DXIL was let go {}",
             s.asked.load(Ordering::Relaxed),
             s.shapes.load(Ordering::Relaxed),
             s.past_shapes.load(Ordering::Relaxed),
+            s.capped.load(Ordering::Relaxed),
             s.dxil_again.load(Ordering::Relaxed)
         ),
         format!("pipelines: translation cache {}", xsemu_shader::cache::describe()),
@@ -249,10 +256,11 @@ fn compiles() -> String {
     }
     let s = &STATS;
     format!(
-        "on {}; waited for {}, giving up on {}; refused after creation {}",
+        "on {}; waited for {}, giving up on {}, the frame's wait budget spent {} times; refused after creation {}",
         super::compile::describe(),
         s.waits.describe(),
         s.gave_up.load(Ordering::Relaxed),
+        s.budget_spent.load(Ordering::Relaxed),
         s.late_refused.load(Ordering::Relaxed)
     )
 }

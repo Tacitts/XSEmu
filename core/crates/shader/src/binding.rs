@@ -201,9 +201,10 @@ pub const KNOWN_RUNS: u32 = 32;
 /// longer one run gets the null pair). The range holds every byte the V#'s OOB_SELECT bounds a vector access to without
 /// its SGPR offset or index stride, and every byte a scalar load (`s_buffer_load_*`, bounded by its records, times its
 /// stride where it has one) can reach: `[base, base + records)` for OOB_SELECT 3 (raw), to `records * stride` where
-/// that is more; `[base, base + records * stride)` for 0 (structured, offset within the stride); other modes, a range of
-/// no bytes or one past the 47-bit address space have none (a range over more than one block is in no run, so the host
-/// finds none for it).
+/// that is more; `[base, base + records * stride)` for 0 (structured, offset within the stride); for 1 and 2, which
+/// leave a vector access's offset unchecked, only the scalar loads' (`records` bytes, times the stride where it has
+/// one), and the translation reads only scalar loads through it. A range of no bytes or one past the 47-bit address
+/// space has none (a range over more than one block is in no run, so the host finds none for it).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KnownRun {
@@ -219,15 +220,16 @@ pub struct KnownRun {
 }
 
 impl KnownRun {
-    /// The range a known run must cover for the V# `words`, `(base, bytes)` as [`KnownRun`] says; `None` for a mode
-    /// with none, a range of no bytes, or one that passes the 47-bit address space.
+    /// The range a known run must cover for the V# `words`, `(base, bytes)` as [`KnownRun`] says; `None` for a range of
+    /// no bytes or one that passes the 47-bit address space.
     pub fn range(words: [u32; 4]) -> Option<(u64, u64)> {
         let base = u64::from(words[0]) | u64::from(words[1] & 0xFFFF) << 32;
         let (stride, records) = (u64::from(words[1] >> 16 & 0x3FFF), u64::from(words[2]));
         let bytes = match words[3] >> 28 & 3 {
             3 => records.max(records * stride),
             0 => records * stride,
-            _ => return None,
+            _ if stride == 0 => records,
+            _ => records * stride,
         };
         (bytes > 0 && base + bytes <= 1 << 47).then_some((base, bytes))
     }
@@ -502,8 +504,9 @@ mod tests {
         assert_eq!(KnownRun::range(v(0, 100, 3)), Some((0x1_2345_6780, 100)), "raw: the records are bytes");
         assert_eq!(KnownRun::range(v(12, 100, 3)), Some((0x1_2345_6780, 1200)), "and a scalar load's are of its stride");
         assert_eq!(KnownRun::range(v(12, 100, 0)), Some((0x1_2345_6780, 1200)), "structured: records of a stride");
-        assert_eq!(KnownRun::range(v(12, 100, 1)), None, "the offset unchecked");
-        assert_eq!(KnownRun::range(v(12, 100, 2)), None, "unchecked");
+        assert_eq!(KnownRun::range(v(12, 100, 1)), Some((0x1_2345_6780, 1200)), "the offset unchecked: a scalar load's range");
+        assert_eq!(KnownRun::range(v(0, 100, 1)), Some((0x1_2345_6780, 100)), "a scalar load's records are bytes with no stride");
+        assert_eq!(KnownRun::range(v(12, 100, 2)), Some((0x1_2345_6780, 1200)), "unchecked: a scalar load's range");
         assert_eq!(KnownRun::range(v(0, 100, 0)), None, "no bytes");
         assert_eq!(KnownRun::range([0xFFFF_FFF0, 0x7FFF, 32, 3 << 28]), None, "past the address space");
     }

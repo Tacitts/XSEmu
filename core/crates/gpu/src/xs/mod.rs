@@ -37,6 +37,7 @@ mod dxgi;
 #[cfg(windows)]
 mod entry;
 pub mod failures;
+pub mod feeds;
 #[cfg(windows)]
 mod fence;
 #[cfg(windows)]

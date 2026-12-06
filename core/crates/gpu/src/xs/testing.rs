@@ -588,14 +588,51 @@ mod resources {
         let pso = PipelineState::pending_for_tests(device, host, false);
         let skipped = STATS.skipped.load(Ordering::Relaxed);
         let started = std::time::Instant::now();
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(COMPILING));
+        assert_eq!(pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(None)).err().map(|e| e.0), Some(COMPILING));
         assert!(started.elapsed() < Duration::from_secs(5), "not waited for");
         assert!(STATS.skipped.load(Ordering::Relaxed) > skipped, "counted");
         go.send(()).unwrap();
-        while pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0) == Some(COMPILING) {
+        while pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(None)).err().map(|e| e.0) == Some(COMPILING) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(E_FAIL), "the host's answer once compiled");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(None)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer once compiled"
+        );
+    }
+
+    /// An indirect call's gathers are left out while its pipeline compiles and its bind would skip it, kept where the bind
+    /// waits for the pipeline, and left out of a pipeline whose compile failed.
+    #[test]
+    fn an_indirect_call_gathers_only_where_its_bind_could_run_it() {
+        use crate::xs::com::{ComPtr, E_FAIL};
+        use crate::xs::compile::{Need, Pending};
+        use crate::xs::device::Device;
+        use crate::xs::pipeline::PipelineState;
+
+        let Some(d) = title_device() else { return };
+        // SAFETY: the title's device is ours.
+        let device = unsafe { ComPtr::<Device>::from_title(d.as_raw()) }.unwrap();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let host = Pending::make_with(true, Need::Ahead, move || {
+            gate.lock().unwrap().recv().unwrap();
+            Err((E_FAIL, "refused".to_string()))
+        });
+        let pso = PipelineState::pending_for_tests(device.clone(), host, false);
+        assert!(!pso.may_issue(false), "compiling, so a bind skips the call");
+        assert!(pso.may_issue(true), "a bind that waits runs it");
+        go.send(()).unwrap();
+        let done = std::time::Instant::now();
+        while pso
+            .bind(&|_, _| xsemu_shader::translate::Known::default(), &std::cell::Cell::new(Some(crate::xs::compile::Level::feeds(0))))
+            .is_ok()
+            && done.elapsed() < Duration::from_secs(5)
+        {}
+        assert!(!pso.may_issue(false), "a failed compile runs nothing");
+        let waits = PipelineState::pending_for_tests(device, Pending::make_with(true, Need::Ahead, || Err((E_FAIL, String::new()))), true);
+        assert!(waits.may_issue(false), "its dispatches wait for it");
     }
 
     /// A small dispatch's pipeline still compiling is waited for, not skipped, under `gpu.skip_compiling`: the bind gives
@@ -623,7 +660,11 @@ mod resources {
             go.send(()).unwrap();
         })
         .unwrap();
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(None)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer, waited for"
+        );
         release.join().unwrap();
     }
 
@@ -652,7 +693,11 @@ mod resources {
             go.send(()).unwrap();
         })
         .unwrap();
-        assert_eq!(pso.bind(&|_, _| Known::default(), true).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(Some(crate::xs::compile::Level::feeds(0)))).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer, waited for"
+        );
         release.join().unwrap();
     }
 
