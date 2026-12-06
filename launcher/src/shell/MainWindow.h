@@ -53,8 +53,9 @@ protected:
 #endif
 
 private:
+    // play() once its checks, the runner's setup steps and the save sync are through: starts the run
+    void start(const Game& game);
     void syncMode();
-    void start(const Game& game); // Play after the save sync
 
     Services& m_s;
     TitleBar* m_titleBar;

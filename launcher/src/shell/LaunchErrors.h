@@ -37,6 +37,14 @@ void syncSaves(QWidget* window, Services& services, const Game& game, std::funct
 // chosen as AppSettings::emulatorPathOverride. False when the user cancelled.
 bool chooseEmulator(QWidget* parent, AppSettings& settings);
 
+// The runner's setup steps (RunnerSpec::setup) Play runs first: each that is due is checked as the player,
+// without a word when it is set or not needed here; otherwise a dialog says what is missing and offers its
+// action (which runs as administrator only through Windows' own prompt), Play without it, or Cancel. play()
+// runs once every step is through; Cancel never calls it.
+void setupThenPlay(QWidget* window, Services& services, const Game& game, std::function<void()> play);
+// A sentence for a run that ended badly with a runner whose setup step is not set on this PC; empty when none.
+QString setupHint(Services& services, const RunnerSpec& runner);
+
 // Why a launch was refused (EmulatorController::checkLaunch). retry() launches again.
 void showLaunchProblem(QWidget* window, Services& services, const Game& game,
                        const EmulatorController::LaunchCheck& check, std::function<void()> retry);

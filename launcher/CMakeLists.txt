@@ -96,6 +96,7 @@ add_library(xsemu_core STATIC
     src/core/RunnerCatalog.cpp src/core/RunnerCatalog.h "${XSEMU_RUNNER_CATALOG_CPP}"
     src/core/RunnerInstall.cpp src/core/RunnerInstall.h
     src/core/RunnerManager.cpp src/core/RunnerManager.h
+    src/core/RunnerSetup.cpp src/core/RunnerSetup.h
     src/core/RunnerUpdate.cpp src/core/RunnerUpdate.h
     src/core/SaveArchive.cpp src/core/SaveArchive.h src/core/SaveData.h
     src/core/SaveImport.cpp src/core/SaveImport.h
@@ -124,7 +125,7 @@ if(XSEMU_DEV_BUSY_MARKER)
 endif()
 target_link_libraries(xsemu_core PUBLIC Qt6::Core Qt6::Network PRIVATE xsemu_miniz)
 if(WIN32)
-    target_link_libraries(xsemu_core PUBLIC dxgi psapi user32)
+    target_link_libraries(xsemu_core PUBLIC dxgi psapi user32 shell32 ole32)
 elseif(UNIX AND NOT APPLE)
     # other processes' windows (NativeWindow) on X11
     find_package(PkgConfig QUIET)

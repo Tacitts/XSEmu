@@ -340,6 +340,17 @@ QHash<QString, bool> AppSettings::runnerOptions(const QString& id) const
     return out;
 }
 
+QVariantMap AppSettings::runnerSetup(const QString& id) const { return readMap(Key::RunnerSetup).value(id).toMap(); }
+
+void AppSettings::setRunnerSetup(const QString& id, const QString& key, const QVariantMap& state)
+{
+    QVariantMap all = readMap(Key::RunnerSetup);
+    QVariantMap one = all.value(id).toMap();
+    one.insert(key, state);
+    all.insert(id, one);
+    write(Key::RunnerSetup, QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(all)).toJson(QJsonDocument::Compact)));
+}
+
 QHash<QString, bool> AppSettings::runnerOptions(const QString& id, const QString& titleId) const
 {
     QHash<QString, bool> out = runnerOptions(id);

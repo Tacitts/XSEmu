@@ -103,3 +103,13 @@ if(XSEMU_FAKE_EMULATOR)
     set_tests_properties(tst_controllers tst_ingame tst_perf tst_update tst_savespage
                          PROPERTIES RESOURCE_LOCK emulator_slot)
 endif()
+
+# a runner's setup step (RunnerSetup): its exit codes, the run as administrator behind a stand-in elevator,
+# and what is kept of each answer, with a stand-in for the runner's own command
+add_executable(fake-setup-step fake-setup-step.cpp)
+target_link_libraries(fake-setup-step PRIVATE Qt6::Core)
+xsemu_warnings(fake-setup-step)
+xsemu_test(tst_runnersetup)
+target_link_libraries(tst_runnersetup PRIVATE xsemu_ui)
+add_dependencies(tst_runnersetup fake-setup-step)
+target_compile_definitions(tst_runnersetup PRIVATE XSEMU_FAKE_SETUP_STEP="$<TARGET_FILE:fake-setup-step>")

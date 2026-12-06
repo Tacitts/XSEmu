@@ -134,14 +134,16 @@ MainWindow::MainWindow(Services& services, QWidget* parent)
                 leaveInGame();
             return;
         }
+        EmulatorController::ExitInfo shown = info;
+        shown.hint = LaunchErrors::setupHint(m_s, m_s.emulator.runner());
         if (m_inGameMode) {
             if (isFullScreen())
                 toggleFullScreen();
-            m_inGame->showExit(info);
+            m_inGame->showExit(shown);
             return;
         }
         const Game game = info.game;
-        LaunchErrors::showExit(this, info, [this, game] { play(game); });
+        LaunchErrors::showExit(this, shown, [this, game] { play(game); });
     });
     connect(&Theme::instance(), &Theme::changed, this, [this] {
         setWindowIcon(Icon::appIcon());
@@ -201,11 +203,14 @@ void MainWindow::play(const Game& game)
         LaunchErrors::showLaunchProblem(this, m_s, game, check, [this, game] { play(game); });
         return;
     }
-    LaunchErrors::syncSaves(this, m_s, game, [this, game] { start(game); });
+    LaunchErrors::setupThenPlay(this, m_s, game, [this, game] {
+        LaunchErrors::syncSaves(this, m_s, game, [this, game] { start(game); });
+    });
 }
 
 void MainWindow::start(const Game& game)
 {
+    // the setup steps may have taken a while: what was true at the Play click is asked again
     const EmulatorController::LaunchCheck check = m_s.emulator.checkLaunch(game);
     if (!check.ok()) {
         LaunchErrors::showLaunchProblem(this, m_s, game, check, [this, game] { play(game); });

@@ -15,6 +15,21 @@
     "runners": {"type": "array", "items": {"$ref": "#/$defs/runner"}}
   },
   "$defs": {
+    "setupCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exitCodes"],
+      "properties": {
+        "args": {"type": "array", "items": {"type": "string"}},
+        "exitCodes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "^-?[0-9]{1,10}$"},
+          "additionalProperties": {"enum": ["done", "notDone", "needsAdmin", "failed", "notApplicable"]},
+          "description": "What each exit code means; a code not listed is failed."
+        }
+      }
+    },
     "runner": {
       "type": "object",
       "additionalProperties": false,
@@ -218,6 +233,11 @@
               "description": {"type": "string"},
               "variable": {"type": "string"},
               "arguments": {"type": "array", "items": {"type": "string"}},
+              "runnerArguments": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Arguments for the runner itself, {value} for the choice: the launcher puts them before a switch's \"--\" (what follows it is the game's) whatever the order. Launchers older than this field ignore it, so the choice does nothing there and never reaches the game."
+              },
               "choices": {
                 "type": "array",
                 "minItems": 2,
@@ -229,6 +249,48 @@
                 }
               }
             }
+          }
+        },
+        "setup": {
+          "type": "array",
+          "description": "What the runner needs on this PC before a game plays as meant, done by its own program or script (a driver setting it writes once). Before Play the launcher runs each step that is due as the player (its check, else its apply) and says nothing when it is set or not needed; otherwise it asks, and runs the apply on the player's word, as administrator only where elevate allows and only through Windows' own prompt. The runner's card shows each step's status with its action and undo. Launchers older than this field ignore it.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label", "action", "apply"],
+            "properties": {
+              "key": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]*$", "description": "Names the step's kept answer; never rename one."},
+              "label": {"type": "string", "minLength": 1, "description": "What it sets: \"NVIDIA driver profile\"."},
+              "description": {"type": "string", "description": "What it does and why the runner needs it."},
+              "action": {"type": "string", "minLength": 1, "description": "Its button: \"Set NVIDIA driver profile\"."},
+              "undoAction": {"type": "string", "minLength": 1, "description": "The undo's button; set with undo and only with it."},
+              "gpu": {"enum": ["nvidia", "amd"], "description": "Only a PC with this GPU vendor (or one not known yet) runs it."},
+              "program": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!(.*[/\\\\])?\\.\\.([/\\\\]|$)).+$",
+                "description": "Inside the install; absent: the executable. A .ps1 runs through Windows PowerShell (-NoProfile -ExecutionPolicy Bypass -File)."
+              },
+              "check": {"$ref": "#/$defs/setupCommand", "description": "A check that changes nothing, run as the player; absent: the apply run as the player is the check."},
+              "apply": {"$ref": "#/$defs/setupCommand"},
+              "undo": {"$ref": "#/$defs/setupCommand"},
+              "elevate": {
+                "enum": ["never", "needsAdmin", "always"],
+                "description": "When the apply or undo may run as administrator, always after the player chose it and through Windows' prompt: never (the default), once it answered needsAdmin as the player, or from the start (a script that only works as administrator)."
+              },
+              "checkEveryPlay": {"type": "boolean", "description": "Checked again before every Play once set (for a check that takes a moment); otherwise a step that is set is not run again before Play."}
+            },
+            "dependentRequired": {"undo": ["undoAction"], "undoAction": ["undo"]}
+          }
+        },
+        "keys": {
+          "type": "array",
+          "description": "What keys do in the game, listed on the runner's card.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["keys", "action"],
+            "properties": {"keys": {"type": "string", "minLength": 1}, "action": {"type": "string", "minLength": 1}}
           }
         },
         "precache": {
