@@ -1036,6 +1036,20 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
     QCOMPARE(gimzzy->setup.first().elevate, RunnerSpec::SetupStep::Elevate::Always);
     QVERIFY(gimzzy->setup.first().check && gimzzy->setup.first().undo);
     QCOMPARE(gimzzy->setup.first().undo->args, QStringList{QStringLiteral("-Remove")});
+    // larp (Community)'s nv-profile always exits 0 alone, so it has no check: its apply runs as administrator
+    // on the player's word, and its answer is kept
+    const RunnerSpec* community = find(QStringLiteral("larp-community"));
+    QVERIFY(community);
+    QCOMPARE(community->setup.size(), 1);
+    const RunnerSpec::SetupStep& heap = community->setup.first();
+    QCOMPARE(heap.apply.args, (QStringList{QStringLiteral("nv-profile"), QStringLiteral("--mb"), QStringLiteral("2048")}));
+    QCOMPARE(heap.elevate, RunnerSpec::SetupStep::Elevate::Always);
+    QCOMPARE(heap.gpu, RunnerSpec::Vendor::Nvidia);
+    QVERIFY(!heap.check && heap.undo && !heap.checkEveryPlay);
+    QCOMPARE(heap.undo->args, (QStringList{QStringLiteral("nv-profile"), QStringLiteral("--remove")}));
+    QCOMPARE(heap.apply.outcome(0), O::Done);
+    QCOMPARE(heap.apply.outcome(1), O::Failed);
+    QVERIFY(heap.program.isEmpty()); // its own Larp/bin/larp.exe
     for (const RunnerSpec* spec : {larp, gimzzy}) {
         QVERIFY(!spec->keys.isEmpty());
         const auto budget = std::find_if(spec->settings.cbegin(), spec->settings.cend(), [](const RunnerSpec::Setting& s) { return s.key == QLatin1String("cardBudget"); });
