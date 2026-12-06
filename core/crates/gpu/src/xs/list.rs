@@ -576,7 +576,10 @@ impl Recorder {
         let _scope = owner_scope(Owner::Telemetry);
         let bound = ranges
             .into_iter()
-            .map(|(a, n)| (a, n, super::commands::host_spans(self, a, super::frame_diag::buffer_bytes(n), false)))
+            .map(|(a, n)| {
+                let left = super::resource::buffer_at(a).map_or(n, |b| b.inner.desc.Width.saturating_sub(a - b.inner.address));
+                (a, n, super::commands::host_spans(self, a, super::frame_diag::buffer_bytes(n.min(left)), false))
+            })
             .collect();
         super::frame_diag::buffers(gpu, l, self as *const _ as usize, bound);
     }

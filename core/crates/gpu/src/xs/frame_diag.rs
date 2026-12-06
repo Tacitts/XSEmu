@@ -390,6 +390,10 @@ pub fn buffers(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize
         };
         push(c, Event::Buffer { list, address, bytes, copy });
     }
+    if let (true, Some(l7)) = (fenced, &enhanced) {
+        // SAFETY: a recording host list.
+        unsafe { l7.Barrier(&[everything()]) };
+    }
 }
 
 /// A global barrier between all work before and after it.
@@ -918,12 +922,15 @@ fn outcome_label(o: &Outcome) -> String {
 /// Waits for the copies, then writes the frame.
 fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     let _scope = owner_scope(Owner::Telemetry);
+    let mut planes_ran = true;
     if let Some((fence, value)) = &planes_done {
         let deadline = Instant::now() + Duration::from_secs(20);
         // SAFETY: a live fence.
         while unsafe { fence.GetCompletedValue() } < *value && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
+        // SAFETY: as above.
+        planes_ran = unsafe { fence.GetCompletedValue() } >= *value;
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     if let Err(e) = std::fs::create_dir_all(&folder) {
@@ -946,9 +953,11 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     );
     let _ = writeln!(out, "\n== presented planes");
     let mut black_planes = 0;
+    let mut not_run = 0;
     for (k, p) in c.planes.iter().enumerate() {
         let line = describe(p, &folder, &format!("plane-{k}"), deadline);
         black_planes += usize::from(line.contains("BLACK"));
+        not_run += usize::from(line.contains(NOT_RUN));
         let _ = writeln!(out, "{line}");
     }
     let lines: Vec<String> = c
@@ -964,6 +973,7 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
             format!("{line}; placed where an R9G9B9E5 texture is, read as one: {as_9e5}")
         })
         .collect();
+    not_run += lines.iter().filter(|l| l.contains(NOT_RUN)).count();
     let (buffers, buffers_run) = read_buffers(&c, deadline);
     let mut totals = std::collections::BTreeMap::<String, u64>::new();
 
@@ -1030,7 +1040,9 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
         let _ = writeln!(out, "\n== R9G9B9E5 textures and the textures placed at their addresses, at the frame's close");
         for (k, (address, cp)) in c.aliases.iter().enumerate() {
             let name = format!("alias-{k:02}");
-            let _ = writeln!(out, "{address:#x} {}", describe(cp, &folder, &name, deadline));
+            let line = describe(cp, &folder, &name, deadline);
+            not_run += usize::from(line.contains(NOT_RUN));
+            let _ = writeln!(out, "{address:#x} {line}");
             if R32.contains(&cp.format) {
                 let _ = writeln!(out, "{address:#x} {}", describe_as(cp, &folder, &format!("{name}-as-9e5"), deadline, Some(RGB9E5)));
             }
@@ -1043,11 +1055,12 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
         }
     }
     let _ = std::fs::write(folder.join("frame.txt"), &out);
-    if buffers_run {
+    if buffers_run && planes_ran && not_run == 0 {
         drop((c.held, c.chunks, c.kept));
     } else {
         std::mem::forget((c.held, c.chunks, c.kept));
     }
+    keep(c.pools.iter().map(|(b, _)| (b.clone(), POOL_BYTES)).collect());
     let black = c.copies.len() - lines.iter().filter(|l| !l.contains("BLACK")).count();
     eprintln!(
         "xsemu-core: gpu.frame_diag: frame {} written: {} planes ({} black), {} copies ({} black), {} calls",
@@ -1061,7 +1074,7 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
 }
 
 /// Each buffer copy's dwords, or why there are none, and whether every one ran: the GPU is then done with what they
-/// read. A readback buffer one of them hasn't run in yet is kept for the rest of the process.
+/// read.
 fn read_buffers(c: &Capture, deadline: Instant) -> (Vec<Result<Vec<u32>, &'static str>>, bool) {
     let mut pools: Vec<Option<Vec<u8>>> = vec![None; c.pools.len()];
     let mut all = true;
@@ -1075,8 +1088,10 @@ fn read_buffers(c: &Capture, deadline: Instant) -> (Vec<Result<Vec<u32>, &'stati
                 (w.first() != Some(&SENTINEL) && w.last() != Some(&SENTINEL)).then_some(w)
             };
             loop {
-                let pool = pools[b.pool].get_or_insert_with(|| mapped(&c.pools[b.pool].0));
-                if let Some(w) = read(pool) {
+                if pools[b.pool].is_none() {
+                    pools[b.pool] = Some(mapped(&c.pools[b.pool].0).ok_or("map failed")?);
+                }
+                if let Some(w) = pools[b.pool].as_deref().and_then(read) {
                     return Ok(w);
                 }
                 if Instant::now() >= deadline {
@@ -1088,23 +1103,20 @@ fn read_buffers(c: &Capture, deadline: Instant) -> (Vec<Result<Vec<u32>, &'stati
             }
         })
         .collect();
-    if !all {
-        keep(c.pools.iter().map(|(b, _)| (b.clone(), POOL_BYTES)).collect());
-    }
     (words, all)
 }
 
-/// A readback buffer's bytes as they are now.
-fn mapped(buffer: &ID3D12Resource) -> Vec<u8> {
+/// A readback buffer's bytes as they are now, or none when it can't be mapped.
+fn mapped(buffer: &ID3D12Resource) -> Option<Vec<u8>> {
     let mut p = std::ptr::null_mut();
     // SAFETY: a readback buffer of POOL_BYTES, mapped for reading and unmapped.
     unsafe {
         if buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: POOL_BYTES as usize }), Some(&mut p)).is_err() || p.is_null() {
-            return vec![0; POOL_BYTES as usize];
+            return None;
         }
         let bytes = std::slice::from_raw_parts(p.cast::<u8>(), POOL_BYTES as usize).to_vec();
         buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
-        bytes
+        Some(bytes)
     }
 }
 
@@ -1126,9 +1138,16 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
     let mut written = std::collections::HashMap::<usize, Tally>::new();
     let mut dispatches = Tally::default();
     let mut run: Option<(String, u32)> = None;
-    let flush = |out: &mut String, run: &mut Option<(String, u32)>| {
+    let mut copied: Vec<String> = Vec::new();
+    let flush_run = |out: &mut String, run: &mut Option<(String, u32)>| {
         if let Some((line, n)) = run.take() {
             let _ = writeln!(out, "  {n:>5} x {line}");
+        }
+    };
+    let flush = |out: &mut String, run: &mut Option<(String, u32)>, copied: &mut Vec<String>| {
+        flush_run(out, run);
+        for line in copied.drain(..) {
+            let _ = writeln!(out, "{line}");
         }
     };
     for e in &c.events {
@@ -1154,19 +1173,22 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
                     depth.map_or("-".to_string(), |d| format!("{d:#x}"))
                 );
                 match &mut run {
-                    Some((prev, n)) if *prev == line => *n += 1,
+                    Some((prev, n)) if *prev == line && copied.is_empty() => *n += 1,
                     _ => {
-                        flush(out, &mut run);
+                        flush_run(out, &mut run);
                         run = Some((line, 1));
                     }
                 }
+                if !copied.is_empty() {
+                    flush(out, &mut run, &mut copied);
+                }
             }
             Event::Clear { list: l, what, resource, value } if *l == list => {
-                flush(out, &mut run);
+                flush(out, &mut run, &mut copied);
                 let _ = writeln!(out, "  clear {what} {resource:#x} to {value:?}");
             }
             Event::Pix { list: l, begin, text } if *l == list => {
-                flush(out, &mut run);
+                flush(out, &mut run, &mut copied);
                 let tag = match begin {
                     Some(true) => "begin",
                     Some(false) => "end",
@@ -1175,7 +1197,6 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
                 let _ = writeln!(out, "  pix {tag} {text}");
             }
             Event::Buffer { list: l, address, bytes, copy } if *l == list => {
-                flush(out, &mut run);
                 let read = match copy {
                     Ok(k) => match &buffers[*k] {
                         Ok(w) => {
@@ -1186,14 +1207,14 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
                     },
                     Err(why) => why.clone(),
                 };
-                let _ = writeln!(out, "        buffer {address:#x} ({bytes} bytes) after it: {read}");
+                copied.push(format!("        buffer {address:#x} ({bytes} bytes) after it: {read}"));
             }
             Event::Reset { list: l } if *l == list => {
-                flush(out, &mut run);
+                flush(out, &mut run, &mut copied);
                 let _ = writeln!(out, "  -- reset: a new recording of this list (each submit of it above ran the recording before it) --");
             }
             Event::Snap { list: l, index } if *l == list => {
-                flush(out, &mut run);
+                flush(out, &mut run, &mut copied);
                 let cp = &c.copies[*index];
                 let t = written.remove(&cp.resource).unwrap_or_default();
                 let _ = writeln!(
@@ -1216,5 +1237,5 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
             _ => {}
         }
     }
-    flush(out, &mut run);
+    flush(out, &mut run, &mut copied);
 }
