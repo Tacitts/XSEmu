@@ -17,6 +17,15 @@ impl Ctx<'_, '_> {
     }
 
     pub fn set(&mut self, slot: Slot, v: Value) {
+        let v = if slot < VGPR
+            && std::env::var_os("XSEMU_UNIFORM_SGPRS").is_some()
+            && self.slot_type(slot) == self.t.i32
+            && matches!(self.op.format(), crate::isa::Format::Sop1 | crate::isa::Format::Sop2 | crate::isa::Format::Sopk | crate::isa::Format::Smem)
+        {
+            self.op_call("dx.op.waveReadLaneFirst.i32", 118, self.t.i32, &[self.t.i32], super::NU, &[v])
+        } else {
+            v
+        };
         if slot < VGPR
             && let Some(held) = &mut self.deferred
         {

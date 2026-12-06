@@ -777,6 +777,11 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
     if cases.is_empty() {
         cx.b.br(blocks[0]);
     } else {
+        let chosen = if std::env::var_os("XSEMU_UNIFORM_SWITCH").is_some() {
+            cx.op_call("dx.op.waveReadLaneFirst.i32", 118, cx.t.i32, &[cx.t.i32], super::NU, &[chosen])
+        } else {
+            chosen
+        };
         cx.b.switch(chosen, blocks[0], cases);
     }
     let mut results = Vec::new();
@@ -1182,6 +1187,11 @@ fn image_atomic(cx: &mut Ctx<'_, '_>, m: &Mimg, a: Atomic, kind: u8, write: Valu
     let blocks = [cx.b.new_block(), cx.b.new_block(), cx.b.new_block()];
     let done = cx.b.new_block();
     let cases = (1..3).map(|c| (cx.b.module.constant(Const::Int(cx.t.i32, c)), blocks[c as usize])).collect();
+    let class = if std::env::var_os("XSEMU_UNIFORM_SWITCH").is_some() {
+        cx.op_call("dx.op.waveReadLaneFirst.i32", 118, cx.t.i32, &[cx.t.i32], super::NU, &[class])
+    } else {
+        class
+    };
     cx.b.switch(class, blocks[0], cases);
     let mut olds = Vec::new();
     for (block, ty) in blocks.into_iter().zip([F32, U32, I32]) {
