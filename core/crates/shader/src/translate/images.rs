@@ -696,7 +696,9 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
     let sample_coords = if cube { 4 } else { coords };
     let undef = cx.b.module.undef(cx.t.i32);
     cx.part("number format");
-    let known = bound.class.filter(|_| classed(op));
+    let known = bound.class.filter(|_| classed(op)).or_else(|| {
+        (std::env::var_os("XSEMU_SAMPLE_FLOAT").is_some() && is_sample(op) && classed(op)).then_some((0, true))
+    });
     let class = match known {
         Some((class, _)) => cx.i32(class.into()),
         None => number_class(cx, m.srsrc),
