@@ -137,7 +137,7 @@ fn main() {
             }
             "same".to_string()
         };
-        let best = shapes.iter().map(|s| first(s)).min_by_key(|c| cats.iter().position(|(n, _)| n == c).map_or(0, |i| cats.len() - i)).unwrap();
+        let best = shapes.iter().map(|s| first(s)).max_by_key(|c| cats.iter().position(|(n, _)| n == c).map_or(if c == "same" { 99 } else { -1 }, |i| i as i64)).unwrap();
         *by_cat.entry(best).or_default() += 1;
     }
     println!("B pipelines whose shape A never recorded, by the first field (in this order) that differs from A's closest: {by_cat:?}");
