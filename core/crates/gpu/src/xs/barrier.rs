@@ -231,7 +231,7 @@ unsafe extern "system" fn barrier(p: *mut Com<GraphicsList>, count: u32, groups:
     let legacy: Vec<Barrier> = textures.iter().flat_map(|t| texture(t, compute)).chain(buffers.iter().flat_map(buffer)).collect();
     let filled = filled_transitions(legacy.len() as u32, legacy.as_ptr());
     let rec = rec(p);
-    let noted = rec.record(|l| {
+    let noted = rec.record_as(super::call_times::Kind::Barriers, |l| {
         if !globals.is_empty() {
             match enhanced(l) {
                 Some(l7) => {

@@ -5,7 +5,10 @@
 //! length in dwords, and `gpu.activity`'s thread logs the programs that took the most GPU time every
 //! 10 seconds, with the groups of each one's longest dispatch; for an indirect one, where its
 //! arguments are and the groups (and count) they held when its allocator was reset. So a queue's
-//! busy time can be named down to its programs. Plain Rust but for the host's timestamps.
+//! busy time can be named down to its programs. The Core's own work on the lists is timed the same way, by kind
+//! (barriers, depth shadow copies, the title's copies and clears, indirect argument gathers), and the line sums every
+//! kind by the queue it ran on, so a queue's time splits into the title's calls and what the Core adds. Plain Rust but
+//! for the host's timestamps.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -18,9 +21,13 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// The host's timestamp ticks a second, from the first timed queue.
 static FREQUENCY: AtomicU64 = AtomicU64::new(0);
 static SUMS: Mutex<BTreeMap<Call, Sum>> = Mutex::new(BTreeMap::new());
+/// Calls and nanoseconds by the queue they ran on and their kind.
+static QUEUES: Mutex<ByQueue> = Mutex::new(BTreeMap::new());
+
+type ByQueue = BTreeMap<(&'static str, Kind), (u64, u64)>;
 
 /// How many programs the line names.
-const SHOWN: usize = 8;
+const SHOWN: usize = 12;
 
 pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
@@ -39,6 +46,20 @@ pub enum Kind {
     Draw,
     Mesh,
     Dispatch,
+    /// The Core's own work: the title's barriers as host barriers, those with a depth target's shadow copies, the
+    /// title's copies and clears, and the copies (and flattening) that gather an indirect call's arguments.
+    Barriers,
+    Shadow,
+    Copy,
+    Clear,
+    Gather,
+}
+
+impl Kind {
+    /// Whether it runs a title program.
+    fn titles(self) -> bool {
+        matches!(self, Kind::Draw | Kind::Mesh | Kind::Dispatch)
+    }
 }
 
 /// A console program: an FNV-1a hash of its code and its length in dwords.
@@ -107,9 +128,9 @@ impl Sum {
     }
 }
 
-/// Adds timed calls, as `(call, its shape, begin tick, end tick)`; a pair never written (both 0) is a
-/// call whose list never ran, and isn't counted.
-pub fn add(timed: impl IntoIterator<Item = (Call, Shape, u64, u64)>) {
+/// Adds timed calls that ran on `queue`, as `(call, its shape, begin tick, end tick)`; a pair never written (both 0)
+/// is a call whose list never ran, and isn't counted.
+pub fn add(queue: &'static str, timed: impl IntoIterator<Item = (Call, Shape, u64, u64)>) {
     let _scope = owner_scope(Owner::GpuObjects);
     let freq = FREQUENCY.load(Ordering::Relaxed).max(1);
     let mut local: BTreeMap<Call, Sum> = BTreeMap::new();
@@ -123,6 +144,13 @@ pub fn add(timed: impl IntoIterator<Item = (Call, Shape, u64, u64)>) {
     if local.is_empty() {
         return;
     }
+    let mut queues = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+    for (call, s) in &local {
+        let q = queues.entry((queue, call.kind)).or_default();
+        q.0 += s.calls;
+        q.1 += s.ns;
+    }
+    drop(queues);
     let mut sums = SUMS.lock().unwrap_or_else(|e| e.into_inner());
     for (call, s) in local {
         sums.entry(call).or_default().take(s.calls, s.ns, s.longest_ns, s.longest_shape);
@@ -165,6 +193,11 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Draw => "draw",
         Kind::Mesh => "mesh draw",
         Kind::Dispatch => "dispatch",
+        Kind::Barriers => "barriers",
+        Kind::Shadow => "barriers with shadow copies",
+        Kind::Copy => "copies",
+        Kind::Clear => "clears",
+        Kind::Gather => "argument gathers",
     }
 }
 
@@ -182,16 +215,37 @@ fn programs_text(c: &Call) -> String {
 pub fn take_line() -> Option<String> {
     let _scope = owner_scope(Owner::GpuObjects);
     let sums = std::mem::take(&mut *SUMS.lock().unwrap_or_else(|e| e.into_inner()));
-    line(sums)
+    let queues = std::mem::take(&mut *QUEUES.lock().unwrap_or_else(|e| e.into_inner()));
+    line(sums, queues)
 }
 
-fn line(sums: BTreeMap<Call, Sum>) -> Option<String> {
+/// Each queue's time and, most first, its kinds': "direct 812.3 ms (dispatch 400.1 ms x123, ...)".
+fn by_queue(queues: ByQueue) -> String {
+    let mut each: BTreeMap<&'static str, Vec<(Kind, u64, u64)>> = BTreeMap::new();
+    for ((queue, kind), (calls, ns)) in queues {
+        each.entry(queue).or_default().push((kind, calls, ns));
+    }
+    let mut each: Vec<_> = each.into_iter().collect();
+    each.sort_by_cached_key(|(q, kinds)| (std::cmp::Reverse(kinds.iter().map(|k| k.2).sum::<u64>()), *q));
+    each.into_iter()
+        .map(|(queue, mut kinds)| {
+            let ns: u64 = kinds.iter().map(|k| k.2).sum();
+            kinds.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+            let kinds: Vec<String> =
+                kinds.iter().map(|(k, calls, ns)| format!("{} {:.1} ms x{calls}", kind_name(*k), *ns as f64 / 1e6)).collect();
+            format!("{queue} {:.1} ms ({})", ns as f64 / 1e6, kinds.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn line(sums: BTreeMap<Call, Sum>, queues: ByQueue) -> Option<String> {
     if sums.is_empty() {
         return None;
     }
     let calls: u64 = sums.values().map(|s| s.calls).sum();
     let ns: u64 = sums.values().map(|s| s.ns).sum();
-    let mut most: Vec<(Call, Sum)> = sums.into_iter().collect();
+    let mut most: Vec<(Call, Sum)> = sums.into_iter().filter(|(c, _)| c.kind.titles()).collect();
     most.sort_by(|a, b| b.1.ns.cmp(&a.1.ns).then(a.0.cmp(&b.0)));
     if let Some(args) = most.iter().find_map(|(_, s)| match s.longest_shape {
         Shape::Indirect { args, .. } => Some(args),
@@ -226,7 +280,8 @@ fn line(sums: BTreeMap<Call, Sum>) -> Option<String> {
             )
         })
         .collect();
-    Some(format!("{calls} calls timed, {:.1} ms on the GPU; most: {}", ns as f64 / 1e6, named.join("; ")))
+    let queues = if queues.is_empty() { String::new() } else { format!("by queue: {}; ", by_queue(queues)) };
+    Some(format!("{calls} calls timed, {:.1} ms on the GPU; {queues}most: {}", ns as f64 / 1e6, named.join("; ")))
 }
 
 #[cfg(windows)]
@@ -319,21 +374,24 @@ mod host {
         /// The title reset the allocator, so the GPU has run its lists: their calls' times go into the sums.
         /// Each pair is cleared once read, so a call whose list was never submitted reads as unwritten
         /// instead of an earlier call's time. A list submitted more than once counts its last run.
-        pub fn harvest(&mut self) {
+        pub fn harvest(&mut self, queue: &'static str) {
             let calls = std::mem::take(&mut self.calls);
             let heaps = &self.heaps;
-            super::add(calls.into_iter().enumerate().map(|(n, (call, shape))| {
-                let (h, k) = (&heaps[n / PER_HEAP as usize], n % PER_HEAP as usize);
-                // SAFETY: the call's two resolved timestamps in the mapped buffer, which the GPU is done with
-                // at the reset; the CPU may write a readback heap's mapping.
-                unsafe {
-                    let at = h.mapped.add(k * 2).cast_mut();
-                    let (b, e) = (at.read_volatile(), at.add(1).read_volatile());
-                    at.write_volatile(0);
-                    at.add(1).write_volatile(0);
-                    (call, read(shape), b, e)
-                }
-            }));
+            super::add(
+                queue,
+                calls.into_iter().enumerate().map(|(n, (call, shape))| {
+                    let (h, k) = (&heaps[n / PER_HEAP as usize], n % PER_HEAP as usize);
+                    // SAFETY: the call's two resolved timestamps in the mapped buffer, which the GPU is done with
+                    // at the reset; the CPU may write a readback heap's mapping.
+                    unsafe {
+                        let at = h.mapped.add(k * 2).cast_mut();
+                        let (b, e) = (at.read_volatile(), at.add(1).read_volatile());
+                        at.write_volatile(0);
+                        at.add(1).write_volatile(0);
+                        (call, read(shape), b, e)
+                    }
+                }),
+            );
         }
     }
 
@@ -375,11 +433,29 @@ mod tests {
         sums.insert(slow, Sum { calls: 2, ns: 500_000_000, longest_ns: 300_000_000, longest_shape: Shape::Groups([120, 68, 1]) });
         let shape = Shape::Indirect { args: 0x5000, max: 1, count: Some(0x6000), held: Some([9000, 1, 1]), counted: Some(1) };
         sums.insert(indirect, Sum { calls: 1, ns: 1_000_000, longest_ns: 1_000_000, longest_shape: shape });
-        let l = line(sums).unwrap();
+        let l = line(sums, BTreeMap::new()).unwrap();
         assert_eq!(
             l,
             "43 calls timed, 505.0 ms on the GPU; most: dispatch 0000000000001000/2816 x2 500.0 ms (longest 300.0 ms, 120x68x1 groups); \
              draw 0000000000002000/40+0000000000003000/60 x40 4.0 ms (longest 0.2 ms); dispatch 0000000000004000/8 x1 1.0 ms (longest 1.0 ms, indirect at 0x5000 (max 1): 9000x1x1 groups, count 1 at 0x6000)"
+        );
+    }
+
+    #[test]
+    fn the_line_sums_each_queue_by_kind_and_names_only_title_programs() {
+        let mut sums = BTreeMap::new();
+        let title = Call::new(Kind::Dispatch, [program(0x1000, 64)]);
+        let barriers = Call::new(Kind::Barriers, []);
+        sums.insert(title, Sum { calls: 3, ns: 30_000_000, longest_ns: 12_000_000, longest_shape: Shape::Groups([8, 8, 1]) });
+        sums.insert(barriers, Sum { calls: 9, ns: 6_000_000, longest_ns: 1_000_000, longest_shape: Shape::Draw });
+        let mut queues = BTreeMap::new();
+        queues.insert(("direct", Kind::Dispatch), (2, 20_000_000));
+        queues.insert(("direct", Kind::Barriers), (9, 6_000_000));
+        queues.insert(("compute", Kind::Dispatch), (1, 10_000_000));
+        assert_eq!(
+            line(sums, queues).unwrap(),
+            "12 calls timed, 36.0 ms on the GPU; by queue: direct 26.0 ms (dispatch 20.0 ms x2, barriers 6.0 ms x9); \
+             compute 10.0 ms (dispatch 10.0 ms x1); most: dispatch 0000000000001000/64 x3 30.0 ms (longest 12.0 ms, 8x8x1 groups)"
         );
     }
 
@@ -394,7 +470,7 @@ mod tests {
 
     #[test]
     fn a_pair_never_written_is_not_counted() {
-        add([(Call::new(Kind::Dispatch, [program(0x1000, 1)]), Shape::Groups([1, 1, 1]), 0, 0)]);
+        add("direct", [(Call::new(Kind::Dispatch, [program(0x1000, 1)]), Shape::Groups([1, 1, 1]), 0, 0)]);
         assert_eq!(take_line(), None);
     }
 
@@ -412,7 +488,7 @@ mod tests {
 
     #[test]
     fn no_calls_no_line() {
-        assert_eq!(line(BTreeMap::new()), None);
+        assert_eq!(line(BTreeMap::new(), BTreeMap::new()), None);
     }
 
     #[test]

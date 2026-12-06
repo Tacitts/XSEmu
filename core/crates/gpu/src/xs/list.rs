@@ -249,6 +249,21 @@ impl Recorder {
         Some(f(segment.list()))
     }
 
+    /// [`Recorder::record_holding`], timed as [`Recorder::record_as`] times it.
+    pub fn record_holding_as<R>(
+        &self,
+        work: super::call_times::Kind,
+        chunks: impl IntoIterator<Item = Arc<Chunk>>,
+        f: impl FnOnce(&ID3D12GraphicsCommandList) -> R,
+    ) -> Option<R> {
+        let r = self.lock();
+        let (Some(segment), Some(allocator)) = (r.current.as_ref(), r.allocator.as_ref()) else { return None };
+        for c in chunks {
+            allocator.inner.hold(c);
+        }
+        Some(self.timed(Some(allocator), segment.list(), work, f))
+    }
+
     /// `size` bytes at a multiple of `align` from the list's allocator ([`Allocator::allocate`]); `None` with no
     /// allocator.
     pub fn allocate(&self, size: u64, align: u64) -> Option<windows::core::Result<u64>> {
@@ -399,10 +414,36 @@ impl Recorder {
         self.lock().current.as_ref().map(|s| f(s.list()))
     }
 
-    /// [`Recorder::record`], with the title's predicate, if one is set, lifted around `f` ([`lifted`]).
-    pub fn record_lifted<R>(&self, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
+    /// [`Recorder::record`], `f`'s commands timed as the Core's `work` under `gpu.time_calls`.
+    pub fn record_as<R>(&self, work: super::call_times::Kind, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
         let r = self.lock();
-        r.current.as_ref().map(|s| lifted(s.list(), r.predication.as_ref(), || f(s.list())))
+        let s = r.current.as_ref()?;
+        Some(self.timed(r.allocator.as_ref(), s.list(), work, f))
+    }
+
+    /// [`Recorder::record_as`], with the title's predicate, if one is set, lifted around `f` ([`lifted`]).
+    pub fn record_lifted_as<R>(&self, work: super::call_times::Kind, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
+        let r = self.lock();
+        let s = r.current.as_ref()?;
+        Some(lifted(s.list(), r.predication.as_ref(), || self.timed(r.allocator.as_ref(), s.list(), work, f)))
+    }
+
+    /// `f`'s commands on `l`, between two timestamps of `allocator`'s as the Core's `work` while `gpu.time_calls` is on.
+    fn timed<R>(
+        &self,
+        allocator: Option<&ComPtr<Allocator>>,
+        l: &ID3D12GraphicsCommandList,
+        work: super::call_times::Kind,
+        f: impl FnOnce(&ID3D12GraphicsCommandList) -> R,
+    ) -> R {
+        let Some(a) = allocator.filter(|_| super::call_times::on()) else { return f(l) };
+        let mut out = None;
+        let call = super::call_times::Call::new(work, []);
+        a.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(&self.device.inner.gpu.device, l, call, || {
+            out = Some(f(l));
+            super::call_times::Shape::Draw
+        });
+        out.expect("around runs it")
     }
 
     /// Under `gpu.probe`, records a read of the watched dword after `op`, which the list just recorded.
@@ -423,7 +464,7 @@ impl Recorder {
         let r = self.lock();
         match (r.current.as_ref(), r.allocator.as_ref()) {
             (Some(s), Some(a)) => {
-                f(s.list());
+                self.timed(Some(a), s.list(), super::call_times::Kind::Clear, f);
                 a.inner.hold_clear(views.pair, views.resource.clone(), views.chunk.clone());
                 true
             }

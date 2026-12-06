@@ -658,7 +658,14 @@ unsafe extern "system" fn reset(p: This) -> Hresult {
                 // SAFETY: as above.
                 unsafe { (*p).inner.stamps.lock().unwrap_or_else(|e| e.into_inner()).used = 0 };
                 // SAFETY: as above.
-                unsafe { (*p).inner.calls.lock().unwrap_or_else(|e| e.into_inner()).harvest() };
+                unsafe {
+                    let queue = match (*p).inner.kind {
+                        Kind::Direct => "direct",
+                        Kind::Compute => "compute",
+                        Kind::Dma => "dma",
+                    };
+                    (*p).inner.calls.lock().unwrap_or_else(|e| e.into_inner()).harvest(queue)
+                };
                 // SAFETY: as above.
                 unsafe {
                     let kind = format!("{:?}", (*p).inner.kind);
