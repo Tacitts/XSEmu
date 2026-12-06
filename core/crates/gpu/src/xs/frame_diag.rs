@@ -194,8 +194,10 @@ struct Capture {
     /// The state each host texture is in at the end of a list's recording so far, by list and texture, where a
     /// transition of the whole texture in that list says.
     states: std::collections::HashMap<(usize, usize), i32>,
-    /// How many of `copies` are inputs of the calls `gpu.frame_diag_buffers_of` names.
+    /// How many of `copies` are inputs of the calls `gpu.frame_diag_buffers_of` names, and whether the snapshots
+    /// reached [`MOST_SNAPS`].
     inputs: usize,
+    snaps_full: bool,
     refused: Vec<String>,
     lost_events: u64,
     /// Presents on the capture's queue since it opened: the frame is the submits between the first and the second.
@@ -661,7 +663,14 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     if too_small(desc.Width, desc.Height, min_size) && !alias_9e5 {
         return;
     }
-    if c.copies.len() >= MOST_SNAPS || c.copies.iter().filter(|k| k.resource == id).count() >= MOST_PER_TEXTURE {
+    if c.copies.len() - c.inputs >= MOST_SNAPS {
+        if !c.snaps_full {
+            c.snaps_full = true;
+            c.refused.push(format!("snapshots past the {MOST_SNAPS} a frame takes, from {id:#x} on"));
+        }
+        return;
+    }
+    if c.copies.iter().filter(|k| k.resource == id).count() >= MOST_PER_TEXTURE {
         return;
     }
     match readback(device, r) {
@@ -756,6 +765,7 @@ fn open_or_close(
                 kept: Kept::default(),
                 states: std::collections::HashMap::new(),
                 inputs: 0,
+                snaps_full: false,
                 refused: Vec::new(),
                 lost_events: 0,
                 presents: 0,
