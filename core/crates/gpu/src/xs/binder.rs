@@ -225,7 +225,33 @@ pub fn known(
     known
 }
 
-/// Under `gpu.frame_diag`: the title memory each root CBV, SRV or UAV of `layout` names (its first 256 bytes) and each
+/// Under `gpu.frame_diag`: the T# at each of `places` (a root slot and an offset in its table, or in the resource heap),
+/// read from where the root arguments put it now.
+pub fn image_words(
+    layout: &[RootParam],
+    args: &RootArgs,
+    roots: &Roots,
+    places: &[(u32, i64)],
+    read: impl Fn(u64) -> Option<u32>,
+) -> Vec<[u32; 8]> {
+    let mut found = Vec::new();
+    for &(k, offset) in places {
+        let Some(p) = layout.iter().find(|p| u32::from(p.slot) == k) else { continue };
+        let base = match (p.root, args.get(k as usize)) {
+            (RootType::Table, &Arg::Table(table)) => table,
+            (RootType::ResourceHeap, _) if roots.resource_heap != 0 => roots.resource_heap,
+            _ => continue,
+        };
+        let Some(at) = base.checked_add_signed(offset) else { continue };
+        let mut words = [0; 8];
+        if words.iter_mut().enumerate().all(|(i, w)| at.checked_add(4 * i as u64).and_then(&read).map(|v| *w = v).is_some()) {
+            found.push(words);
+        }
+    }
+    found
+}
+
+/// Under `gpu.frame_diag`: the title memory each root CBV, SRV or UAV of `layout` names (up to its first 4096 bytes, its size not known here) and each
 /// V# at `places` covers, as `(base, bytes)`, read from where the root arguments put them now, whatever table holds it.
 pub fn buffer_ranges(layout: &[RootParam], args: &RootArgs, places: &[BufferPlace], read: impl Fn(u64) -> Option<u32>) -> Vec<(u64, u64)> {
     let mut ranges = Vec::new();
@@ -233,7 +259,7 @@ pub fn buffer_ranges(layout: &[RootParam], args: &RootArgs, places: &[BufferPlac
         if let (RootType::Descriptor, &Arg::Address(a)) = (p.root, args.get(usize::from(p.slot)))
             && a != 0
         {
-            ranges.push((a, 256));
+            ranges.push((a, 4096));
         }
     }
     for &place in places {
@@ -539,6 +565,41 @@ mod tests {
         assert_eq!(known.buffer_runs, [(places[0], 0)], "the raw V# in its run; the unchecked one asks for none");
         assert_eq!(asked, [(0x1_0010_0000, 256, Some(Guarded { at: 0x2000_0000, words: vsharps[0] }))]);
         assert_eq!(checks.len(), 2, "each word 3 still checked at submit");
+    }
+
+    #[test]
+    fn frame_diagnosis_reads_whole_tsharps_from_tables_and_the_heap() {
+        let mut args = RootArgs::default();
+        args.set_signature(1);
+        args.set_table(0, 0x2000_0000);
+        let roots = Roots { resource_heap: 0x3000_0000, ..Roots::default() };
+        let layout = [param(RootType::Table, 1, 0, 0), param(RootType::ResourceHeap, 1, 1, 1), param(RootType::Table, 1, 2, 2)];
+        let read = |at: u64| match at {
+            0x2000_0040..0x2000_0060 | 0x3000_0080..0x3000_00A0 => Some(at as u32),
+            0x2000_0100..0x2000_011C => Some(1),
+            _ => None,
+        };
+        let places = [(0, 0x40), (1, 0x80), (2, 0), (0, 0x100), (7, 0)];
+        let words = image_words(&layout, &args, &roots, &places, read);
+        let first = |base: u32| core::array::from_fn::<u32, 8, _>(|i| base + 4 * i as u32);
+        assert_eq!(
+            words,
+            [first(0x2000_0040), first(0x3000_0080)],
+            "a table's T# and the heap's; an unset table, one whose last word is unreadable and a slot the layout lacks give none"
+        );
+    }
+
+    #[test]
+    fn frame_diagnosis_reads_root_buffers_up_to_4096_bytes_and_each_traced_vsharps_range() {
+        let mut args = RootArgs::default();
+        args.set_signature(1);
+        args.set_table(0, 0x2000_0000);
+        args.set_address(1, 0x4000_0000);
+        let layout = [param(RootType::Table, 1, 0, 0), param(RootType::Descriptor, 2, 1, 1)];
+        let v = crate::formats::descriptors::BufferDescriptor::raw(0x5000_0000, 0x600).encode();
+        let read = |at: u64| at.checked_sub(0x2000_0010).filter(|o| *o < 16).map(|o| v[o as usize / 4]);
+        let ranges = buffer_ranges(&layout, &args, &[BufferPlace { param: 0, offset: 0x10 }, BufferPlace { param: 0, offset: 0x10 }], read);
+        assert_eq!(ranges, [(0x4000_0000, 4096), (0x5000_0000, 0x600)], "the root CBV and the V#, once each");
     }
 
     #[test]

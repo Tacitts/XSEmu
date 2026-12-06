@@ -12,7 +12,7 @@
 //! frame list by list. Repeats every `gpu.frame_diag_every` seconds, `gpu.frame_diag_count` frames in all.
 //!
 //! Three more readbacks for what a black lit image can come from. Under `gpu.frame_diag_buffers_of`, each draw or
-//! dispatch running a program whose id starts with those 32 bits has the first [`BUFFER_BYTES`] of every buffer it
+//! dispatch running a program whose id starts with those 32 bits has the first `gpu.frame_diag_buffer_bytes` of every buffer it
 //! binds (each root CBV, SRV or UAV, and each V# at a place the translation traced) copied right after it, as an
 //! exposure value is read. A title writes packed light as R32_UINT through one texture and samples it through an
 //! R9G9B9E5 one placed at the same address: at the frame's close each live R9G9B9E5 texture and each texture at its
@@ -45,11 +45,13 @@ const MOST_BYTES: u64 = 1536 << 20;
 const MOST_PER_TEXTURE: usize = 6;
 /// The most events one frame logs.
 const MOST_EVENTS: usize = 400_000;
-/// The most bytes of one buffer a call binds that are copied, the most such copies a frame takes, and the size of the
-/// readback buffers they share.
-const BUFFER_BYTES: u64 = 256;
+/// The most bytes of one buffer a call binds that are copied (`gpu.frame_diag_buffer_bytes`), the most such copies a
+/// frame takes, and the size of the readback buffers they share.
+const MOST_BUFFER_BYTES: u32 = 4096;
 const MOST_BUFFERS: usize = 2048;
 const POOL_BYTES: u64 = 64 << 10;
+/// The most textures bound by the calls `gpu.frame_diag_buffers_of` names that a frame copies.
+const MOST_INPUTS: usize = 192;
 /// The most R9G9B9E5 textures a frame copies with the textures at their addresses.
 const MOST_ALIAS_GROUPS: usize = 32;
 /// DXGI_FORMAT_R9G9B9E5_SHAREDEXP, and the 32-bit formats a title writes its bits through.
@@ -74,8 +76,11 @@ struct Diag {
     taken: u32,
     /// Textures whose width and height are both under this many texels aren't copied (`gpu.frame_diag_min_size`).
     min_size: u32,
-    /// The first 32 bits of the program ids whose calls' buffers are copied (`gpu.frame_diag_buffers_of`; 0, none).
-    buffers_of: u32,
+    /// The first 32 bits of the program ids whose calls' buffers are copied (`gpu.frame_diag_buffers_of` and
+    /// `gpu.frame_diag_buffers_also`; 0, none).
+    buffers_of: [u32; 2],
+    /// The most bytes of each such buffer copied (`gpu.frame_diag_buffer_bytes`).
+    buffer_bytes: u64,
     /// Title memory read at each `ExecuteCommandLists`: its address and bytes (`gpu.frame_diag_watch_at`).
     watch: Option<(u64, u32)>,
     capture: Option<Capture>,
@@ -132,6 +137,13 @@ enum Event {
     Reset {
         list: usize,
     },
+    /// A texture the call before it reads: its title address, and its copy (an index into `copies`) or why there is
+    /// none.
+    Input {
+        list: usize,
+        address: u64,
+        copy: Result<usize, String>,
+    },
     /// The present that starts the frame diagnosed: submits after it are the frame's.
     Started,
 }
@@ -150,6 +162,8 @@ struct Copy {
     after: i32,
     /// An R32 texture placed where an R9G9B9E5 one is: its texels are read as 9E5 too.
     alias_9e5: bool,
+    /// A texture a call `gpu.frame_diag_buffers_of` names reads, copied after it rather than at a transition.
+    input: bool,
 }
 
 /// Part of a buffer copied into the readback buffer `pool` at `offset`, `len` bytes.
@@ -177,8 +191,15 @@ struct Capture {
     aliases: Vec<(u64, Copy)>,
     /// The host textures placed where an R9G9B9E5 texture is, as the capture opened: copied whatever their size.
     alias_hosts: Vec<usize>,
-    /// The console textures the frame's close copies, held with their backing until the drain.
+    /// The console textures the frame's close and the calls' inputs copy, held with their backing until the drain.
     kept: Kept,
+    /// The state each host texture is in at the end of a list's recording so far, by list and texture, where a
+    /// transition of the whole texture in that list says.
+    states: std::collections::HashMap<(usize, usize), i32>,
+    /// How many of `copies` are inputs of the calls `gpu.frame_diag_buffers_of` names, and whether the snapshots
+    /// reached [`MOST_SNAPS`].
+    inputs: usize,
+    snaps_full: bool,
     refused: Vec<String>,
     lost_events: u64,
     /// Presents on the capture's queue since it opened: the frame is the submits between the first and the second.
@@ -207,6 +228,8 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Diag>> {
 pub struct Reads {
     pub min_size: u32,
     pub buffers_of: u32,
+    pub buffers_also: u32,
+    pub buffer_bytes: u32,
     pub watch_at: u64,
     pub watch_bytes: u32,
 }
@@ -224,7 +247,8 @@ pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32, reads: Read
         left: count,
         taken: 0,
         min_size: reads.min_size,
-        buffers_of: reads.buffers_of,
+        buffers_of: [reads.buffers_of, reads.buffers_also],
+        buffer_bytes: u64::from(reads.buffer_bytes.clamp(16, MOST_BUFFER_BYTES) & !3),
         watch: (reads.watch_at != 0).then_some((reads.watch_at, reads.watch_bytes.clamp(4, 4096) & !3)),
         capture: None,
         queue: None,
@@ -332,17 +356,17 @@ pub fn wants_buffers(programs: impl IntoIterator<Item = u64>) -> bool {
     if !recording() {
         return false;
     }
-    let of = lock().as_ref().map_or(0, |d| d.buffers_of);
-    of != 0 && programs.into_iter().any(|p| (p >> 32) as u32 == of)
+    let of = lock().as_ref().map_or([0; 2], |d| d.buffers_of);
+    of != [0; 2] && programs.into_iter().any(|p| of.iter().any(|&o| o != 0 && (p >> 32) as u32 == o))
 }
 
 /// A buffer a call binds, for [`buffers`]: its title address and size, and the host buffer pieces under its first
-/// [`BUFFER_BYTES`] with the title memory heap they hold open, or why there are none.
+/// [`buffer_bytes`] with the title memory heap they hold open, or why there are none.
 pub type Bound = (u64, u64, Result<(Vec<(ID3D12Resource, u64, u64)>, Option<std::sync::Arc<super::resource::Chunk>>), String>);
 
 /// The most bytes of a bound buffer [`buffers`] copies.
 pub fn buffer_bytes(bytes: u64) -> u64 {
-    bytes.min(BUFFER_BYTES)
+    bytes.min(lock().as_ref().map_or(0, |d| d.buffer_bytes))
 }
 
 /// Copies the first bytes of each buffer the call `l` just recorded for list `list` binds, after a global barrier, so
@@ -350,7 +374,9 @@ pub fn buffer_bytes(bytes: u64) -> u64 {
 pub fn buffers(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, bound: Vec<Bound>) {
     let _scope = owner_scope(Owner::Telemetry);
     let mut s = lock();
-    let Some(c) = s.as_mut().and_then(|d| d.capture.as_mut()) else { return };
+    let Some(d) = s.as_mut() else { return };
+    let most = d.buffer_bytes;
+    let Some(c) = d.capture.as_mut() else { return };
     let enhanced = super::commands::enhanced(l);
     let mut fenced = false;
     for (address, bytes, spans) in bound {
@@ -359,7 +385,7 @@ pub fn buffers(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize
             (Ok(_), None) => Err("the host has no enhanced barriers, which the copy needs".into()),
             (Ok(_), Some(_)) if c.buffers.len() >= MOST_BUFFERS => Err(format!("past the {MOST_BUFFERS} buffer copies a frame takes")),
             (Ok((pieces, chunk)), Some(l7)) => {
-                let len = pieces.iter().map(|p| p.2).sum::<u64>().min(BUFFER_BYTES) & !3;
+                let len = pieces.iter().map(|p| p.2).sum::<u64>().min(most) & !3;
                 match slot(device, c, len) {
                     Err(why) => Err(why),
                     Ok((pool, offset)) => {
@@ -546,11 +572,85 @@ pub fn after_barriers(
             None => moved.push(Moved { r, wrote, after, plain }),
         }
     }
+    with_capture(|c| {
+        for m in &moved {
+            let key = (list, windows::core::Interface::as_raw(m.r) as usize);
+            if m.plain {
+                c.states.insert(key, m.after);
+            } else {
+                c.states.remove(&key);
+            }
+        }
+    });
     for m in moved {
         if let (Some(before), true) = (m.wrote, m.plain) {
             snap(device, l, list, m.r, before, m.after);
         }
     }
+}
+
+/// Copies each texture starting at one of `addresses`, which the call `l` just recorded for list `list` reads, from the
+/// state it is in there, whatever its size.
+pub fn inputs(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, mut addresses: Vec<u64>) {
+    let _scope = owner_scope(Owner::Telemetry);
+    addresses.sort_unstable();
+    addresses.dedup();
+    let mut s = lock();
+    let Some(c) = s.as_mut().and_then(|d| d.capture.as_mut()) else { return };
+    for address in addresses {
+        let copy = input(device, l, list, c, address);
+        push(c, Event::Input { list, address, copy });
+    }
+}
+
+fn input(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, c: &mut Capture, address: u64) -> Result<usize, String> {
+    let r = super::resource::texture_at(address).ok_or("no live texture starts there")?;
+    let host = r.inner.host().clone();
+    let id = windows::core::Interface::as_raw(&host) as usize;
+    let state = c
+        .states
+        .get(&(list, id))
+        .copied()
+        .or_else(|| r.inner.fill.as_ref().and_then(|f| f.submitted(0)).map(|s| s.0))
+        .ok_or("its state here isn't known: no transition of the whole texture in this list, and not filled from title memory")?;
+    if c.inputs >= MOST_INPUTS {
+        return Err(format!("past the {MOST_INPUTS} input copies a frame takes"));
+    }
+    let (buffer, footprint, bytes, desc) = readback(device, &host)?;
+    if c.copy_bytes + bytes > MOST_BYTES {
+        return Err(format!("past the {} MiB of copies", MOST_BYTES >> 20));
+    }
+    let moves = state & COPY_SOURCE == 0;
+    // SAFETY: a recording list; the texture's first subresource is in `state` here, and is put back in it.
+    unsafe {
+        if moves {
+            l.ResourceBarrier(&[transition(&host, state, COPY_SOURCE)]);
+        }
+        copy_into(l, &host, &buffer, footprint);
+        if moves {
+            l.ResourceBarrier(&[transition(&host, COPY_SOURCE, state)]);
+        }
+    }
+    c.copy_bytes += bytes;
+    c.inputs += 1;
+    c.copies.push(Copy {
+        resource: id,
+        buffer,
+        _charge: charge(Owner::Telemetry, Domain::Ram, bytes),
+        footprint,
+        bytes,
+        format: desc.Format.0 as u32,
+        width: desc.Width as u32,
+        height: desc.Height,
+        depth: is_depth(desc.Format),
+        before: state,
+        after: state,
+        alias_9e5: false,
+        input: true,
+    });
+    c.held.push(host);
+    c.kept.0.push(r);
+    Ok(c.copies.len() - 1)
 }
 
 fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &ID3D12Resource, before: i32, after: i32) {
@@ -566,7 +666,17 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     if too_small(desc.Width, desc.Height, min_size) && !alias_9e5 {
         return;
     }
-    if c.copies.len() >= MOST_SNAPS || c.copies.iter().filter(|k| k.resource == id).count() >= MOST_PER_TEXTURE {
+    if c.copies.len() - c.inputs >= MOST_SNAPS {
+        if !c.snaps_full {
+            c.snaps_full = true;
+            c.refused.push(format!("snapshots past the {MOST_SNAPS} a frame takes, from {id:#x} on"));
+        }
+        return;
+    }
+    if c.copies.iter().filter(|k| k.resource == id && !k.input).count() >= MOST_PER_TEXTURE {
+        if c.refused.len() < 64 {
+            c.refused.push(format!("{id:#x}: past the {MOST_PER_TEXTURE} snapshots of one texture a frame takes"));
+        }
         return;
     }
     match readback(device, r) {
@@ -597,6 +707,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
                 before,
                 after,
                 alias_9e5,
+                input: false,
             });
             push(c, Event::Snap { list, index });
         }
@@ -659,6 +770,9 @@ fn open_or_close(
                 aliases: Vec::new(),
                 alias_hosts: alias_hosts(),
                 kept: Kept::default(),
+                states: std::collections::HashMap::new(),
+                inputs: 0,
+                snaps_full: false,
                 refused: Vec::new(),
                 lost_events: 0,
                 presents: 0,
@@ -771,6 +885,7 @@ fn copy_planes(
                     before: 0,
                     after: 0,
                     alias_9e5: false,
+                    input: false,
                 });
             }
             Err(why) => c.refused.push(format!("plane: {why}")),
@@ -816,6 +931,7 @@ fn copy_planes(
                             before,
                             after: before,
                             alias_9e5: false,
+                            input: false,
                         },
                     ));
                     c.held.push(host);
@@ -1025,6 +1141,7 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
             | Event::Pix { list, .. }
             | Event::Snap { list, .. }
             | Event::Buffer { list, .. }
+            | Event::Input { list, .. }
             | Event::Reset { list } => *list,
             Event::Execute { .. } | Event::Started => continue,
         };
@@ -1132,6 +1249,21 @@ fn hex(words: &[u32]) -> String {
     words.chunks(8).map(|g| g.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ")
 }
 
+/// The last draw before event `upto` that wrote host texture `resource` as a target or depth target, with its outcome.
+fn last_draw(c: &Capture, upto: usize, resource: usize) -> String {
+    c.events[..upto]
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::Call { list, kind, outcome, programs, targets, depth } if targets.contains(&resource) || *depth == Some(resource) => {
+                let progs = programs.iter().map(|p| format!("{p:016x}")).collect::<Vec<_>>().join("+");
+                Some(format!("a {kind} [{progs}] in list {list:#x}, {}", outcome_label(outcome)))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "no draw in the frame (a dispatch, a copy or an earlier frame wrote it)".into())
+}
+
 /// One list's events in order, runs of the same call folded, with what was drawn into each copied texture since its
 /// last copy.
 fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &[Result<Vec<u32>, &'static str>]) {
@@ -1157,7 +1289,7 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
             let _ = writeln!(out, "{line}");
         }
     };
-    for e in &c.events {
+    for (at, e) in c.events.iter().enumerate() {
         match e {
             Event::Call { list: l, kind, outcome, programs, targets, depth } if *l == list => {
                 let tally = |t: &mut Tally| match outcome {
@@ -1215,6 +1347,21 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
                     Err(why) => why.clone(),
                 };
                 copied.push(format!("        buffer {address:#x} ({bytes} bytes) after it: {read}"));
+            }
+            Event::Input { list: l, address, copy } if *l == list => {
+                let read = match copy {
+                    Ok(k) => {
+                        let cp = &c.copies[*k];
+                        format!(
+                            "{} (state {:#x}); last drawn into by {}",
+                            lines.get(*k).map_or("", String::as_str),
+                            cp.before,
+                            last_draw(c, at, cp.resource)
+                        )
+                    }
+                    Err(why) => why.clone(),
+                };
+                copied.push(format!("        texture {address:#x} it reads: {read}"));
             }
             Event::Reset { list: l } if *l == list => {
                 flush(out, &mut run, &mut copied);
