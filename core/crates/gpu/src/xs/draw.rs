@@ -766,13 +766,19 @@ unsafe extern "system" fn execute_indirect(
         Indirect::Draw | Indirect::DrawIndexed => draw_with(p, SITE, 0, 0, false, issue),
         Indirect::DispatchMesh => draw_with(p, SITE, 0, 0, true, issue),
         Indirect::Dispatch => match rec.dispatch_prepared(
-            |l, allocator, call, threads| {
+            |l, allocator, call, threads, predicate| {
                 let Some((pass, budget)) = guard else { return };
                 let checked = super::clamp::Checked { call, args: address(arguments, at).unwrap_or(0), threads: threads.iter().product() };
-                let records =
-                    super::clamp::Records { args: (&a, a_at), count: c.as_ref().map(|c| (c, c_at)), commands: max, stride: s.inner.stride };
+                let records = super::clamp::Records {
+                    args: (&a, a_at),
+                    count: c.as_ref().map(|c| (c, c_at)),
+                    commands: max,
+                    stride: s.inner.stride,
+                    budget,
+                    predicate,
+                };
                 let gpu = &rec.device().inner.gpu.device;
-                allocator.clamps.lock().unwrap_or_else(|e| e.into_inner()).record(gpu, pass, l, checked, &records, budget);
+                allocator.clamps.lock().unwrap_or_else(|e| e.into_inner()).record(gpu, pass, l, checked, &records);
             },
             |l, _| {
                 issue(l);

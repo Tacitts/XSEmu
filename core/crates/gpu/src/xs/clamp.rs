@@ -293,12 +293,14 @@ void main() {
     unsafe impl Send for Clamps {}
 
     /// One guarded `ExecuteIndirect` of dispatches: its records' copy in a gather buffer, in `INDIRECT_ARGUMENT`,
-    /// and the count's, if it has one.
+    /// and the count's, if it has one; the list's budget of threads; and the title's predicate, if one is set.
     pub struct Records<'a> {
         pub args: (&'a ID3D12Resource, u64),
         pub count: Option<(&'a ID3D12Resource, u64)>,
         pub commands: u32,
         pub stride: u32,
+        pub budget: u32,
+        pub predicate: Option<&'a crate::xs::list::Predicate>,
     }
 
     impl Clamps {
@@ -307,9 +309,10 @@ void main() {
             self.open = None;
         }
 
-        /// Records `pass` over `records` of dispatch `checked` on `list` with a list budget of `budget` threads,
-        /// before the dispatch's own pipeline is set; `false` when there's no memory for the log, and the dispatch
-        /// then runs as the title asked.
+        /// Records `pass` over `records` of dispatch `checked` on `list`, before the dispatch's own pipeline is set;
+        /// `false` when there's no memory for the log, and the dispatch then runs as the title asked. The pass runs
+        /// with the title's predicate lifted, so a list's first pass
+        /// always opens its budget; a dispatch the predicate then skips is charged all the same.
         pub fn record(
             &mut self,
             device: &ID3D12Device,
@@ -317,7 +320,6 @@ void main() {
             list: &ID3D12GraphicsCommandList,
             checked: Checked,
             records: &Records<'_>,
-            budget: u32,
         ) -> bool {
             if self.refused {
                 return false;
@@ -373,7 +375,7 @@ void main() {
                 records.commands,
                 records.stride,
                 checked.threads,
-                budget,
+                records.budget,
                 u32::from(serial == 0),
                 serial,
                 u32::from(records.count.is_some()),
@@ -382,6 +384,9 @@ void main() {
             // SAFETY: a recording host list; the rooms live until the allocator's reset, the buffer and the pass with
             // the allocator and the device. The dispatch's own pipeline and root signature are set after this.
             unsafe {
+                if records.predicate.is_some() {
+                    list.SetPredication(None, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+                }
                 list.ResourceBarrier(&before);
                 list.SetComputeRootSignature(&pass.root);
                 list.SetPipelineState(&pass.pipeline);
@@ -391,6 +396,9 @@ void main() {
                 list.SetComputeRoot32BitConstants(3, constants.len() as u32, constants.as_ptr().cast(), 0);
                 list.Dispatch(1, 1, 1);
                 list.ResourceBarrier(&after);
+                if let Some((buffer, offset, op)) = records.predicate {
+                    list.SetPredication(buffer, *offset, *op);
+                }
             }
             true
         }
