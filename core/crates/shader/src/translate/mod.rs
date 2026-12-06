@@ -239,6 +239,11 @@ pub struct BufferPlace {
 ///
 /// `images_apart` says the binder found every pair of [`image_pairs`] at two different descriptors, so an image read
 /// beside a store reads its own view and the write view's copy of it (software filtering for a sample) isn't written.
+///
+/// `images_written` says a run found a read whose T# the program chooses as it runs at a store's slot
+/// ([`written_tag`]): such reads compare their slot with the stores' as they run and read the write view's copy there.
+/// Without it they read their own view, and one that reaches a store's slot asks the host for this
+/// (`binding::dynamic`'s reports).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Known {
     pub buffer_word3: Vec<(BufferPlace, u32)>,
@@ -248,6 +253,7 @@ pub struct Known {
     pub image_guarded: Vec<(u32, i64)>,
     pub table_runs: Vec<(u32, u8)>,
     pub images_apart: bool,
+    pub images_written: bool,
 }
 
 /// An image read and a store whose T#s are at fixed places (a root slot and a byte offset in its table or heap) of
@@ -264,11 +270,26 @@ pub fn image_pairs(native: &NativeProgram) -> Vec<ImagePair> {
     let code = native.code_with_exports(|_| ExportFormat::Abgr32);
     let Ok(program) = Program::build(&code, native.stage, native.wave) else { return Vec::new() };
     let sources = crate::ir::sources::Sources::new(&program);
-    let Ok((bounds, ..)) = images::bind(&sources, native, &mut |_| Some(0), false) else { return Vec::new() };
+    let Ok((bounds, ..)) = images::bind(&sources, native, &mut |_| Some(0), false, true) else { return Vec::new() };
     let mut pairs: Vec<ImagePair> = bounds.values().flat_map(images::pairs).collect();
     pairs.sort_unstable();
     pairs.dedup();
     pairs
+}
+
+/// The tag `native`'s reports name it by ([`Known::images_written`]): a hash of its code. `None` for a program with no
+/// read that reports, which the host never builds with `images_written`.
+pub fn written_tag(native: &NativeProgram) -> Option<u64> {
+    let code = native.code_with_exports(|_| ExportFormat::Abgr32);
+    let program = Program::build(&code, native.stage, native.wave).ok()?;
+    let sources = crate::ir::sources::Sources::new(&program);
+    let (bounds, ..) = images::bind(&sources, native, &mut |_| Some(0), false, false).ok()?;
+    bounds.values().any(|b| !b.report.is_empty()).then(|| tag_of(native))
+}
+
+/// FNV-1a over `native`'s code words, 64 bits.
+fn tag_of(native: &NativeProgram) -> u64 {
+    native.code.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &w| (h ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01B3))
 }
 
 /// The root slot and byte offset of each image access's T# in `native` that is read from one place with no SGPR
@@ -277,7 +298,7 @@ pub fn image_places(native: &NativeProgram) -> Vec<(u32, i64)> {
     let code = native.code_with_exports(|_| ExportFormat::Abgr32);
     let Ok(program) = Program::build(&code, native.stage, native.wave) else { return Vec::new() };
     let sources = crate::ir::sources::Sources::new(&program);
-    let Ok((bounds, ..)) = images::bind(&sources, native, &mut |_| Some(0), false) else { return Vec::new() };
+    let Ok((bounds, ..)) = images::bind(&sources, native, &mut |_| Some(0), false, true) else { return Vec::new() };
     let mut places: Vec<(u32, i64)> = bounds
         .iter()
         .filter(|&(&(b, i), _)| images::classed(program.blocks[b].insts[i].op))
@@ -510,7 +531,7 @@ fn translate_with(
         }
     };
     let sources = crate::ir::sources::Sources::new(&program);
-    let (images, follows, mut constant_tables) = images::bind(&sources, native, &mut place, known.images_apart)?;
+    let (images, follows, mut constant_tables) = images::bind(&sources, native, &mut place, known.images_apart, known.images_written)?;
     let known_word3: HashMap<(usize, usize), u32> = buffers_at(&sources, native)
         .into_iter()
         .filter_map(|(at, place)| known.buffer_word3.iter().find(|(p, _)| *p == place).map(|&(_, w)| (at, w)))
@@ -556,6 +577,8 @@ fn translate_with(
         cx.known_word3 = known_word3;
         cx.known_runs = known_runs;
         cx.guarded = guarded;
+        let tag = tag_of(native);
+        cx.tag = [tag as u32, (tag >> 32) as u32];
         #[cfg(any(test, feature = "testing"))]
         {
             cx.lowered = crate::testing::accesses::tallying().then(Vec::new);
@@ -872,6 +895,8 @@ pub(crate) struct Lowered {
 pub(crate) struct Ctx<'m, 'p> {
     /// Each console instruction's [`Lowered`], kept only while the compile lever tallies them.
     pub(crate) lowered: Option<Vec<Lowered>>,
+    /// The program's [`written_tag`], low dword first, which its reports name it by.
+    pub(super) tag: [u32; 2],
     /// The V# word 3 a bind read for each buffer access (block, instruction) whose V# is read from one place.
     known_word3: HashMap<(usize, usize), u32>,
     /// Registers that read as constants while the current instruction lowers: a known V#'s word 3.
@@ -1018,6 +1043,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
             deferred: None,
             refused: Refusals::default(),
             lowered: None,
+            tag: [0; 2],
             known_word3: HashMap::new(),
             known: None,
             known_runs: HashMap::new(),

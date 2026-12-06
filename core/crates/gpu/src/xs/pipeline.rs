@@ -267,6 +267,7 @@ impl StageRecipe {
                     images: translate::image_places(&native),
                     tables: translate::table_reads(&native),
                     rays: translate::traces_rays(&native),
+                    written: translate::written_tag(&native),
                 }
             })
         })
@@ -283,6 +284,8 @@ pub struct Found {
     pub images: Vec<(u32, i64)>,
     pub tables: Vec<(u32, u32, Option<u32>)>,
     rays: bool,
+    /// The program's tag where it has reads that report reaching a store's slot ([`translate::written_tag`]).
+    pub written: Option<u64>,
 }
 
 /// A translated program as a pipeline binds it.
@@ -450,7 +453,9 @@ impl PipelineState {
         }
         Ok(shape
             .iter()
-            .any(|k| !k.buffer_word3.is_empty() || !k.image_classes.is_empty() || !k.table_runs.is_empty() || k.images_apart)
+            .any(|k| {
+                !k.buffer_word3.is_empty() || !k.image_classes.is_empty() || !k.table_runs.is_empty() || k.images_apart || k.images_written
+            })
             .then_some(shape))
     }
 
@@ -530,11 +535,12 @@ fn built_for(shape: &[Known]) -> String {
     match shape {
         [] => "any buffer, read as it runs".to_string(),
         shape => format!(
-            "{} V# words bound, {} T# classes, {} tables in known runs{}",
+            "{} V# words bound, {} T# classes, {} tables in known runs{}{}",
             shape.iter().map(|k| k.buffer_word3.len()).sum::<usize>(),
             shape.iter().map(|k| k.image_classes.len()).sum::<usize>(),
             shape.iter().map(|k| k.table_runs.len()).sum::<usize>(),
-            if shape.iter().any(|k| k.images_apart) { ", its images apart" } else { "" }
+            if shape.iter().any(|k| k.images_apart) { ", its images apart" } else { "" },
+            if shape.iter().any(|k| k.images_written) { ", reads at a store's slot filtered" } else { "" }
         ),
     }
 }

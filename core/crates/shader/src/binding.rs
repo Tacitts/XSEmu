@@ -155,8 +155,9 @@ pub mod dynamic {
     pub const REQUESTED: u32 = 16;
     pub const REQUESTED_BITS: u32 = 8192;
     /// The requests, a ring of [`MAX_REQUESTS`] records of [`RECORD`] bytes, request `n` at record `n % MAX_REQUESTS`:
-    /// dword 0 is `n + 1`, dword 1 the bank (0 a T#, 1 an S#) and the number of words above bit 8, then the words,
-    /// zero past their number. The shader writes dword 0 last, behind a fence over device memory, so request `n` is
+    /// dword 0 is `n + 1`, dword 1 the bank (0 a T#, 1 an S#, 2 a report that a read whose T# the program chooses as it
+    /// runs reached a store's slot, its words the program's `translate::written_tag`) and the number of words above
+    /// bit 8, then the words, zero past their number. The shader writes dword 0 last, behind a fence over device memory, so request `n` is
     /// written once record `n % MAX_REQUESTS` holds `n + 1`.
     pub const REQUESTS: u32 = REQUESTED + REQUESTED_BITS / 8;
     pub const RECORD: u32 = 48;

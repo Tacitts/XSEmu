@@ -61,6 +61,16 @@ pub(super) fn position(cx: &mut Ctx<'_, '_>, first: u8, count: u8, bank: Bank) -
     position
 }
 
+/// Reports reaching a store's slot (`hit`, uniform) from a read whose T# the program chooses as it runs: a request of
+/// bank 2 naming the program by its tag, once per tag until the host's next take.
+pub(super) fn report(cx: &mut Ctx<'_, '_>, hit: Value) {
+    let index = cx.bindings_dword(Bindings::DYNAMIC_DWORD);
+    let tag = cx.tag;
+    let hash = cx.i32(i64::from(dynamic::hash(&tag) as i32));
+    let words: Vec<Value> = tag.iter().map(|&w| cx.i32(i64::from(w as i32))).collect();
+    request(cx, index, hash, hit, 2, &words);
+}
+
 /// [`dynamic::hash`] of `words`.
 fn hash(cx: &mut Ctx<'_, '_>, words: &[Value]) -> Value {
     let prime = cx.i32(0x0100_0193);
