@@ -302,6 +302,44 @@ fn guarded_runs_compute_what_the_reference_does_and_reach_nothing_once_their_vsh
 
 /// Each T# at a fixed place taken as of the number class its format has (`Known::image_classes`, as a bind reads it),
 /// checked as it runs or not: every image case computes what the reference does.
+/// Image reads built for a bind's common case (`Known::images_common`) with no class from the bind: each is one op
+/// through the float view whatever the format, which gives an integer format's texels as their integer bits, so they
+/// compute what the reference does. Cases with stores the reads may reach and D16 reads (which report another class
+/// and are built for every case from then on) are left to the other tests.
+#[test]
+fn image_reads_through_the_float_view_alone_compute_what_the_reference_does() {
+    let device =
+        if std::env::var_os("XSEMU_DISPATCH_HARDWARE").is_some() { xsemu_gpu::dispatch::hardware() } else { xsemu_gpu::dispatch::warp() };
+    let warp = match device {
+        Ok(warp) => warp,
+        Err(e) if std::env::var_os("XSEMU_REQUIRE_WARP").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            return;
+        }
+        Err(e) => panic!("XSEMU_REQUIRE_WARP is set: {e}"),
+    };
+    let apart = |name: &str| ["stores", "stored", "written", "d16", "atomics"].iter().any(|w| name.contains(w));
+    let (mut ran, mut failures) = (0, Vec::new());
+    for case in suite().into_iter().filter(|c| c.name.starts_with("image-") && c.pixel.is_none() && !apart(&c.name)) {
+        if avx512_warp_skips(&case.name) {
+            continue;
+        }
+        let native = case.native();
+        let known = xsemu_shader::translate::Known { images_common: true, ..case.known(&native) };
+        let translated = translate_dumping_known(&native, &case.dump, &known).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        if warp.lacks(&translated.container).is_some() {
+            continue;
+        }
+        ran += 1;
+        if let Err(e) = run(warp, &translated, &case).and_then(|got| case.check(&got.dump, &got.ranges, &got.targets)) {
+            failures.push(format!("{}: {e}", case.name));
+        }
+    }
+    eprintln!("{ran} image cases read through the float view alone on {}", warp.caps.adapter);
+    assert!(ran > 0);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn images_of_a_known_class_compute_what_the_reference_does() {
     let warp = match xsemu_gpu::dispatch::warp() {

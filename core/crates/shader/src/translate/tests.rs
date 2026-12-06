@@ -1406,6 +1406,35 @@ fn reads_chosen_as_the_program_runs_beside_a_store_are_built_for_the_common_case
     check("reads-chosen-as-it-runs-beside-a-store", &every);
 }
 
+/// Reads whose T# no bind gave a number class (chosen from the heap as the program runs), with no store beside them:
+/// built for the common case, each is one op through the float view, with no switch over the classes and no check
+/// that reports; built for every case, each branches over the three classes.
+#[test]
+fn reads_with_no_class_from_a_bind_are_one_op_through_the_float_view_in_the_common_case() {
+    let program = |images: bool| {
+        let mut a = crate::testing::Asm::new();
+        image_descriptors(&mut a);
+        a.sop1("s_mov_b32", Operand::Sgpr(1), Operand::Int(0));
+        a.smem("s_load_dwordx4", 44, 0, 16, None);
+        if images {
+            a.image("image_sample_l", 40, 0, 16, 44, 0xF, 1);
+            a.image("image_load", 48, 0, 16, 0, 0xF, 1);
+        }
+        a.global("global_store_dwordx4", 0, 40, 20, None, 0);
+        a.global("global_store_dwordx4", 0, 48, 20, None, 16);
+        with_images(a.finish())
+    };
+    let p = program(true);
+    assert!(report_tag(&p).is_some(), "reads whose common case differs");
+    let common = translate_common(&p).unwrap_or_else(|e| panic!("{e}"));
+    let every = translate(&p).unwrap_or_else(|e| panic!("{e}"));
+    let none = translate(&program(false)).unwrap_or_else(|e| panic!("{e}")).container.len();
+    let (c, e) = (common.container.len() - none, every.container.len() - none);
+    assert!(c + c / 2 < e, "{c} bytes of reads for the common case, {e} for every case");
+    check("reads-with-no-class-common", &common);
+    check("reads-with-no-class", &every);
+}
+
 /// Cube samples whose T# a store may reach through another descriptor (the store through the cube's T# as a 2D array,
 /// as the write view is), filtered through the write view where it does: point, bilinear and the two apart, with the
 /// S#'s cube wrap (and its address modes, which the wrap ignores) and without it (each mode), at level 0, at a level

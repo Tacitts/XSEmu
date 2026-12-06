@@ -42,10 +42,10 @@
 //! offsets, with the S#'s addressing, border colour and comparison, as a store's gather does from its write view.
 //! `image_get_resinfo` reads no view: it works the size out from the T#'s own fields in SGPRs ([`resinfo`]), and
 //! `image_get_lod` reads none either: it works the level out in the shader from the quad's derivatives, the T#'s size
-//! and the S#'s and T#'s clamps ([`lod_query`]). A view's
-//! component type has to match its format's, which is only known when the shader runs, so each access branches on the
-//! T#'s number format (in the SGPRs the load filled): UINT and SINT formats go through an integer view, every other
-//! format through a float one (a float image's atomics as compare-exchanges). A load gives the channels `dmask` picks,
+//! and the S#'s and T#'s clamps ([`lod_query`]). Without
+//! a class from a bind, an access branches on the T#'s number format (in the SGPRs the load filled): UINT and SINT
+//! formats go through an integer view, every other format through a float one (a float image's atomics as
+//! compare-exchanges); a build for a bind's common case reads through the float view alone ([`super::Known::images_common`]). A load gives the channels `dmask` picks,
 //! in order, to `v[vdata]` on, and a store writes the ones it picks, the rest 0; with D16 16 bits each, two to a VGPR,
 //! and with A16 the address likewise, all but its leading VGPRs: texel offsets, a reference and derivatives stay
 //! 32-bit (16-bit derivatives are the `_g16` forms, as LLVM lowers them on targets that have those) and a bias is a
@@ -93,8 +93,8 @@ pub(super) struct Bound {
     /// For a read through the read view whose T# is chosen as the program runs beside stores it may be one of, without
     /// [`super::Known::images_common`]: the stores' places (root slot and byte offset), which the read reports reaching.
     pub report: Vec<(u32, i64)>,
-    /// Whether, a read, its class is taken as float only because no bind gave one, with [`super::Known::images_common`]:
-    /// another class found as it runs is reported.
+    /// Whether, a D16 read, its class is taken as float only because no bind gave one, with
+    /// [`super::Known::images_common`]: another class found as it runs is reported.
     pub speculative: bool,
 }
 
