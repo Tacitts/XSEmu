@@ -23,6 +23,8 @@ use super::bindless::{
 };
 use super::{mirror, translate};
 
+mod dynamic;
+
 /// Fixed places in the host heap.
 pub const TOP: u32 = 0;
 pub const DIRECTORY: u32 = 1;
@@ -30,7 +32,9 @@ pub const REMAP: u32 = 2;
 pub const RESOURCE_REMAP: u32 = 3;
 /// The pair every null or unmirrored console slot names: a null SRV here, a null UAV `uav_offset` above.
 pub const NULL_PAIR: u32 = 4;
-const FIRST_FREE: u32 = 5;
+/// The dynamic table's raw write view ([`Bindings::dynamic`]).
+pub const DYNAMIC: u32 = 5;
+const FIRST_FREE: u32 = 6;
 /// The host sampler (and its twin `PLAIN_SAMPLERS` above) that sampler remap entry 0 names, outside the pool: what an
 /// S# looked up by its words that the dynamic table doesn't hold samples with.
 const NULL_SAMPLER: u32 = PLAIN_SAMPLERS - 1;
@@ -182,7 +186,9 @@ pub struct Bindless {
     blocks: Upload,
     remap: Upload,
     resource_remap: Upload,
-    _charges: [Charge; 3],
+    /// The table shaders look descriptors up in by their words.
+    dynamic: dynamic::Dynamic,
+    _charges: [Charge; 4],
     /// Bumped whenever a resource is released: a loose table mirrored before may name a host resource that is gone.
     resources_released: AtomicU64,
     /// The one CPU-only descriptor UAV clears make their view in: a clear takes its view's CPU handle outside any
@@ -303,6 +309,14 @@ impl Bindless {
         let resource_remap_bytes = u64::from(RESOURCE_REMAP_ENTRIES) * 8;
         let (top, blocks, remap) = (Upload::new(device, top_bytes)?, Upload::new(device, block_bytes)?, Upload::new(device, remap_bytes)?);
         let resource_remap = Upload::new(device, resource_remap_bytes)?;
+        let mut remap_ranges = kept_null(REMAP_ENTRIES);
+        let mut slot_ranges = kept_null(RESOURCE_REMAP_ENTRIES);
+        let kept = |r: Option<u32>| r.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
+        let dynamic = dynamic::Dynamic::new(
+            device,
+            kept(slot_ranges.alloc(dynamic::RESOURCE_SLOTS))?,
+            kept(remap_ranges.alloc(dynamic::SAMPLER_SLOTS))?,
+        )?;
         // SAFETY: each index is inside its buffer.
         unsafe {
             for i in 0..TOP_ENTRIES {
@@ -335,8 +349,8 @@ impl Bindless {
                     r.alloc(FIRST_FREE);
                     r
                 },
-                remap_ranges: kept_null(REMAP_ENTRIES),
-                slot_ranges: kept_null(RESOURCE_REMAP_ENTRIES),
+                remap_ranges,
+                slot_ranges,
                 pairs: HashMap::new(),
                 kinds: HashMap::new(),
                 starved: BTreeSet::new(),
@@ -350,11 +364,13 @@ impl Bindless {
                 charge(Owner::GpuDescriptors, Domain::Ram, top_bytes + block_bytes + remap_bytes + resource_remap_bytes),
                 charge(Owner::GpuDescriptors, Domain::Vram, u64::from(descriptors) * stride as u64),
                 charge(Owner::GpuDescriptors, Domain::Vram, u64::from(SAMPLERS) * sampler_stride as u64),
+                charge(Owner::GpuDescriptors, Domain::Ram, xsemu_shader::binding::dynamic::BYTES.into()),
             ],
             top,
             blocks,
             remap,
             resource_remap,
+            dynamic,
             resources_released: AtomicU64::new(0),
             clear: Mutex::new(clear),
         };
@@ -363,6 +379,10 @@ impl Bindless {
         b.structured(REMAP, &b.remap.buffer, REMAP_ENTRIES, 4);
         b.structured(RESOURCE_REMAP, &b.resource_remap.buffer, RESOURCE_REMAP_ENTRIES, 8);
         b.null_pair(NULL_PAIR);
+        // SAFETY: the table's own buffer and view; the handle is inside our heap.
+        unsafe {
+            b.device.CreateUnorderedAccessView(b.dynamic.buffer(), None, Some(&dynamic::Dynamic::view_desc()), b.cpu_handle(DYNAMIC))
+        };
         let null_sampler = translate::sampler(&[0; 4]).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
         b.make_sampler(NULL_SAMPLER, &null_sampler);
         // SAFETY: inside the remap: entry 0, kept null, names the null sampler.
@@ -491,7 +511,7 @@ impl Bindless {
             clock: xsemu_shader::binding::clock(),
             first_vertex: 0,
             null_view: NULL_PAIR,
-            dynamic: NULL_PAIR + self.uav_offset,
+            dynamic: DYNAMIC,
             reserved: 0,
             vertex_buffers: [[0; 4]; xsemu_shader::binding::VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),

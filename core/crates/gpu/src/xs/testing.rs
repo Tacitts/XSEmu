@@ -6307,6 +6307,95 @@ mod compute {
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
+    /// A program that changes the T# it read from the heap with scalar ALU reaches the image through the dynamic table:
+    /// the first dispatch finds the words in no entry, reads 0 and asks for them; the host mirrors them at the next
+    /// submission, and the dispatch after it reads the texture.
+    #[test]
+    fn a_descriptor_the_program_changes_is_looked_up_by_its_words() {
+        let Some(d) = title_device() else { return };
+        if let Some(lacks) = host_lacks() {
+            super::skip(&format!("the host can't run translated programs ({lacks})"));
+            return;
+        }
+        use xsemu_shader::isa::Fields;
+        use xsemu_shader::testing::op;
+        let mut a = Asm::new();
+        a.sop1("s_mov_b32", Sgpr(3), Int(0));
+        a.smem("s_load_dwordx8", 8, 2, 32, None);
+        a.inst(op("s_waitcnt"), Fields::Sopp { simm16: 0 });
+        a.sop2("s_or_b32", Sgpr(15), Sgpr(15), Int(0));
+        a.v("v_and_b32", 1, &[Int(7), Vgpr(0)]);
+        a.v("v_lshrrev_b32", 2, &[Int(3), Vgpr(0)]);
+        a.image("image_load", 4, 1, 8, 0, 0xF, 1);
+        a.inst(op("s_waitcnt"), Fields::Sopp { simm16: 0 });
+        a.v("v_lshlrev_b32", 3, &[Int(4), Vgpr(0)]);
+        a.global("global_store_dwordx4", 0, 4, 3, Some(Sgpr(0)), 0);
+        let program = NativeProgram { code: a.finish(), ..load_from_the_heap() };
+        let cs = container(&program);
+        let root = signature(&d);
+        let create: Create = call(d.as_raw(), "CreateComputePipelineState");
+        let mut out = std::ptr::null_mut();
+        // SAFETY: the method's shape.
+        let pipeline = take(unsafe { create(d.as_raw(), &desc(&root, &cs), &IID_PIPELINE_STATE, &mut out) }, out);
+
+        let memory = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &buffer_uav(1024), 0x8);
+        let at = gpu_address(&memory);
+        let back = committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(1024), 0x400);
+        let color = [0.25f32, 0.5, 0.75, 1.0];
+        let texture = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &target(8), 0x4);
+        let (_rtv_heap, rtv) = rtv_heap(&d);
+        let make_rtv: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u64) = call(d.as_raw(), "CreateRenderTargetView");
+        let (heap, first) = descriptor_heap(&d, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2);
+        let make_srv: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u64) =
+            call(d.as_raw(), "CreateShaderResourceView");
+        // SAFETY: the methods' shapes; the texture's views land in its RTV heap and in slot 1 of the heap.
+        unsafe {
+            make_rtv(d.as_raw(), texture.as_raw(), std::ptr::null(), rtv);
+            make_srv(d.as_raw(), texture.as_raw(), std::ptr::null(), first + 32);
+        }
+        let dispatch = || {
+            run(&d, DIRECT, |l| {
+                let raw = l.as_raw();
+                let clear: unsafe extern "system" fn(*mut c_void, u64, *const [f32; 4], u32, *const c_void) =
+                    call(raw, "ClearRenderTargetView");
+                let set_signature: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetComputeRootSignature");
+                let set_heaps: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) = call(raw, "SetDescriptorHeaps");
+                let set_constants: unsafe extern "system" fn(*mut c_void, u32, u32, *const u32, u32) =
+                    call(raw, "SetComputeRoot32BitConstants");
+                let set_pipeline: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetPipelineState");
+                let dispatch: unsafe extern "system" fn(*mut c_void, u32, u32, u32) = call(raw, "Dispatch");
+                let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u64, *mut c_void, u64, u64) = call(raw, "CopyBufferRegion");
+                // SAFETY: ClearRenderTargetView's shape, through the texture's view.
+                unsafe { clear(raw, rtv, &color, 0, std::ptr::null()) };
+                transition(l, &texture, 0x4, 0x40);
+                // SAFETY: the methods' shapes, with the test's objects.
+                unsafe {
+                    set_signature(raw, root.as_raw());
+                    set_heaps(raw, 1, [heap.as_raw()].as_ptr());
+                    set_constants(raw, 0, 2, [at as u32, (at >> 32) as u32].as_ptr(), 0);
+                    set_pipeline(raw, pipeline.as_raw());
+                    dispatch(raw, 1, 1, 1);
+                }
+                transition(l, &texture, 0x40, 0x4);
+                transition(l, &memory, 0x8, 0x800);
+                // SAFETY: CopyBufferRegion's shape.
+                unsafe { copy(raw, back.as_raw(), 0, memory.as_raw(), 0, 1024) };
+                transition(l, &memory, 0x800, 0x8);
+            });
+            // SAFETY: a mapped readback buffer of 1024 bytes the GPU is done with.
+            unsafe { std::slice::from_raw_parts(map(&back).cast::<f32>(), 256) }.to_vec()
+        };
+
+        let asked = dispatch();
+        assert!(asked.iter().all(|&x| x == 0.0), "words in no entry read the null descriptor: {:?}", &asked[..4]);
+        let got = dispatch();
+        let want = color.map(|c| (c * 255.0).round() / 255.0);
+        for (t, texel) in got.chunks(4).enumerate() {
+            assert!(texel.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-6), "thread {t}: {texel:?}, not {want:?}");
+        }
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
     /// A program that reaches its images through a descriptor table the title wrote in its own memory, in no
     /// shader-visible heap, reads the texture whose view the table holds: the table is mirrored for the lists that bind
     /// it, its length from the root signature's range. A root signature that doesn't describe the table leaves the
