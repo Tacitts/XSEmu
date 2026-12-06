@@ -673,14 +673,28 @@ impl Recorder {
         let Some(pipeline) = pipeline else { return };
         let mut buffers = Vec::new();
         for p in binds::pointers(&args) {
-            if super::fill::readable(p, SCANNED as u64) {
-                // SAFETY: committed title memory the Core can read, as just checked; a title GPU address is its CPU one.
-                let words = unsafe { std::slice::from_raw_parts(p as *const u32, SCANNED / 4) };
-                buffers.extend(binds::buffers_in(p, words));
+            let mut len = 0;
+            while len < SCANNED as u64 {
+                let at = p + len;
+                let step = (((at | 0xfff) + 1) - at).min(SCANNED as u64 - len);
+                if !super::fill::readable(at, step) {
+                    break;
+                }
+                len += step;
+            }
+            // SAFETY: committed title memory the Core can read, as just checked page by page; a title GPU address is its
+            // CPU one.
+            let words = unsafe { std::slice::from_raw_parts(p as *const u32, (len / 4) as usize) };
+            buffers.extend(binds::buffers_in(p, words));
+        }
+        let direct = binds::addresses(&args);
+        for &a in &direct {
+            if let Some(b) = super::resource::buffer_at(a) {
+                buffers.push((a, b.inner.address, b.inner.address + b.inner.desc.Width));
             }
         }
         let dropped = r.as_ref().err().map(|e| e.1.as_str());
-        binds::note("dispatch", pipeline.inner.programs_named(), &buffers, &binds::addresses(&args), dropped);
+        binds::note("dispatch", pipeline.inner.programs_named(), &buffers, &direct, dropped);
     }
 
     /// Under `gpu.frame_diag`, a draw or dispatch with its programs and targets and whether it recorded.
