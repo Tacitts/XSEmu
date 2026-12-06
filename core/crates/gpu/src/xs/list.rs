@@ -878,6 +878,11 @@ impl Recorder {
     /// Whether a draw (`graphics`) or dispatch recorded now could run its calls ([`PipelineState::may_issue`]); true on a
     /// closed list or with no pipeline, whose calls the binds refuse themselves. A draw into what feeds the present waits
     /// for its pipeline, and so may any dispatch while something feeds it, its T# reads being known only at its bind.
+    /// The list's allocator while it records.
+    pub fn allocator(&self) -> Option<ComPtr<Allocator>> {
+        self.lock().allocator.clone()
+    }
+
     /// The programs of the pipeline set, as `gpu.time_calls` names them.
     pub fn programs(&self) -> Vec<super::call_times::Program> {
         self.lock().pipeline.as_ref().map(|p| p.inner.programs_named().to_vec()).unwrap_or_default()

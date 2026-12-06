@@ -674,8 +674,8 @@ impl Flatten {
 /// command's own first instance and first vertex stay in GPU memory, so `b1` gives 0 for both: a vertex program's
 /// vertex index and its per-instance fetches read as if the command started at vertex and instance 0. The arguments
 /// and the count are read wherever the title's buffers hold them, and a mesh dispatch's arguments are flattened into
-/// one row of groups first, as [`dispatch_mesh`] issues them ([`Source`]). Dispatches' arguments and count are copied
-/// and checked by the indirect guard first ([`super::clamp`]).
+/// one row of groups first, as [`dispatch_mesh`] issues them ([`Source`]). Dispatches' and draws' arguments and count are
+/// copied and checked by the indirect guard first ([`super::clamp`]); a mesh dispatch's rows are capped by the flattening.
 unsafe extern "system" fn execute_indirect(
     p: *mut Com<GraphicsList>,
     signature: *mut c_void,
@@ -723,17 +723,24 @@ unsafe extern "system" fn execute_indirect(
         super::activity::add(super::activity::Count::IndirectDropped, 1);
         return;
     }
-    let guard = (kind == Indirect::Dispatch).then(super::clamp::budget).flatten().and_then(|budget| {
+    let guard = (kind != Indirect::DispatchMesh).then(super::clamp::budget).flatten().and_then(|budget| {
         let device = &rec.device().inner;
         match device.clamp.get_or_init(|| super::clamp::Pass::new(&device.gpu.device)) {
             Ok(pass) => Some((pass, budget)),
             Err(why) => {
-                failed(E_NOTIMPL, SITE, || format!("{why}; indirect dispatches run unguarded"));
+                failed(E_NOTIMPL, SITE, || format!("{why}; indirect calls run unguarded"));
                 None
             }
         }
     });
     let copy = guard.is_some();
+    // SAFETY: the title's resource pointers, which the planning below finds to be the Core's.
+    let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
+    let draw_guard = guard.filter(|_| kind != Indirect::Dispatch).map(|(pass, budget)| {
+        let call = super::call_times::Call::new(super::call_times::Kind::Draw, rec.programs());
+        let args = address(arguments, at).unwrap_or(0);
+        (pass, budget, rec.allocator(), super::clamp::Checked { call, args, threads: 1, shape: super::clamp::Shape::Draw })
+    });
     let args = match kind {
         Indirect::DispatchMesh => Source::plan_mesh(rec, arguments, at, max, s.inner.stride),
         _ => width(arguments)
@@ -774,6 +781,18 @@ unsafe extern "system" fn execute_indirect(
                 let (b, at) = c.record(l);
                 (Some(b), at)
             });
+            if let Some((pass, budget, Some(allocator), checked)) = &draw_guard {
+                let records = super::clamp::Records {
+                    args: (&a.0, a.1),
+                    count: c.0.as_ref().map(|b| (b, c.1)),
+                    commands: max,
+                    stride: s.inner.stride,
+                    budget: *budget,
+                    predicate: None,
+                };
+                let gpu = &rec.device().inner.gpu.device;
+                allocator.inner.clamps.lock().unwrap_or_else(|e| e.into_inner()).record(gpu, pass, l, *checked, &records);
+            }
             (a, c)
         };
         let gather = match (&args, &counted) {
@@ -787,8 +806,6 @@ unsafe extern "system" fn execute_indirect(
     } else {
         None
     };
-    // SAFETY: the title's resource pointers, which the planning above found to be the Core's.
-    let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
     let mark = crate::removed::marks().then(|| {
         let programs: Vec<String> = rec.programs().iter().map(|p| format!("{:016x}/{}", p.id, p.dwords)).collect();
         format!(
@@ -815,7 +832,12 @@ unsafe extern "system" fn execute_indirect(
         Indirect::Dispatch => match rec.dispatch_prepared(
             |l, allocator, call, threads, predicate| {
                 let (Some((pass, budget)), Some(((a, a_at), (c, c_at)))) = (guard, &recorded) else { return };
-                let checked = super::clamp::Checked { call, args: address(arguments, at).unwrap_or(0), threads: threads.iter().product() };
+                let checked = super::clamp::Checked {
+                    call,
+                    args: address(arguments, at).unwrap_or(0),
+                    threads: threads.iter().product(),
+                    shape: super::clamp::Shape::Dispatch,
+                };
                 let records = super::clamp::Records {
                     args: (a, *a_at),
                     count: c.as_ref().map(|c| (c, *c_at)),
