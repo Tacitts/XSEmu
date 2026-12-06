@@ -820,9 +820,6 @@ impl Host {
         for (r, want) in textures {
             let Some(tracked) = &r.inner.fill else { continue };
             let res = &r.inner;
-            let covered = |bytes: Range<u64>| {
-                fills.watched.lock().unwrap_or_else(|e| e.into_inner()).covered(res.address, tracked.bytes, res.serial, bytes)
-            };
             add(
                 match want {
                     Want::All => Count::FillFresh,
@@ -837,7 +834,7 @@ impl Host {
                 Layout::new(device, res).map(Arc::new)
             };
             let Some(layout) = layout else { continue };
-            let wanted = plan(device, &self.queue, res, &layout, want, &covered);
+            let wanted = plan(device, &self.queue, res, tracked, &layout, want, &fills.watched);
             add(Count::FillSubresources, wanted.len() as u64);
             add(Count::FillSubresourcesSkipped, (layout.subresources() - wanted.len()) as u64);
             if wanted.is_empty() {
@@ -1322,11 +1319,19 @@ fn cached_source(d: &Device, r: &Resource, tracked: &Tracked, surface: &Surface,
         d.page_pools.changes(),
         u64::from(untile_gpu::pool_windows()),
     ];
-    if let Some((k, found)) = &*tracked.source.lock().unwrap_or_else(|e| e.into_inner())
-        && *k == key
     {
-        super::activity::add(super::activity::Count::FillSourcesReused, 1);
-        return found.clone();
+        use super::activity::{Count, add};
+        let held = tracked.source.lock().unwrap_or_else(|e| e.into_inner());
+        match &*held {
+            Some((k, found)) if *k == key => {
+                add(Count::FillSourcesReused, 1);
+                return found.clone();
+            }
+            Some((k, _)) if k[0] != key[0] => add(Count::FillSourceMissViews, 1),
+            Some((k, _)) if k[1] != key[1] => add(Count::FillSourceMissReleases, 1),
+            Some(_) => add(Count::FillSourceMissPools, 1),
+            None => add(Count::FillSourceMissFirst, 1),
+        }
     }
     let found = gpu_source(d, r, tracked, surface, fills);
     *tracked.source.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, found.clone()));
@@ -1523,17 +1528,18 @@ fn written_in(pages: &[u64], bytes: Range<u64>) -> bool {
 }
 
 /// The subresources of `r`, laid out as `layout`, a fill writes: those it `want`s; of a reserved texture, only those
-/// with a page mapped, and, unless it is `Used`, not those whose bytes are all `covered` by newer textures, which give
-/// their tiles back.
+/// with a page mapped, and, unless it is `Used`, not those whose bytes are all covered by newer textures in `watched`,
+/// which give their tiles back.
 fn plan(
     device: &ID3D12Device,
     queue: &ID3D12CommandQueue,
     r: &Resource,
+    tracked: &Tracked,
     layout: &Layout,
     want: &Want,
-    covered: &dyn Fn(Range<u64>) -> bool,
+    watched: &Mutex<Cover<Pending>>,
 ) -> Vec<u32> {
-    use super::activity::{Count, timed};
+    use super::activity::{Count, add, timed};
     let (pages, bare, used) = match want {
         Want::All => (None, false, false),
         Want::Written(p) => (Some(&p[..]), false, false),
@@ -1541,63 +1547,72 @@ fn plan(
         Want::Used(p) => (Some(&p[..]), true, true),
     };
     timed(Count::FillCommitNs, || xsemu_memory::commit::range(r.address, layout.surface.size()));
-    let mut wanted = Vec::new();
-    for (i, sub) in layout.subresources.iter().enumerate() {
-        let i = i as u32;
-        if let Some(pages) = pages
-            && let Some(span) = &sub.span
-            && !timed(Count::FillWrittenNs, || written_in(pages, r.address + span.start..r.address + span.end))
-        {
+    let span = |i: u32| layout.subresources[i as usize].span.as_ref().map(|s| r.address + s.start..r.address + s.end);
+    let mut wanted: Vec<u32> = (0..layout.subresources.len() as u32)
+        .filter(|&i| match (pages, span(i)) {
+            (Some(pages), Some(bytes)) => timed(Count::FillWrittenNs, || written_in(pages, bytes)),
+            _ => true,
+        })
+        .collect();
+    let Some(reserved) = r.reserved() else { return wanted };
+    if bare {
+        wanted.retain(|&i| !reserved.mapped(i));
+    }
+    let over: Vec<bool> = if used {
+        vec![false; wanted.len()]
+    } else {
+        timed(Count::FillCoveredNs, || {
+            let watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+            wanted
+                .iter()
+                .map(|&i| !reserved.packed(i) && span(i).is_some_and(|b| watched.covered(r.address, tracked.bytes, r.serial, b)))
+                .collect()
+        })
+    };
+    let mut kept = Vec::with_capacity(wanted.len());
+    for (&i, over) in wanted.iter().zip(over) {
+        let mapped = !over && span(i).is_some_and(|b| timed(Count::FillMappedNs, || any_mapped(b.start, b.end - b.start)));
+        if !mapped && !(reserved.packed(i) && reserved.mapped(i)) {
+            if timed(Count::FillTilesNs, || reserved.unmap(queue, r.host(), i)) {
+                add(Count::FillTileUnmaps, 1);
+            }
             continue;
         }
-        if let Some(reserved) = r.reserved() {
-            let keep = timed(Count::FillReservedNs, || {
-                if bare && reserved.mapped(i) {
-                    return false;
-                }
-                let over =
-                    !used && !reserved.packed(i) && sub.span.as_ref().is_some_and(|s| covered(r.address + s.start..r.address + s.end));
-                let mapped = !over && sub.span.as_ref().is_some_and(|s| any_mapped(r.address + s.start, s.end - s.start));
-                if !mapped && !(reserved.packed(i) && reserved.mapped(i)) {
-                    reserved.unmap(queue, r.host(), i);
-                    return false;
-                }
-                if mapped && let Err(e) = reserved.map(device, queue, r.host(), i) {
+        if mapped {
+            match timed(Count::FillTilesNs, || reserved.map(device, queue, r.host(), i)) {
+                Ok(true) => add(Count::FillTileMaps, 1),
+                Ok(false) => {}
+                Err(e) => {
                     failures::failed_each(e.code().0, SITE, "a reserved texture's tiles", || format!("texture at {:#x}: {e}", r.address));
-                    return false;
+                    continue;
                 }
-                true
-            });
-            if !keep {
-                continue;
             }
         }
-        wanted.push(i);
+        kept.push(i);
     }
-    wanted
+    kept
 }
 
 /// Whether a page of `[address, address + len)` has memory: a section's view, or committed memory of another kind.
 fn any_mapped(address: u64, len: u64) -> bool {
+    if !xsemu_memory::sections::within(address, len.max(1)).is_empty() {
+        return true;
+    }
     let end = address + len.max(1);
-    let mut page = address & !(PAGE64K - 1);
-    while page < end {
-        let (from, to) = (page.max(address), (page + PAGE64K).min(end));
-        if xsemu_memory::sections::views(from, to - from).is_some() {
-            return true;
-        }
+    let mut at = address;
+    while at < end {
         let mut info = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: a query of our own address space.
-        let n = unsafe { VirtualQuery(Some(from as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
-        if n != 0 && info.State == MEM_COMMIT {
+        if unsafe { VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+            return false;
+        }
+        if info.State == MEM_COMMIT {
             return true;
         }
-        page += PAGE64K;
+        at = (info.BaseAddress as u64 + info.RegionSize as u64).max(at + PAGE);
     }
     false
 }
-
-const PAGE64K: u64 = 0x1_0000;
 
 /// A test's step between a fill's plan and its untile, for the fill of the texture at its address.
 #[cfg(test)]

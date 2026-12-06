@@ -61,13 +61,12 @@ pub enum Count {
     FillFindUs,
     /// Of the fills' planning: the console layout and its untile support (`states::texture_surface`), committing the
     /// texture's title memory, the host description and footprints, finding the subresources the written pages hold,
-    /// a reserved texture's checks (covered, mapped, its tiles mapped or unmapped), and the GPU untile's source. In
+    /// and the GPU untile's source (a reserved texture's checks are split below). In
     /// nanoseconds, logged as milliseconds.
     FillSurfaceNs,
     FillCommitNs,
     FillFootprintNs,
     FillWrittenNs,
-    FillReservedNs,
     FillSourceNs,
     /// Textures a fill planned: just placed, refilled for pages written, and the rest (a reserved texture's bare
     /// subresources); refills none of whose subresources the written pages hold; subresources planned and skipped;
@@ -83,6 +82,19 @@ pub enum Count {
     /// logged as milliseconds); and GPU sources found before and reused (`gpu.fill_plans`).
     FillPackNs,
     FillSourcesReused,
+    /// GPU sources found again: a texture's first, after a view changed under it (or under addresses sharing its count),
+    /// after the title released address space, and after the page pools or `gpu.untile_pool_windows` changed. Then of the
+    /// reserved checks: covered by newer textures, mapped, and the tiles mapped or unmapped (in nanoseconds, logged as
+    /// milliseconds), with the subresources whose tiles were mapped and unmapped.
+    FillSourceMissFirst,
+    FillSourceMissViews,
+    FillSourceMissReleases,
+    FillSourceMissPools,
+    FillCoveredNs,
+    FillMappedNs,
+    FillTilesNs,
+    FillTileMaps,
+    FillTileUnmaps,
     /// Subresources a fill untiled on the CPU while `gpu.untile_on_gpu` is on, by why: a volume, no address terms for
     /// its layout, bytes not all mapped from sections, mapped from more than one, from one out of its order, memory the
     /// host can't open as a heap, and the rest (past the scratch buffer's 32-bit offsets).
@@ -182,13 +194,15 @@ const MICROS: [Count; 11] = [
     Count::SyncUs,
 ];
 /// The counters kept in nanoseconds and logged in milliseconds.
-const NANOS: [Count; 15] = [
+const NANOS: [Count; 17] = [
+    Count::FillCoveredNs,
+    Count::FillMappedNs,
+    Count::FillTilesNs,
     Count::FillPackNs,
     Count::FillSurfaceNs,
     Count::FillCommitNs,
     Count::FillFootprintNs,
     Count::FillWrittenNs,
-    Count::FillReservedNs,
     Count::FillSourceNs,
     Count::SyncWaitNs,
     Count::LookupNs,
@@ -230,7 +244,6 @@ const NAMES: [&str; COUNTS] = [
     "ms committing fills",
     "ms in footprints",
     "ms finding written subresources",
-    "ms in reserved checks",
     "ms finding GPU sources",
     "fresh textures",
     "written refills",
@@ -241,6 +254,15 @@ const NAMES: [&str; COUNTS] = [
     "fill layouts made",
     "ms packing fills",
     "GPU sources reused",
+    "GPU sources found first",
+    "GPU sources found after view changes",
+    "GPU sources found after releases",
+    "GPU sources found after pool changes",
+    "ms checking covered",
+    "ms checking mapped",
+    "ms mapping tiles",
+    "subresources given tiles",
+    "subresources whose tiles were taken",
     "CPU-untiled volumes",
     "CPU-untiled without address terms",
     "CPU-untiled not all in section views",

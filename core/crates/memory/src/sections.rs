@@ -88,12 +88,12 @@ fn note(c: &mut Ranges, start: u64, end: u64) {
     }
 }
 
-/// The change counts of title addresses, a slot per 1 MiB unit (shared by the units that hash to it): each slot holds
+/// The change counts of title addresses, a slot per 64 KiB unit (shared by the units that hash to it): each slot holds
 /// the count of the last change to a view in one of its units.
 static VIEW_COUNTS: [AtomicU64; CHANGE_SLOTS] = [const { AtomicU64::new(0) }; CHANGE_SLOTS];
 static VIEW_COUNT: AtomicU64 = AtomicU64::new(0);
-const CHANGE_SLOTS: usize = 4096;
-const CHANGE_UNIT: u64 = 1 << 20;
+const CHANGE_SLOTS: usize = 65536;
+const CHANGE_UNIT: u64 = 1 << 16;
 
 /// Records a change to the views of `[address, end)`.
 fn counted(address: u64, end: u64) {
