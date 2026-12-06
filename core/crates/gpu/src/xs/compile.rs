@@ -11,9 +11,9 @@
 //! before it can ask for a build (where a program reads its V#s) runs on `gpu.analyze` threads of its own (`gpu.analysis_threads`), in
 //! the same order, so it never queues behind a driver compile. Plain Rust.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use xsemu_telemetry::thread::{Role, spawn_with_stack};
@@ -305,6 +305,73 @@ impl<T: Send + Sync + 'static> Pending<T> {
             }
             None => then.push(Box::new(f)),
         }
+    }
+}
+
+impl<T> Clone for Pending<T> {
+    fn clone(&self) -> Self {
+        Pending(self.0.clone())
+    }
+}
+
+/// Values made once per key while anything holds them: a second ask for a key whose value is still held, being made
+/// or made, takes that one instead of making it again. Held weakly, so a value goes once its last holder lets it go.
+/// Each ask a held value answers counts in [`STATS`]`.shared`.
+pub struct Shared<T> {
+    /// Each key's value once its first ask has made it; an ask that comes while it is made waits for it.
+    held: Mutex<HashMap<[u8; 16], Arc<Claim<T>>>>,
+}
+
+/// A key's value, set once its first ask has made it.
+type Claim<T> = OnceLock<Weak<Slot<T>>>;
+
+impl<T> Default for Shared<T> {
+    fn default() -> Self {
+        Shared { held: Mutex::default() }
+    }
+}
+
+impl<T: Send + Sync + 'static> Shared<T> {
+    /// The value held under `key`, or `make`'s, held from now on. The first ask for a key claims it before `make` runs
+    /// (outside the lock, since it may make its value at once), so an ask meanwhile waits for that value, never makes
+    /// another.
+    pub fn share(&self, key: [u8; 16], make: impl FnOnce() -> Pending<T>) -> Pending<T> {
+        let (cell, mine) = {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            match held.get(&key) {
+                Some(cell) if cell.get().is_none_or(|w| w.strong_count() > 0) => (cell.clone(), false),
+                _ => {
+                    if held.len() >= 64 && held.len().is_power_of_two() {
+                        held.retain(|_, c| c.get().is_none_or(|w| w.strong_count() > 0));
+                    }
+                    let cell = Arc::new(OnceLock::new());
+                    held.insert(key, cell.clone());
+                    (cell, true)
+                }
+            }
+        };
+        if mine {
+            let unset = Unset(&cell);
+            let made = make();
+            let _ = unset.0.set(Arc::downgrade(&made.0));
+            return made;
+        }
+        match cell.wait().upgrade() {
+            Some(slot) => {
+                STATS.shared.fetch_add(1, Ordering::Relaxed);
+                Pending(slot)
+            }
+            None => self.share(key, make),
+        }
+    }
+}
+
+/// Sets a claimed key's cell to nothing if its `make` never returned, so the asks waiting on it go on and make it.
+struct Unset<'a, T>(&'a Claim<T>);
+
+impl<T> Drop for Unset<'_, T> {
+    fn drop(&mut self) {
+        let _ = self.0.set(Weak::new());
     }
 }
 
@@ -1464,5 +1531,88 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(made.try_get(), Some(&5));
+    }
+
+    #[test]
+    fn a_key_held_is_made_once_and_made_again_once_nothing_holds_it() {
+        let shared = Shared::default();
+        let makes = AtomicUsize::new(0);
+        let make = |v: u32| {
+            makes.fetch_add(1, Ordering::Relaxed);
+            Pending::ready(v)
+        };
+        let first = shared.share([1; 16], || make(1));
+        let again = shared.share([1; 16], || make(2));
+        let other = shared.share([2; 16], || make(3));
+        assert_eq!((first.get(), again.get(), other.get()), (&1, &1, &3));
+        assert!(Arc::ptr_eq(&first.0, &again.0), "one value for one key");
+        assert_eq!(makes.load(Ordering::Relaxed), 2);
+        drop((first, again));
+        assert_eq!(shared.share([1; 16], || make(4)).get(), &4, "nothing held it, so it is made again");
+        assert_eq!(makes.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_value_being_made_answers_the_asks_that_come_meanwhile() {
+        let shared = Shared::default();
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let made = shared.share([7; 16], || {
+            Pending::make_with(true, Need::Bound, move || {
+                gate.lock().unwrap().recv().unwrap();
+                9
+            })
+        });
+        let again = shared.share([7; 16], || unreachable!("held while it is made"));
+        assert_eq!(again.try_get(), None);
+        go.send(()).unwrap();
+        assert_eq!((made.get(), again.get()), (&9, &9));
+    }
+
+    #[test]
+    fn an_ask_that_comes_while_the_first_is_still_making_its_value_waits_for_it() {
+        let shared = Arc::new(Shared::default());
+        let (entered, in_make) = mpsc::channel::<()>();
+        let (go, gate) = mpsc::channel::<()>();
+        let first = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                shared.share([5; 16], move || {
+                    entered.send(()).unwrap();
+                    gate.recv().unwrap();
+                    Pending::ready(11)
+                })
+            })
+        };
+        in_make.recv().unwrap();
+        let second = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.share([5; 16], || unreachable!("the first ask claimed the key")))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        go.send(()).unwrap();
+        let (first, second) = (first.join().unwrap(), second.join().unwrap());
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert_eq!(second.get(), &11);
+    }
+
+    #[test]
+    fn a_make_that_never_returns_leaves_the_key_to_the_next_ask() {
+        let shared = Shared::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.share([6; 16], || panic!("no value"))));
+        assert!(unwound.is_err());
+        assert_eq!(shared.share([6; 16], || Pending::ready(3)).get(), &3);
+    }
+
+    #[test]
+    fn keys_nothing_holds_are_let_go_as_the_map_grows() {
+        let shared = Shared::default();
+        let kept: Vec<_> = (0..4u8).map(|k| shared.share([k; 16], || Pending::ready(k))).collect();
+        for k in 4..=200u8 {
+            drop(shared.share([k; 16], || Pending::ready(k)));
+        }
+        let held = shared.held.lock().unwrap().len();
+        assert!(held < 100, "{held} keys kept for 4 values held");
+        assert!(kept.iter().all(|p| shared.share([*p.get(); 16], || unreachable!()).get() == p.get()));
     }
 }

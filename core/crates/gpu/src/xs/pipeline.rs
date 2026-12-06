@@ -1112,7 +1112,10 @@ fn with_kept(
     use std::sync::atomic::Ordering::Relaxed;
     let mut turned_down = false;
     if let Some(blob) = pipeline_cache::load(key) {
-        match create(Some(&blob)) {
+        let started = std::time::Instant::now();
+        let made = create(Some(&blob));
+        STATS.read_back.add(started.elapsed());
+        match made {
             Ok(made) => {
                 pipeline_cache::STATS.taken.fetch_add(1, Relaxed);
                 return Ok(made);
@@ -1131,7 +1134,14 @@ fn with_kept(
     }
     // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
     let _admitted = turned_down.then(|| Gate::admit(dxil));
-    let made = create(None).inspect_err(|e| {
+    let started = std::time::Instant::now();
+    let made = create(None);
+    let took = started.elapsed();
+    match &made {
+        Ok(_) => STATS.compiled.add(took),
+        Err(_) => STATS.driver_refused.add(took),
+    }
+    let made = made.inspect_err(|e| {
         if e.code().0 == E_OUTOFMEMORY && ample() {
             pipeline_cache::store_refusal(refusal);
         }
@@ -1369,18 +1379,24 @@ fn compiled(
     }
     let pool_refused = refusal.is_some_and(|k| pipeline_cache::refused(&on_stack(&k, compile::stack_bytes())));
     let gated = if pool_refused || key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
-    Ok(Pending::make_gated_next(gated, move || {
-        let _scope = owner_scope(Owner::GpuObjects);
-        compile::job_at(Progress::MemoryGate);
-        let _admitted = admit();
-        compile::job_at(Progress::DriverCompile);
-        let made = timed(&host);
-        if let Err((hr, why)) = &made {
-            STATS.late_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            failed_each(*hr, site, why, || format!("{what}: {why}; each draw and dispatch that binds the pipeline is dropped"));
-        }
-        made
-    }))
+    let make = move || {
+        Pending::make_gated_next(gated, move || {
+            let _scope = owner_scope(Owner::GpuObjects);
+            compile::job_at(Progress::MemoryGate);
+            let _admitted = admit();
+            compile::job_at(Progress::DriverCompile);
+            let made = timed(&host);
+            if let Err((hr, why)) = &made {
+                STATS.late_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                failed_each(*hr, site, why, || format!("{what}: {why}; each draw and dispatch that binds the pipeline is dropped"));
+            }
+            made
+        })
+    };
+    Ok(match key {
+        Some(key) => device.inner.host_pipelines.share(key, make),
+        None => make(),
+    })
 }
 
 /// Which pixel input row each of the vertex or mesh program's parameters feeds (`translate::link`): none without a

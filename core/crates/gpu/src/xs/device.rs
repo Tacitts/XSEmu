@@ -87,6 +87,9 @@ pub struct Device {
     queues: Mutex<Vec<Arc<Submitted>>>,
     /// The device's DXGI view, made when the title first asks for it.
     dxgi: OnceLock<ComPtr<DxgiDevice>>,
+    /// The host pipelines its pipelines' builds compiled or are compiling, by their compiled-pipeline cache key, while
+    /// any pipeline holds them: a build of the same programs and host state takes the one there (`pipeline::compiled`).
+    pub host_pipelines: super::compile::Shared<Result<ID3D12PipelineState, (super::com::Hresult, String)>>,
     /// The binding contract's host root signature, made with the first pipeline (`pipeline::host_root`).
     pub compute_root: OnceLock<Result<ID3D12RootSignature, Hresult>>,
     /// Its graphics form, with a `b0` per stage (`pipeline::graphics_root`).
@@ -312,6 +315,7 @@ impl Device {
             flatten: OnceLock::new(),
             clamp: OnceLock::new(),
             code: Default::default(),
+            host_pipelines: Default::default(),
             page_pools: Default::default(),
             remap: Mutex::new(xsemu_memory::pages::remap),
             queued_remaps: AtomicBool::new(super::pages::queued()),

@@ -55,8 +55,15 @@ pub struct Stats {
     pub calls: Timed,
     /// Each program translated, from its container to signed DXIL.
     pub translations: Timed,
-    /// Each host pipeline's driver compile.
+    /// Each host pipeline's driver compile, and of them: those given a kept compiled form (taken or turned down), full
+    /// compiles the driver finished and those it refused; a compile a kept refusal answered makes no driver call.
     pub compiles: Timed,
+    pub read_back: Timed,
+    pub compiled: Timed,
+    pub driver_refused: Timed,
+    /// Builds whose host pipeline the device already had, compiled or compiling, under the same key: identical
+    /// programs and host state, which compile once.
+    pub shared: AtomicU64,
     /// Each draw or dispatch that waited for its pipeline's compile, and pipelines refused after they were handed out
     /// (a compile the host refused, or a build at the first bind).
     pub waits: Timed,
@@ -82,6 +89,10 @@ pub static STATS: Stats = Stats {
     calls: Timed::new(),
     translations: Timed::new(),
     compiles: Timed::new(),
+    read_back: Timed::new(),
+    compiled: Timed::new(),
+    driver_refused: Timed::new(),
+    shared: AtomicU64::new(0),
     waits: Timed::new(),
     late_refused: AtomicU64::new(0),
     skipped: AtomicU64::new(0),
@@ -157,12 +168,31 @@ pub fn progress() -> String {
     let s = &STATS;
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     format!(
-        "pipelines: {} bound, {} builds asked, {} driver compiles, {} draws and dispatches skipped while compiling; compiles {}",
+        "pipelines: {} bound, {} builds asked, {} driver compiles ({}), {} draws and dispatches skipped while compiling; compiles {}",
         get(&s.bound),
         get(&s.asked),
         get(&s.compiles.count),
+        compile_kinds(),
         get(&s.skipped),
         compiles()
+    )
+}
+
+/// The driver compiles by what each came to, and the builds that took a host pipeline already made or being made.
+pub fn compile_kinds() -> String {
+    let s = &STATS;
+    let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+    let secs = |t: &Timed| get(&t.ns) as f64 / 1e9;
+    format!(
+        "{} read back in {:.1} s, {} compiled in {:.1} s, {} refused by the driver after {:.1} s, {} answered by a kept refusal; {} shared with an identical pipeline",
+        get(&s.read_back.count),
+        secs(&s.read_back),
+        get(&s.compiled.count),
+        secs(&s.compiled),
+        get(&s.driver_refused.count),
+        secs(&s.driver_refused),
+        get(&super::pipeline_cache::STATS.refusals_taken),
+        get(&s.shared)
     )
 }
 
@@ -179,6 +209,14 @@ pub fn status() -> Vec<String> {
         ),
         format!("pipelines: translations {}", s.translations.describe()),
         format!("pipelines: driver compiles {}", s.compiles.describe()),
+        format!(
+            "pipelines: driver compiles read back {}; compiled {}; refused by the driver {}; answered by a kept refusal {}; builds shared with an identical pipeline {}",
+            s.read_back.describe(),
+            s.compiled.describe(),
+            s.driver_refused.describe(),
+            super::pipeline_cache::STATS.refusals_taken.load(Ordering::Relaxed),
+            s.shared.load(Ordering::Relaxed)
+        ),
         format!("pipelines: compiles {}", compiles()),
         format!(
             "pipelines: tracing rays with gpu.raytracing off {}, their draws and dispatches skipped {}",
