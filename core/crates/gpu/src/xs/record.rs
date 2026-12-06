@@ -533,7 +533,7 @@ pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// The static samplers the open record placed, each S# and its index.
+/// The static samplers the open record holds, each S# and its index: those it was opened with and those placed since.
 pub fn samplers() -> Vec<([u32; 4], u32)> {
     SAMPLERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -665,6 +665,7 @@ fn read_warmed(b: &[u8]) -> Option<(Digest, Digest)> {
 pub fn sampler(words: &[u32; 4], index: u32) {
     if enabled() && append(SAMPLER, &sampler_payload(words, index)) {
         STATS.samplers.fetch_add(1, Ordering::Relaxed);
+        SAMPLERS.lock().unwrap_or_else(|e| e.into_inner()).push((*words, index));
     }
 }
 
@@ -898,6 +899,7 @@ mod tests {
         pipeline(order().unwrap(), &pipelines(da, db)[0]);
         sampler(&[1, 2, 3, 4], 17);
         sampler(&[4, 3, 2, 1], 18);
+        assert_eq!(samplers(), vec![([1, 2, 3, 4], 17), ([4, 3, 2, 1], 18)], "with those placed since it opened, once each");
         open(None).unwrap();
         let second = Record::read(&path).unwrap();
         assert_eq!((second.programs.len(), second.pipelines.len(), second.samplers.len()), (3, 2, 2));

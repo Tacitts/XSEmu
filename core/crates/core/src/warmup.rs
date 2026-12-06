@@ -240,7 +240,7 @@ impl<T> Swap<T> {
         }
         let t = s.current.clone()?;
         s.held += 1;
-        Some(Held { swap: self, t })
+        Some(Held { swap: self, t: Some(t) })
     }
 
     /// Stops handing the current one out until [`Swap::replace_if_idle`] replaces it.
@@ -272,20 +272,22 @@ impl<T> Swap<T> {
 #[cfg(any(windows, test))]
 struct Held<'a, T> {
     swap: &'a Swap<T>,
-    t: std::sync::Arc<T>,
+    /// Taken and dropped before the holder count falls, so a replacement never finds the old one still held.
+    t: Option<std::sync::Arc<T>>,
 }
 
 #[cfg(any(windows, test))]
 impl<T> std::ops::Deref for Held<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        &self.t
+        self.t.as_ref().expect("held until dropped")
     }
 }
 
 #[cfg(any(windows, test))]
 impl<T> Drop for Held<'_, T> {
     fn drop(&mut self) {
+        drop(self.t.take());
         self.swap.lock().held -= 1;
         self.swap.changed.notify_all();
     }
@@ -568,9 +570,13 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     while workers.iter().any(|w| !w.is_finished()) {
         std::thread::sleep(Duration::from_millis(250));
         if swap.draining() {
-            match swap
-                .replace_if_idle(|| xsemu_gpu::device::Gpu::new(opts.warp).ok().and_then(|g| Warmer::new(g, raytracing, &record).ok()))
-            {
+            let make = || {
+                if xsemu_gpu::xs::record::enabled() {
+                    record.samplers = xsemu_gpu::xs::record::samplers();
+                }
+                xsemu_gpu::device::Gpu::new(opts.warp).ok().and_then(|g| Warmer::new(g, raytracing, &record).ok())
+            };
+            match swap.replace_if_idle(make) {
                 Some(true) => {
                     recycles += 1;
                     (settled_from, baseline) = (Instant::now(), None);
