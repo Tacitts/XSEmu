@@ -102,6 +102,10 @@ pub struct Tracked {
     /// The host heap over its title memory the GPU untile last read it through, kept open while it lives so its next
     /// fill finds it open.
     chunk: Mutex<Option<Arc<Chunk>>>,
+    /// The GPU untile's source for it, or why there is none, while `gpu.fill_plans` is on, and what it was found
+    /// under: its range's view changes, the title's address space releases, page pool changes and
+    /// `gpu.untile_pool_windows`.
+    source: Mutex<Option<FoundSource>>,
     /// Its memory is no section's and the host couldn't open it as a heap: it stays on the CPU untile.
     no_heap: AtomicBool,
 }
@@ -131,6 +135,7 @@ impl Tracked {
             states: Mutex::new(vec![state; subresources as usize]),
             tables: OnceLock::new(),
             layout: OnceLock::new(),
+            source: Mutex::default(),
             chunk: Mutex::default(),
             no_heap: AtomicBool::new(false),
         })
@@ -150,6 +155,9 @@ impl Tracked {
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
+
+/// A GPU untile source found, or why there is none, and the counts it was found under ([`cached_source`]).
+type FoundSource = ([u64; 4], Result<Source, Fallback>);
 
 /// A transition of a filled texture recorded in a list, applied to its [`Tracked`] when the list is
 /// submitted.
@@ -415,6 +423,7 @@ struct Scratch {
 
 /// Where the GPU untile reads a texture: the heaps over its title memory and where the bytes it reads start in each,
 /// and its terms.
+#[derive(Clone)]
 struct Source {
     /// One heap and where the texture starts in it; or, paged, the windows of its page pool, in slot order, and
     /// where each window's first page is.
@@ -647,12 +656,22 @@ impl Fills {
                 .map(|(_, p)| p)
                 .filter(|p| under(p).next().is_some())
                 .collect();
+            let mut serials: std::collections::HashSet<u64> = due.iter().map(|(r, _)| r.inner.serial).collect();
             for p in &written {
-                if !due.iter().any(|(d, _)| d.inner.serial == p.serial)
-                    && let Some(r) = Resource::live(p.raw, p.serial)
-                {
-                    due.push((r, Want::Written(under(p).copied().collect())));
+                if !serials.insert(p.serial) {
+                    continue;
                 }
+                let Some(r) = Resource::live(p.raw, p.serial) else { continue };
+                let pages: Vec<u64> = under(p).copied().collect();
+                if super::fill_plans()
+                    && let Some(tracked) = &r.inner.fill
+                    && let Some(layout) = tracked.layout.get_or_init(|| self.layout(device, &r.inner)).as_ref()
+                    && !layout.holds_written(&pages, r.inner.address)
+                {
+                    super::activity::add(super::activity::Count::FillRefillsEmpty, 1);
+                    continue;
+                }
+                due.push((r, Want::Written(pages)));
             }
         }
         let bare = std::mem::take(&mut *self.bare.lock().unwrap_or_else(|e| e.into_inner()));
@@ -827,7 +846,7 @@ impl Host {
                 }
                 continue;
             }
-            let (mut footprints, end) = layout.pack(&wanted);
+            let (mut footprints, end) = super::activity::timed(Count::FillPackNs, || layout.pack(&wanted));
             let surface = *layout.surface();
             let source = match &program {
                 None => None,
@@ -835,7 +854,7 @@ impl Host {
                     add(Count::FillCpuOther, footprints.len() as u64);
                     None
                 }
-                Some(_) => super::activity::timed(Count::FillSourceNs, || gpu_source(d, res, tracked, &surface, fills))
+                Some(_) => super::activity::timed(Count::FillSourceNs, || cached_source(d, res, tracked, &surface, fills))
                     .inspect_err(|why| {
                         add(why.count(), footprints.len() as u64);
                         #[cfg(test)]
@@ -849,7 +868,7 @@ impl Host {
                 rows.offset += *total as usize;
             }
             *total += end;
-            plans.push((r, tracked.states(), surface, footprints, source));
+            plans.push((r, super::activity::timed(Count::FillPackNs, || tracked.states()), surface, footprints, source));
         }
         add(Count::FillPlanUs, planning.elapsed().as_micros() as u64);
         if plans.is_empty() {
@@ -1290,6 +1309,30 @@ impl Fallback {
     }
 }
 
+/// [`gpu_source`], found again only once what it depends on may have changed while `gpu.fill_plans` is on: the views
+/// under the texture, the title's address space releases (an allocation's heap), the page pools and
+/// `gpu.untile_pool_windows`.
+fn cached_source(d: &Device, r: &Resource, tracked: &Tracked, surface: &Surface, fills: &Fills) -> Result<Source, Fallback> {
+    if !super::fill_plans() {
+        return gpu_source(d, r, tracked, surface, fills);
+    }
+    let key = [
+        xsemu_memory::sections::changes(r.address, surface.size()),
+        xsemu_memory::releases(),
+        d.page_pools.changes(),
+        u64::from(untile_gpu::pool_windows()),
+    ];
+    if let Some((k, found)) = &*tracked.source.lock().unwrap_or_else(|e| e.into_inner())
+        && *k == key
+    {
+        super::activity::add(super::activity::Count::FillSourcesReused, 1);
+        return found.clone();
+    }
+    let found = gpu_source(d, r, tracked, surface, fills);
+    *tracked.source.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, found.clone()));
+    found
+}
+
 /// Where the GPU untile reads `r`, a texture laid out as `surface`: the host heap over all its bytes, when one run of one
 /// heap with a buffer over it holds them (a section's in order, or an allocation's), kept open while the texture lives so
 /// its refills find it, and the terms of its description, made once and shared. Why not, when it stays on the CPU.
@@ -1384,10 +1427,10 @@ impl Layout {
     pub(super) fn new(device: &ID3D12Device, r: &Resource) -> Option<Layout> {
         use super::activity::{Count, add, timed};
         add(Count::FillLayouts, 1);
-        let surface = timed(Count::FillSurfaceNs, || states::texture_surface(console_desc(&r.desc)));
+        let surface = timed(Count::FillSurfaceNs, || states::texture_surface(console_desc(&r.desc)).map(|s| (untile::supported(&s), s)));
         let surface = match surface {
-            Ok(s) if untile::supported(&s) => s,
-            Ok(_) => {
+            Ok((true, s)) => s,
+            Ok((false, _)) => {
                 let d = &r.desc;
                 failures::failed(E_NOTIMPL, SITE, || {
                     format!(
@@ -1456,6 +1499,11 @@ impl Layout {
             })
             .collect();
         (each, end)
+    }
+
+    /// Whether one of the sorted `pages` holds a byte a subresource of a texture at `address` with this layout reads.
+    fn holds_written(&self, pages: &[u64], address: u64) -> bool {
+        self.subresources.iter().any(|s| s.span.as_ref().is_none_or(|span| written_in(pages, address + span.start..address + span.end)))
     }
 
     /// The number of subresources.

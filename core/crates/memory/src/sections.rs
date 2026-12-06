@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use xsemu_telemetry::Owner;
 use xsemu_telemetry::alloc::owner_scope;
@@ -34,6 +35,33 @@ pub struct View {
 /// Mapped views by start address: their end, section and the section offset of their start.
 static VIEWS: Mutex<BTreeMap<u64, (u64, Section, u64)>> = Mutex::new(BTreeMap::new());
 
+/// The change counts of title addresses, a slot per 1 MiB unit (shared by the units that hash to it): each slot holds
+/// the count of the last change to a view in one of its units.
+static CHANGES: [AtomicU64; CHANGE_SLOTS] = [const { AtomicU64::new(0) }; CHANGE_SLOTS];
+static CHANGED: AtomicU64 = AtomicU64::new(0);
+const CHANGE_SLOTS: usize = 4096;
+const CHANGE_UNIT: u64 = 1 << 20;
+
+/// Records a change to the views of `[address, end)`.
+fn changed(address: u64, end: u64) {
+    let n = CHANGED.fetch_add(1, Ordering::AcqRel) + 1;
+    for unit in (address / CHANGE_UNIT..end.div_ceil(CHANGE_UNIT)).take(CHANGE_SLOTS) {
+        CHANGES[unit as usize % CHANGE_SLOTS].fetch_max(n, Ordering::AcqRel);
+    }
+}
+
+/// A count that differs from any earlier one for `[address, address + len)` once a view in it has been mapped or
+/// unmapped since (or one of the addresses sharing its count slots): read before reading its views, it says whether
+/// what they were found to be still holds.
+pub fn changes(address: u64, len: u64) -> u64 {
+    let end = address.saturating_add(len.max(1));
+    let units = address / CHANGE_UNIT..end.div_ceil(CHANGE_UNIT);
+    if units.end - units.start >= CHANGE_SLOTS as u64 {
+        return CHANGED.load(Ordering::Acquire);
+    }
+    units.map(|unit| CHANGES[unit as usize % CHANGE_SLOTS].load(Ordering::Acquire)).max().unwrap_or(0)
+}
+
 /// `[address, address + len)` now maps `section` from `offset` on. False, with nothing registered,
 /// for a run past the section's end or over a registered view.
 pub fn insert(address: u64, len: u64, section: Section, offset: u64) -> bool {
@@ -46,6 +74,7 @@ pub fn insert(address: u64, len: u64, section: Section, offset: u64) -> bool {
         return false;
     }
     views.insert(address, (end, section, offset));
+    changed(address, end);
     true
 }
 
@@ -65,6 +94,7 @@ pub fn remove(address: u64, len: u64) {
             views.insert(end, (stop, section, offset + (end - start)));
         }
     }
+    changed(address, end);
 }
 
 /// The views covering every byte of `[address, address + len)` in address order, each cut to the
@@ -113,6 +143,20 @@ pub fn backing(address: u64, len: u64) -> Option<(Section, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_under_a_range_changes_its_count_and_one_elsewhere_does_not() {
+        let at = 0x7a_3450_0000;
+        let before = changes(at, 4 * M);
+        assert!(insert(at + M, 0x1_0000, section(91), 0));
+        let after = changes(at, 4 * M);
+        assert_ne!(after, before, "a view mapped in it");
+        assert!(insert(at + 64 * M, 0x1_0000, section(91), 0x1_0000));
+        assert_eq!(changes(at, 4 * M), after, "a view mapped 64 MiB on");
+        remove(at + M, 0x1_0000);
+        assert_ne!(changes(at, 4 * M), after, "a view unmapped in it");
+        remove(at + 64 * M, 0x1_0000);
+    }
 
     const M: u64 = 1 << 20;
 

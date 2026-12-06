@@ -79,6 +79,10 @@ pub enum Count {
     FillSubresources,
     FillSubresourcesSkipped,
     FillLayouts,
+    /// Of the fills' planning: packing the subresources' footprints and taking the textures' states (in nanoseconds,
+    /// logged as milliseconds); and GPU sources found before and reused (`gpu.fill_plans`).
+    FillPackNs,
+    FillSourcesReused,
     /// Subresources a fill untiled on the CPU while `gpu.untile_on_gpu` is on, by why: a volume, no address terms for
     /// its layout, bytes not all mapped from sections, mapped from more than one, from one out of its order, memory the
     /// host can't open as a heap, and the rest (past the scratch buffer's 32-bit offsets).
@@ -174,7 +178,8 @@ const MICROS: [Count; 11] = [
     Count::SyncUs,
 ];
 /// The counters kept in nanoseconds and logged in milliseconds.
-const NANOS: [Count; 14] = [
+const NANOS: [Count; 15] = [
+    Count::FillPackNs,
     Count::FillSurfaceNs,
     Count::FillCommitNs,
     Count::FillFootprintNs,
@@ -230,6 +235,8 @@ const NAMES: [&str; COUNTS] = [
     "subresources planned",
     "subresources skipped",
     "fill layouts made",
+    "ms packing fills",
+    "GPU sources reused",
     "CPU-untiled volumes",
     "CPU-untiled without address terms",
     "CPU-untiled not all in section views",
