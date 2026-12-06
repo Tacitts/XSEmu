@@ -227,8 +227,9 @@ fn main_loop(
             if diag_at > 0 {
                 let every = store.get(store.key::<i64>("gpu.frame_diag_every").map_err(invalid)?).max(1) as u64;
                 let count = store.get(store.key::<i64>("gpu.frame_diag_count").map_err(invalid)?).max(1) as u32;
+                let min_size = store.get(store.key::<i64>("gpu.frame_diag_min_size").map_err(invalid)?).max(0) as u32;
                 match std::path::absolute(sandbox.join("xsemu-frame-diag")) {
-                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count),
+                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count, min_size),
                     Err(e) => eprintln!("xsemu-core: gpu.frame_diag: {e}"),
                 }
             }
