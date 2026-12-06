@@ -29,7 +29,7 @@ use xsemu_telemetry::alloc::owner_scope;
 
 use super::abi::{Guid, IID_BLOB, Iface};
 use super::capture;
-use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, Hresult, S_OK, Unknown, hand_out};
+use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, Hresult, S_OK, Unknown, hand_out};
 use super::compile::{self, Need, Pending, Progress};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
@@ -925,8 +925,9 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             let site = "ID3D12Device::CreateComputePipelineState (its compile)";
             let programs = format!("compute {}, built for {}", compiled_program(program_recipe, dxil.len()), built_for(shape));
             let key = Some(compute_key(&dxil));
-            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, move |d| {
-                compute_pipeline(d, &root, &dxil).map_err(|e| (e.code().0, refused))
+            let refusal = compute_refusal_key(program_recipe, shape.first().unwrap_or(&Known::default()));
+            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, Some(refusal), move |d| {
+                compute_pipeline(d, &root, &dxil, &refusal).map_err(|e| (e.code().0, refused))
             })?;
             Ok(Built { programs: Programs::Compute { program: bound(&device.inner, program)?, threads: *threads }, host })
         }
@@ -970,7 +971,7 @@ fn stream_pipeline(
     let words = graphics::host_stream(g, root.as_raw() as u64, &at, gs);
     let host: ID3D12Device2 = device.cast().map_err(|e| (e.code().0, "the host has no pipeline-state streams".to_string()))?;
     let dxil: usize = shaders.iter().map(|(_, d)| d.len()).sum();
-    with_kept(&key, dxil, |kept| {
+    with_kept(&key, &key, dxil, compile::memory_ample, |kept| {
         let mut words = words.clone();
         if let Some(blob) = kept {
             words.extend([CACHED_PSO, blob.as_ptr() as u64, blob.len() as u64]);
@@ -1012,10 +1013,29 @@ fn compute_key(dxil: &[u8]) -> [u8; 16] {
     pipeline_cache::key(&[b"compute", dxil])
 }
 
-/// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one.
-fn compute_pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, dxil: &[u8]) -> windows::core::Result<ID3D12PipelineState> {
+/// The pipeline cache's key of a refusal of the compute pipeline translated from `s` for `known`: its translation's key,
+/// which holds the program, the V# words the build is for and the translator build (`XSEMU_SHADER_BUILD`), with the
+/// adapter and driver, so a translator that makes other DXIL of it asks the driver again. Not the DXIL's, which holds
+/// the static samplers' slots, placed in the order a run came to them.
+fn compute_refusal_key(s: &StageRecipe, known: &Known) -> [u8; 16] {
+    refusal_key(&xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, known))
+}
+
+/// The refusal key of the compute build whose translation key is `program`.
+fn refusal_key(program: &[u8; 16]) -> [u8; 16] {
+    pipeline_cache::key(&[b"compute refusal", program])
+}
+
+/// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one;
+/// `refusal` is the key a refusal of it is kept under.
+fn compute_pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    dxil: &[u8],
+    refusal: &[u8; 16],
+) -> windows::core::Result<ID3D12PipelineState> {
     let key = compute_key(dxil);
-    with_kept(&key, dxil.len(), |kept| {
+    with_kept(&key, refusal, dxil.len(), compile::memory_ample, |kept| {
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             // SAFETY: a bitwise copy of the interface pointer without AddRef, used while `root` is alive and never dropped.
             pRootSignature: unsafe { std::mem::transmute_copy(root) },
@@ -1067,10 +1087,14 @@ impl Drop for Gate {
 
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
 /// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
-/// a kept one). A pipeline compiled here is kept under `key`.
+/// a kept one). A pipeline compiled here is kept under `key`. One the driver gave up compiling while the PC had memory
+/// to spare (`ample`, [`compile::memory_ample`] outside tests) is kept as a refusal under `refusal`, which answers the
+/// next compile with that key, when no compiled form is kept, without asking the driver.
 fn with_kept(
     key: &[u8; 16],
+    refusal: &[u8; 16],
     dxil: usize,
+    ample: fn() -> bool,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -1088,9 +1112,17 @@ fn with_kept(
             }
         }
     }
+    if pipeline_cache::refused(refusal) {
+        pipeline_cache::STATS.refusals_taken.fetch_add(1, Relaxed);
+        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)));
+    }
     // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
     let _admitted = turned_down.then(|| Gate::admit(dxil));
-    let made = create(None)?;
+    let made = create(None).inspect_err(|e| {
+        if e.code().0 == E_OUTOFMEMORY && ample() {
+            pipeline_cache::store_refusal(refusal);
+        }
+    })?;
     if pipeline_cache::enabled() {
         // SAFETY: a plain query on a live pipeline.
         if let Ok(blob) = unsafe { made.GetCachedBlob() } {
@@ -1203,7 +1235,7 @@ fn compile_graphics(
         let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
         graphics_key(&g, &shaders).ok().map(|(_, key)| key)
     };
-    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, key, move |d| {
+    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, key, key, move |d| {
         let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
         stream_pipeline(d, &root, &g, &shaders)
     })
@@ -1296,9 +1328,9 @@ unsafe fn derive_graphics(
 /// The host pipeline `compile` makes on `device`'s host device, its time added to the driver compiles and logged with
 /// its `programs` when slow ([`pipeline_stats::set_slow_compiles`]): on the `gpu.compile` pool when `on_pool`, where a refusal can no
 /// longer reach the title and is logged at `site` with `what` it compiles and counted, else now, a refusal returned.
-/// It starts once [`compile::admit`] lets its `dxil` bytes, unless the pipeline cache holds its compiled form under
-/// `key`: that one is the driver reading a blob back, not a compile, so the memory gate doesn't hold it behind large
-/// compiles.
+/// It starts once [`compile::admit`] lets its `dxil` bytes, unless the pipeline cache holds its compiled form or a
+/// refusal under `key`: the driver reading a blob back, or no driver call at all, so the memory gate doesn't hold it
+/// behind large compiles.
 #[allow(clippy::too_many_arguments)]
 fn compiled(
     device: &ComPtr<Device>,
@@ -1308,18 +1340,20 @@ fn compiled(
     programs: String,
     dxil: usize,
     key: Option<[u8; 16]>,
+    refusal: Option<[u8; 16]>,
     compile: impl FnOnce(&ID3D12Device) -> Result<ID3D12PipelineState, Refusal> + Send + 'static,
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
-    let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
+    let compiles = move || !key.is_some_and(|k| pipeline_cache::has(&k)) && !refusal.is_some_and(|k| pipeline_cache::refused(&k));
+    let admit = move || compiles().then(|| Gate::admit(dxil));
     if !on_pool {
         compile::job_at(Progress::MemoryGate);
         let _admitted = admit();
         compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
+    let gated = if compiles() { dxil } else { 0 };
     Ok(Pending::make_gated_next(gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
         compile::job_at(Progress::MemoryGate);
@@ -1880,6 +1914,52 @@ pub fn graphics() -> Vec<(&'static str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pipeline_the_driver_gave_up_compiling_isnt_compiled_again() {
+        let _one = pipeline_cache::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("xsemu-host-refusals-test-{}", std::process::id()));
+        pipeline_cache::set_folder(Some(dir.clone()), b"adapter, driver").unwrap();
+        let (gave_up, refused_otherwise) = (pipeline_cache::key(&[b"gave up"]), pipeline_cache::key(&[b"refused otherwise"]));
+        let calls = std::cell::Cell::new(0);
+        let refuse = |hr: Hresult| {
+            calls.set(calls.get() + 1);
+            Err(windows::core::Error::from_hresult(windows::core::HRESULT(hr)))
+        };
+        for placed in [&b"samplers placed one way"[..], b"samplers placed another way"] {
+            let e = with_kept(&pipeline_cache::key(&[placed]), &gave_up, 1, || true, |_| refuse(E_OUTOFMEMORY)).unwrap_err();
+            assert_eq!(e.code().0, E_OUTOFMEMORY);
+        }
+        assert_eq!(calls.get(), 1, "the second compile, its DXIL another run's, is answered by the kept refusal");
+        for _ in 0..2 {
+            assert!(with_kept(&refused_otherwise, &refused_otherwise, 1, || true, |_| refuse(E_INVALIDARG)).is_err());
+        }
+        assert_eq!(calls.get(), 3, "only a compile the driver gave up on is kept as a refusal");
+        let native = xsemu_shader::container::NativeProgram {
+            stage: HwStage::Cs,
+            wave: xsemu_shader::container::Wave::W32,
+            vgprs: 128,
+            sgprs: 8,
+            lds_bytes: 0,
+            layout: Vec::new(),
+            used: Default::default(),
+            io: StageIo::Cs(xsemu_shader::container::native::ComputeIo { rsrc2: 0, threads: [64, 1, 1] }),
+            code: vec![0xbf81_0000],
+        };
+        let under = |build: &str| refusal_key(&xsemu_shader::cache::key_built(build, &native, None, &[], &Known::default()));
+        assert!(with_kept(&under("an older build"), &under("an older build"), 1, || true, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert!(with_kept(&under("a newer build"), &under("a newer build"), 1, || true, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert_eq!(calls.get(), 5, "a refusal kept under one translator build doesn't answer another's compile");
+        let short = pipeline_cache::key(&[b"refused while memory was short"]);
+        for _ in 0..2 {
+            assert!(with_kept(&short, &short, 1, || false, |_| refuse(E_OUTOFMEMORY)).is_err());
+        }
+        assert_eq!(calls.get(), 7, "a refusal while the PC was short of memory isn't kept");
+        pipeline_cache::set_folder(None, &[]).unwrap();
+        assert!(with_kept(&gave_up, &gave_up, 1, || true, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert_eq!(calls.get(), 8, "with nothing kept, the driver is asked");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_build_says_what_it_reads_its_buffers_as() {

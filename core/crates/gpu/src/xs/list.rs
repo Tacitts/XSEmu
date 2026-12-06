@@ -40,7 +40,7 @@ use super::rootsig::TableSpan;
 use xsemu_shader::binding::{Bindings, CODE_ADDRESS_DWORD, ConstantTable, MAX_USER_SGPRS, UNRESOLVED};
 use xsemu_shader::binding::{KNOWN_RUNS, KnownRun};
 use xsemu_shader::container::native::{HwStage, RootParam};
-use xsemu_shader::translate::Known;
+use xsemu_shader::translate::{BufferPlace, Known};
 use xsemu_telemetry::Owner;
 use xsemu_telemetry::alloc::owner_scope;
 
@@ -563,6 +563,29 @@ impl Recorder {
         known
     }
 
+    /// Under `gpu.frame_diag_buffers_of`: the buffers a program of layout `layout` binds as the root arguments stand,
+    /// its V#s at `places` read from a shader-visible heap or else title memory (a loose table).
+    fn diag_ranges(&self, compute: bool, layout: &[RootParam], places: &[BufferPlace]) -> Vec<(u64, u64)> {
+        let _scope = owner_scope(Owner::Telemetry);
+        let r = self.lock();
+        let args = if compute { &r.roots.compute } else { &r.roots.graphics };
+        let bindless = &self.device.inner.bindless;
+        binder::buffer_ranges(layout, args, places, |at| bindless.heap_word(at).or_else(|| super::frame_diag::title_word(at)))
+    }
+
+    /// Copies the first bytes of each of `ranges` right after the call just recorded on `l`.
+    fn diag_buffers(&self, gpu: &ID3D12Device, l: &ID3D12GraphicsCommandList, ranges: Vec<(u64, u64)>) {
+        let _scope = owner_scope(Owner::Telemetry);
+        let bound = ranges
+            .into_iter()
+            .map(|(a, n)| {
+                let left = super::resource::buffer_at(a).map_or(n, |b| b.inner.desc.Width.saturating_sub(a - b.inner.address));
+                (a, n, super::commands::host_spans(self, a, super::frame_diag::buffer_bytes(n.min(left)), false))
+            })
+            .collect();
+        super::frame_diag::buffers(gpu, l, self as *const _ as usize, bound);
+    }
+
     /// `SetPipelineState` on a list that's recording.
     pub fn set_pipeline(&self, pipeline: ComPtr<PipelineState>) {
         let _scope = owner_scope(Owner::GpuObjects);
@@ -626,10 +649,19 @@ impl Recorder {
         let pso = &pipeline.inner;
         let _scope = owner_scope(Owner::GpuObjects);
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let (programs, host) = pso.bind(&|layout, found| self.known(true, pso, layout, found, &runs, &words))?;
+        let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
+        let (programs, host) = pso.bind(&|layout, found| {
+            if diag {
+                diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
+            }
+            self.known(true, pso, layout, found, &runs, &words)
+        })?;
         let Programs::Compute { program, threads } = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a graphics pipeline".into()));
         };
+        if diag {
+            diag_buffers.borrow_mut().extend(self.diag_ranges(true, &program.layout, &[]));
+        }
         let (user, mut bindings) = self
             .bind(true, &program.layout, HwStage::Cs, &program.heap_slots, &program.constant_tables, pso.table_spans())
             .map_err(|why| (E_NOTIMPL, why))?;
@@ -666,6 +698,12 @@ impl Recorder {
         let gpu = &self.device.inner.gpu.device;
         allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || issue(l, *threads));
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
+        if diag {
+            let mut ranges = diag_buffers.into_inner();
+            ranges.sort_unstable();
+            ranges.dedup();
+            self.diag_buffers(gpu, l, ranges);
+        }
         Ok(())
     }
 
@@ -703,7 +741,14 @@ impl Recorder {
         let Some(pipeline) = pipeline else { return Err((E_INVALIDARG, "no pipeline is set".into())) };
         let _scope = owner_scope(Owner::GpuObjects);
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let (programs, host) = pipeline.inner.bind(&|layout, found| self.known(false, &pipeline.inner, layout, found, &runs, &words))?;
+        let diag = super::frame_diag::wants_buffers(pipeline.inner.programs_named().iter().map(|p| p.id));
+        let diag_buffers = RefCell::new(Vec::new());
+        let (programs, host) = pipeline.inner.bind(&|layout, found| {
+            if diag {
+                diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
+            }
+            self.known(false, &pipeline.inner, layout, found, &runs, &words)
+        })?;
         let Programs::Graphics(stages) = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a compute pipeline".into()));
         };
@@ -713,6 +758,9 @@ impl Recorder {
         }
         let mut b0s = Vec::with_capacity(stages.len());
         let mut shared: Option<Bindings> = None;
+        for (_, program) in stages.iter().filter(|_| diag) {
+            diag_buffers.borrow_mut().extend(self.diag_ranges(false, &program.layout, &[]));
+        }
         for (stage, program) in stages.iter() {
             let (user, bindings) = self
                 .bind(false, &program.layout, hardware(*stage), &program.heap_slots, &program.constant_tables, pipeline.inner.table_spans())
@@ -789,6 +837,12 @@ impl Recorder {
             super::call_times::Shape::Draw
         });
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
+        if diag {
+            let mut ranges = diag_buffers.into_inner();
+            ranges.sort_unstable();
+            ranges.dedup();
+            self.diag_buffers(gpu, l, ranges);
+        }
         Ok(())
     }
 }

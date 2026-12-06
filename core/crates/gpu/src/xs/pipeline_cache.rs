@@ -4,8 +4,10 @@
 //! of having it compile the pipeline again. One file per pipeline, written once beside it and renamed into place, so a
 //! run that is stopped part way keeps every pipeline it finished. A file that doesn't read back, or whose digest doesn't
 //! match its bytes, is a miss; a blob the driver turns down anyway is compiled again and kept
-//! over the old one; a file that can't be written is counted, never an error. The driver's own caches are its own:
-//! this one lives in the run's sandbox. Plain Rust.
+//! over the old one; a file that can't be written is counted, never an error. A pipeline the driver gave up compiling
+//! (`E_OUTOFMEMORY`) is kept the same way, as a refusal, so it isn't compiled again on this adapter and driver: NVIDIA's
+//! compiler keeps much of the memory such a compile used. The driver's own caches are its own: this one lives in the
+//! run's sandbox. Plain Rust.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -14,6 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use xsemu_shader::dxil::md5::md5;
 
 const MAGIC: &[u8; 4] = b"XSC1";
+const REFUSED: &[u8; 4] = b"XSR1";
 
 pub struct Stats {
     /// Compiled pipelines read back, given to the driver and taken; given and turned down; and none kept.
@@ -25,6 +28,9 @@ pub struct Stats {
     pub unwritten: AtomicU64,
     /// The HRESULT the driver last turned a compiled pipeline down with.
     pub turned_down_with: AtomicU32,
+    /// Pipelines the driver gave up compiling, kept as refusals; and compiles a kept refusal answered.
+    pub refusals_kept: AtomicU64,
+    pub refusals_taken: AtomicU64,
 }
 
 pub static STATS: Stats = Stats {
@@ -34,6 +40,8 @@ pub static STATS: Stats = Stats {
     kept: AtomicU64::new(0),
     unwritten: AtomicU64::new(0),
     turned_down_with: AtomicU32::new(0),
+    refusals_kept: AtomicU64::new(0),
+    refusals_taken: AtomicU64::new(0),
 };
 
 static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -68,8 +76,16 @@ pub fn key(parts: &[&[u8]]) -> [u8; 16] {
 }
 
 fn path(key: &[u8; 16]) -> Option<PathBuf> {
+    named(key, "xpc")
+}
+
+fn refusal_path(key: &[u8; 16]) -> Option<PathBuf> {
+    named(key, "xpr")
+}
+
+fn named(key: &[u8; 16], extension: &str) -> Option<PathBuf> {
     let folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-    Some(folder.join(format!("{}.xpc", key.iter().map(|b| format!("{b:02x}")).collect::<String>())))
+    Some(folder.join(format!("{}.{extension}", key.iter().map(|b| format!("{b:02x}")).collect::<String>())))
 }
 
 fn encode(blob: &[u8]) -> Vec<u8> {
@@ -109,14 +125,31 @@ pub fn has(key: &[u8; 16]) -> bool {
 /// Keeps `blob` under `key`, if pipelines are kept.
 pub fn store(key: &[u8; 16], blob: &[u8]) {
     let Some(path) = path(key) else { return };
+    let counter = if write(&path, &encode(blob)) { &STATS.kept } else { &STATS.unwritten };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Whether the driver gave up compiling the pipeline under `key` before, on this adapter and driver.
+pub fn refused(key: &[u8; 16]) -> bool {
+    refusal_path(key).and_then(|p| std::fs::read(p).ok()).is_some_and(|f| f == REFUSED)
+}
+
+/// Keeps that the driver gave up compiling the pipeline under `key`, if pipelines are kept.
+pub fn store_refusal(key: &[u8; 16]) {
+    let Some(path) = refusal_path(key) else { return };
+    let counter = if write(&path, REFUSED) { &STATS.refusals_kept } else { &STATS.unwritten };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Writes `bytes` beside `path` and renames them into place; false if either fails.
+fn write(path: &std::path::Path, bytes: &[u8]) -> bool {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-    let written = std::fs::write(&tmp, encode(blob)).and_then(|()| std::fs::rename(&tmp, &path));
+    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    let counter = if written.is_ok() { &STATS.kept } else { &STATS.unwritten };
-    counter.fetch_add(1, Ordering::Relaxed);
+    written.is_ok()
 }
 
 /// What the cache did, or that it keeps nothing on the PC.
@@ -127,7 +160,7 @@ pub fn describe() -> String {
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     let s = &STATS;
     format!(
-        "{} read back and taken, {} turned down by the driver{}, {} not kept; {} kept, {} not written",
+        "{} read back and taken, {} turned down by the driver{}, {} not kept; {} kept, {} not written; {} refusals kept, {} compiles a kept refusal answered",
         get(&s.taken),
         get(&s.turned_down),
         match s.turned_down_with.load(Ordering::Relaxed) {
@@ -136,7 +169,9 @@ pub fn describe() -> String {
         },
         get(&s.missing),
         get(&s.kept),
-        get(&s.unwritten)
+        get(&s.unwritten),
+        get(&s.refusals_kept),
+        get(&s.refusals_taken)
     )
 }
 
@@ -176,8 +211,12 @@ mod tests {
         assert_eq!(load(&k).as_deref(), Some(&b"blob"[..]));
         assert_eq!(load(&key(&[b"other"])), None);
         assert!(has(&k) && !has(&key(&[b"other"])));
+        assert!(!refused(&k), "a kept form is no refusal");
+        store_refusal(&key(&[b"other"]));
+        assert!(refused(&key(&[b"other"])) && !has(&key(&[b"other"])), "a refusal is no kept form");
         set_folder(Some(dir.clone()), b"adapter, driver 2").unwrap();
         assert_ne!(key(&[b"pipeline"]), k, "another driver's forms are under other keys");
+        assert!(!refused(&key(&[b"other"])), "another driver's refusals are under other keys");
         set_folder(None, &[]).unwrap();
         assert_eq!(load(&k), None);
         std::fs::remove_dir_all(dir).unwrap();

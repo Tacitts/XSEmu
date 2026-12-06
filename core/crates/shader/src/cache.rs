@@ -270,7 +270,12 @@ pub fn translate(
 
 /// The key of `native`'s translation: the build, the stage's parameter links and fetched attributes, every field of
 /// `native` but its code, and its code.
-pub(crate) fn key(native: &NativeProgram, params: Option<&[(u8, u8)]>, attributes: &[Attribute], known: &Known) -> [u8; 16] {
+pub fn key(native: &NativeProgram, params: Option<&[(u8, u8)]>, attributes: &[Attribute], known: &Known) -> [u8; 16] {
+    key_built(BUILD, native, params, attributes, known)
+}
+
+/// [`key`] for the translator `build`: another build's key is another key.
+pub fn key_built(build: &str, native: &NativeProgram, params: Option<&[(u8, u8)]>, attributes: &[Attribute], known: &Known) -> [u8; 16] {
     let fields = NativeProgram {
         stage: native.stage,
         wave: native.wave,
@@ -283,7 +288,7 @@ pub(crate) fn key(native: &NativeProgram, params: Option<&[(u8, u8)]>, attribute
         code: Vec::new(),
     };
     let mut data = Vec::with_capacity(4 * native.code.len() + 256);
-    data.extend_from_slice(BUILD.as_bytes());
+    data.extend_from_slice(build.as_bytes());
     match params {
         Some(params) => {
             data.push(1);
@@ -481,6 +486,14 @@ mod tests {
 
     /// A wave32 compute program reading an image through a table at `s4` and sampling it with a static S# whose first
     /// word is `s0`.
+    #[test]
+    fn another_translator_build_keys_the_same_program_apart() {
+        let program = sampling(0);
+        let built = |build: &str| key_built(build, &program, None, &[], &Known::default());
+        assert_eq!(built(BUILD), key(&program, None, &[], &Known::default()));
+        assert_ne!(built("an older build"), built("a newer build"));
+    }
+
     fn sampling(s0: u32) -> NativeProgram {
         use crate::container::native::{ComputeIo, RootParam, RootType};
         use crate::container::{HwStage, StageIo, Wave};

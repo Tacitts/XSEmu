@@ -510,6 +510,11 @@ impl<T: Copy> AddressIndex<T> {
         })
     }
 
+    /// Every texture: its start, serial and resource, by start.
+    pub fn textures(&self) -> impl Iterator<Item = (u64, u64, T)> + '_ {
+        self.textures.iter().map(|(&(start, serial), &v)| (start, serial, v))
+    }
+
     /// The newest buffer holding `address`, or with `buffer` false the newest texture starting
     /// there, with its serial.
     pub fn find(&self, address: u64, buffer: bool) -> Option<(u64, T)> {
@@ -740,7 +745,7 @@ mod tests {
         const P: u64 = 1 << PAGE_SHIFT;
         let mut d = Directory::new(4);
         assert!(d.map(0, 4 * P, 10, 11, 0));
-        assert!(d.map(2 * P, 2 * P, 20, 21, 0), "another heap's views take two pages");
+        assert!(d.map(2 * P, 2 * P, 20, 21, 0), "another heap's views cover two pages");
         d.unmap_where(0, 4 * P, |srv| srv == 10);
         assert_eq!(d.lookup(0), Entry::UNMAPPED);
         assert_eq!(d.lookup(P), Entry::UNMAPPED);

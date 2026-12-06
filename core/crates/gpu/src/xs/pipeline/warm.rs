@@ -16,8 +16,8 @@ use xsemu_telemetry::alloc::owner_scope;
 use xsemu_shader::translate::Known;
 
 use super::{
-    Device, Refusal, Stage, StageRecipe, compute_key, compute_pipeline, drawn_by, graphics_key, graphics_root, host_root, stream_pipeline,
-    translated,
+    Device, Refusal, Stage, StageRecipe, compute_key, compute_pipeline, compute_refusal_key, drawn_by, graphics_key, graphics_root,
+    host_root, stream_pipeline, translated,
 };
 use crate::device::Gpu;
 use crate::xs::abi::Edition;
@@ -45,6 +45,8 @@ type Compile = Box<dyn FnOnce(&Device) -> Result<(), Refusal> + Send>;
 /// A pipeline translated, not yet compiled: its key in the pipeline cache and its DXIL bytes.
 pub struct Translated {
     pub key: [u8; 16],
+    /// The key a refusal of it is kept under.
+    pub refusal: [u8; 16],
     pub dxil: usize,
     compile: Compile,
 }
@@ -98,14 +100,15 @@ impl Warmer {
             record::Of::Compute { .. } => {
                 let dxil = translated(device, &programs[0], &known(0)).map_err(why)?.dxil;
                 let key = compute_key(&dxil);
+                let refusal = compute_refusal_key(&programs[0], &known(0));
                 let dxil_bytes = dxil.len();
                 let compile = Box::new(move |device: &Device| {
                     let root = host_root(device).map_err(|hr| (hr, "the host refused the compute root signature".to_string()))?;
-                    compute_pipeline(&device.gpu.device, &root, &dxil)
+                    compute_pipeline(&device.gpu.device, &root, &dxil, &refusal)
                         .map(drop)
                         .map_err(|e| (e.code().0, "the host refused the pipeline".into()))
                 });
-                Ok(Ok(Translated { key, dxil: dxil_bytes, compile }))
+                Ok(Ok(Translated { key, refusal, dxil: dxil_bytes, compile }))
             }
             record::Of::Graphics { g, stages, .. } => {
                 let mut dxil: Vec<(Stage, Arc<Vec<u8>>)> = Vec::new();
@@ -121,7 +124,7 @@ impl Warmer {
                     let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, d)| (*s, &d[..])).collect();
                     stream_pipeline(&device.gpu.device, &root, &g, &shaders).map(drop)
                 });
-                Ok(Ok(Translated { key, dxil: dxil_bytes, compile }))
+                Ok(Ok(Translated { key, refusal: key, dxil: dxil_bytes, compile }))
             }
         }
     }
@@ -131,6 +134,9 @@ impl Warmer {
     pub fn compile(&self, t: Translated, cancelled: &AtomicBool) -> Result<Built, String> {
         if pipeline_cache::has(&t.key) {
             return Ok(Built::Kept);
+        }
+        if pipeline_cache::refused(&t.refusal) {
+            return Err("the host gave up compiling it before, on this adapter and driver".into());
         }
         let Some(_admitted) = compile::admit_unless(t.dxil, || cancelled.load(Ordering::Relaxed)) else {
             return Ok(Built::Cancelled);

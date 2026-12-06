@@ -225,6 +225,31 @@ pub fn known(
     known
 }
 
+/// Under `gpu.frame_diag`: the title memory each root CBV, SRV or UAV of `layout` names (its first 256 bytes) and each
+/// V# at `places` covers, as `(base, bytes)`, read from where the root arguments put them now, whatever table holds it.
+pub fn buffer_ranges(layout: &[RootParam], args: &RootArgs, places: &[BufferPlace], read: impl Fn(u64) -> Option<u32>) -> Vec<(u64, u64)> {
+    let mut ranges = Vec::new();
+    for p in layout {
+        if let (RootType::Descriptor, &Arg::Address(a)) = (p.root, args.get(usize::from(p.slot)))
+            && a != 0
+        {
+            ranges.push((a, 256));
+        }
+    }
+    for &place in places {
+        let Some(p) = layout.get(place.param as usize) else { continue };
+        let (RootType::Table, &Arg::Table(table)) = (p.root, args.get(usize::from(p.slot))) else { continue };
+        let Some(at) = table.checked_add(u64::from(place.offset)) else { continue };
+        let word = |i: u64| read(at.checked_add(4 * i)?);
+        if let Some(range) = (|| KnownRun::range([word(0)?, word(1)?, word(2)?, word(3)?]))() {
+            ranges.push(range);
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    ranges
+}
+
 /// A guarded V# a known run was found for: its console heap address and the words the bind read there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Guarded {

@@ -607,7 +607,7 @@ mod resources {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
         const SITE: &str = "ID3D12Device::CreateCommittedResource/CreatePlacedResource (a depth target shaders also write: made without its UAV, whose reads and writes are lost)";
         let Some(d) = crate::xs::entry::tests::private_device() else { return };
-        let before = crate::xs::failures::count(SITE, crate::xs::com::E_NOTIMPL);
+        let before = crate::xs::failures::count_here(SITE, crate::xs::com::E_NOTIMPL);
         let desc = D3D12_RESOURCE_DESC {
             Format: DXGI_FORMAT(53),
             DepthOrArraySize: 6,
@@ -619,7 +619,7 @@ mod resources {
         let host = unsafe { super::host_resource(&depth).GetDesc() };
         assert!(host.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL));
         assert!(!host.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
-        assert_eq!(crate::xs::failures::count(SITE, crate::xs::com::E_NOTIMPL), before, "a shadow takes its writes");
+        assert_eq!(crate::xs::failures::count_here(SITE, crate::xs::com::E_NOTIMPL), before, "a shadow takes its writes");
         // SAFETY: the title's resource is ours.
         let res = &unsafe { crate::xs::com::downcast::<crate::xs::resource::Resource>(depth.as_raw()) }.unwrap().inner;
         assert!(res.depth_shadowed() && res.shadow().is_none(), "no shadow before a view or a move names it");
@@ -690,7 +690,7 @@ mod resources {
 
         let packed = D3D12_RESOURCE_DESC { Format: DXGI_FORMAT(44), DepthOrArraySize: 1, ..desc };
         let _stencil = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &packed, 0x10);
-        assert!(crate::xs::failures::count(SITE, crate::xs::com::E_NOTIMPL) > before, "depth and stencil in one texture");
+        assert!(crate::xs::failures::count_here(SITE, crate::xs::com::E_NOTIMPL) > before, "depth and stencil in one texture");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
@@ -760,7 +760,7 @@ mod resources {
             unsafe { copy(l.as_raw(), &dst, 0, 0, 0, &src, std::ptr::null()) };
         });
         assert!(
-            crate::xs::failures::count("ID3D12GraphicsCommandList::CopyTextureRegion", crate::xs::com::E_NOTIMPL) > 0,
+            crate::xs::failures::count_here("ID3D12GraphicsCommandList::CopyTextureRegion", crate::xs::com::E_NOTIMPL) > 0,
             "its bytes aren't the title's"
         );
 
@@ -2417,9 +2417,9 @@ mod resources {
             let _remapping = crate::xs::resource::remapping();
             dev.chunks.follow_raw(&dev.gpu.device, &dev.bindless, at, at + len);
         };
-        let refused = crate::xs::failures::count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL);
+        let refused = crate::xs::failures::count_here(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL);
         raw_view(base + 0x100, 2 * PIECE as u64 - 0x200);
-        if crate::xs::failures::count(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL) > refused {
+        if crate::xs::failures::count_here(crate::xs::resource::RAW_PAGE_SITE, crate::xs::com::E_NOTIMPL) > refused {
             skip("this host's D3D12 cannot open a section as a heap");
         } else {
             assert!(crate::xs::resource::buffer_at(base + 0x100).is_none(), "no resource behind the view");
@@ -2696,7 +2696,7 @@ mod resources {
             // A texture copy's footprint or a query resolve that crosses from the first run into the second fails by
             // name and is counted. A buffer view that does is read by address, page by page, and fails nothing.
             use crate::xs::com::E_NOTIMPL;
-            use crate::xs::failures::count;
+            use crate::xs::failures::count_here as count;
             const VIEW: &str =
                 "ID3D12Device::CreateShaderResourceView/CreateUnorderedAccessView (a buffer view across runs of title memory)";
             const COPY: &str = "ID3D12GraphicsCommandList::CopyTextureRegion (a footprint across runs of title memory)";
@@ -3587,7 +3587,7 @@ mod bindless {
     #[test]
     fn a_slot_the_pool_was_full_for_takes_the_next_pair_given_back() {
         use crate::xs::com::E_OUTOFMEMORY;
-        use crate::xs::failures::count;
+        use crate::xs::failures::count_here as count;
         use crate::xs::heaps::NULL_PAIR;
         const FULL: &str = "ID3D12Device::CreateShaderResourceView/CreateUnorderedAccessView (the host descriptor pool is full)";
         let Some(d) = crate::xs::entry::tests::private_device() else { return };
@@ -3706,7 +3706,7 @@ mod bindless {
     #[test]
     fn a_loose_resource_table_is_in_the_directory_until_its_allocator_is_reset() {
         use crate::xs::bindless::Entry;
-        use crate::xs::failures::count;
+        use crate::xs::failures::count_here as count;
         use crate::xs::rootsig::TableSpan;
         const SITE: &str = "a loose descriptor table's pages in the GPU address directory";
         let Some(d) = title_device() else { return };
@@ -4390,6 +4390,24 @@ mod device_family {
         assert_eq!(size, Some(0x10000));
         assert!(mapped_before, "the new chunk's pages are in the directory");
         assert!(mapped_after, "and stay there once the released allocation's chunk goes");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
+    /// Title memory the host can't open as a heap, an allocation partly reserved or with a page of another protection,
+    /// is refused before the host is asked, so the host reports no error.
+    #[test]
+    fn an_allocation_not_committed_and_writable_throughout_is_refused_before_the_host_is_asked() {
+        use xsemu_memory::{Protect, Region};
+        use xsemu_telemetry::Owner;
+        let Some(_d) = title_device() else { return };
+        let dev = &crate::xs::entry::device().unwrap().inner;
+        let mut partly = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        partly.commit(0, 0x1_1000, Protect::ReadWrite).unwrap();
+        assert!(dev.chunks.open(&dev.gpu.device, &dev.bindless, partly.base(), 8).is_err(), "partly reserved");
+        let mut mixed = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        mixed.commit(0, 0x20000, Protect::ReadWrite).unwrap();
+        mixed.protect(0x1_0000, 0x1000, Protect::Read).unwrap();
+        assert!(dev.chunks.open(&dev.gpu.device, &dev.bindless, mixed.base(), 8).is_err(), "a read-only page");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
@@ -5912,7 +5930,7 @@ mod compute {
     /// sync mirrors its slots or takes its stale ones while it runs.
     #[test]
     fn a_uav_clear_writes_its_values_through_the_view() {
-        use crate::xs::failures::count;
+        use crate::xs::failures::count_here as count;
         let Some(d) = crate::xs::entry::tests::private_device() else { return };
         let memory = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &buffer_uav(512), 0x8);
         let back = committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(512), 0x400);
@@ -6043,7 +6061,7 @@ mod compute {
     /// as a heap.
     fn clear_raw_view(memory: u64, bytes: u64) -> bool {
         use crate::xs::device::{Device, PlacedRaw};
-        use crate::xs::failures::count;
+        use crate::xs::failures::count_here as count;
         use crate::xs::views::UavDesc;
         let Some(d) = crate::xs::entry::tests::private_device() else { return false };
         let (_heap, first) = descriptor_heap(&d, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1);
@@ -6063,7 +6081,7 @@ mod compute {
         assert!(crate::xs::resource::buffer_at(memory).is_none(), "no resource behind the view");
         let pages = bytes.div_ceil(0x1_0000) as usize;
         assert_eq!(device.inner.chunks.raw_census(), (pages, pages), "its raw pages, held by no resource");
-        let cleared = crate::xs::failures::count("ClearUnorderedAccessViewUint", crate::xs::com::E_NOTIMPL);
+        let cleared = crate::xs::failures::count_here("ClearUnorderedAccessViewUint", crate::xs::com::E_NOTIMPL);
         run(&d, DIRECT, |l| {
             let raw = l.as_raw();
             let clear: unsafe extern "system" fn(
@@ -6078,7 +6096,7 @@ mod compute {
             // SAFETY: the method's shape; the view's CPU handle is its slot, as a console heap's is.
             unsafe { clear(raw, first, first, std::ptr::null_mut(), &[0x5566_7788, 0, 0, 0], 0, std::ptr::null()) };
         });
-        assert_eq!(crate::xs::failures::count("ClearUnorderedAccessViewUint", crate::xs::com::E_NOTIMPL), cleared, "the clear ran");
+        assert_eq!(crate::xs::failures::count_here("ClearUnorderedAccessViewUint", crate::xs::com::E_NOTIMPL), cleared, "the clear ran");
         crate::xs::entry::tests::assert_no_debug_errors();
         true
     }
@@ -6344,7 +6362,7 @@ mod compute {
     /// title wrote in the heap `SetDescriptorHeaps` set; with no heap set, the dispatch fails by name and is dropped.
     #[test]
     fn a_translated_pipeline_reads_images_through_the_resource_heap() {
-        use crate::xs::failures::count;
+        use crate::xs::failures::count_here as count;
         let Some(d) = title_device() else { return };
         if let Some(lacks) = host_lacks() {
             super::skip(&format!("the host can't run translated programs ({lacks})"));
@@ -6626,7 +6644,7 @@ mod compute {
     /// dispatch failing by name.
     #[test]
     fn a_translated_pipeline_reads_images_through_a_table_in_title_memory() {
-        use crate::xs::failures::count;
+        use crate::xs::failures::count_here as count;
         use crate::xs::rootsig::{Body, Param, Range, RootSig, V1_1};
         let Some(d) = title_device() else { return };
         if let Some(lacks) = host_lacks() {
@@ -7036,7 +7054,7 @@ mod graphics {
             }
             .is_ok()
                 && options.DepthBoundsTestSupported.as_bool();
-            let logged = crate::xs::failures::count("ID3D12GraphicsCommandList::OMSetDepthBoundsX", super::super::com::E_NOTIMPL);
+            let logged = crate::xs::failures::count_here("ID3D12GraphicsCommandList::OMSetDepthBoundsX", super::super::com::E_NOTIMPL);
             assert!(!tested || logged == 0, "a host with the test gets the range, not a failure");
             transition(l, &rt, 0x4, 0x800);
             #[repr(C)]
@@ -7202,7 +7220,7 @@ mod graphics {
         use super::resources::{DIRECT, buffer, committed, map, rtv_heap, run, target, transition};
         use crate::xs::com::{ComPtr, E_NOTIMPL};
         use crate::xs::device::Device;
-        use crate::xs::failures::count;
+        use crate::xs::failures::count_here as count;
         use crate::xs::pipeline::PipelineState;
         use xsemu_shader::container::native::{RootParam, RootType};
 
