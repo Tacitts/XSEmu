@@ -132,7 +132,14 @@ impl Warmer {
     /// Compiles `t` unless the pipeline cache holds its compiled form or a refusal of it. With `wait`, it starts once
     /// the compile memory gate ([`compile::admit`]) lets it, unless `cancelled` is set by then; without, `t` comes back
     /// (`Ok(Err(t))`) when the gate won't let it start now ([`compile::try_admit`]), for the caller to take other work.
-    pub fn compile(&self, t: Translated, cancelled: &AtomicBool, wait: bool) -> Result<Result<Built, Translated>, String> {
+    /// `running` is called with its DXIL bytes as the driver compile starts, and what it returns is held until it ends.
+    pub fn compile<G>(
+        &self,
+        t: Translated,
+        cancelled: &AtomicBool,
+        wait: bool,
+        running: impl FnOnce(usize) -> G,
+    ) -> Result<Result<Built, Translated>, String> {
         if pipeline_cache::has(&t.key) {
             return Ok(Ok(Built::Kept));
         }
@@ -146,6 +153,7 @@ impl Warmer {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(Ok(Built::Cancelled));
         }
+        let _running = running(t.dxil);
         let started = Instant::now();
         (t.compile)(&self.device.inner).map_err(|(hr, why)| format!("{why} ({hr:#010x})"))?;
         Ok(Ok(Built::Compiled { ms: started.elapsed().as_secs_f64() * 1e3, dxil: t.dxil }))

@@ -37,10 +37,33 @@ pub struct Counts {
     pub kept: AtomicU64,
     pub same: AtomicU64,
     pub rays_off: AtomicU64,
+    /// Driver compiles running, past the compile memory gate, and those of them of at least `GIANT_DXIL` bytes.
     pub in_flight: AtomicU64,
     pub giants: AtomicU64,
     /// Milliseconds the driver compiles took, summed over the threads.
     pub compile_ms: AtomicU64,
+}
+
+#[cfg(windows)]
+impl Counts {
+    /// Counts a driver compile of `dxil` bytes in flight until the guard drops.
+    fn running(&self, dxil: usize) -> Running<'_> {
+        let giant = u64::from(dxil >= GIANT_DXIL);
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+        self.giants.fetch_add(giant, Ordering::Relaxed);
+        Running(self, giant)
+    }
+}
+
+#[cfg(windows)]
+struct Running<'a>(&'a Counts, u64);
+
+#[cfg(windows)]
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+        self.0.giants.fetch_sub(self.1, Ordering::Relaxed);
+    }
 }
 
 fn get(n: &AtomicU64) -> u64 {
@@ -276,15 +299,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
             );
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
-                let compile = |t: Translated, wait: bool| {
-                    let giant = t.dxil >= GIANT_DXIL;
-                    counts.in_flight.fetch_add(1, Ordering::Relaxed);
-                    counts.giants.fetch_add(u64::from(giant), Ordering::Relaxed);
-                    let built = warmer.compile(t, &cancel, wait);
-                    counts.giants.fetch_sub(u64::from(giant), Ordering::Relaxed);
-                    counts.in_flight.fetch_sub(1, Ordering::Relaxed);
-                    built
-                };
+                let compile = |t: Translated, wait: bool| warmer.compile(t, &cancel, wait, |dxil| counts.running(dxil));
                 let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
                 let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
                     Err(why) => Some(Err(why)),
