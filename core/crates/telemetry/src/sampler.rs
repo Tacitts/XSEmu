@@ -158,6 +158,7 @@ impl Snapshot {
                     self.unattributed_share(domain) * 100.0
                 )
             })
+            .chain(crate::sites::line())
             .collect()
     }
 }

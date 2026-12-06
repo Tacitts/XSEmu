@@ -115,6 +115,12 @@ pub enum Need {
     Blocking,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The waits [`Pending::get`] made on this thread: what a test reads, since the totals count every test's.
+    static WAITS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// A value made on the pool, or already made.
 pub struct Pending<T>(Arc<Slot<T>>);
 
@@ -269,6 +275,8 @@ impl<T: Send + Sync + 'static> Pending<T> {
         let started = Instant::now();
         let v = self.0.value.wait();
         STATS.waits.add(started.elapsed());
+        #[cfg(test)]
+        WAITS_HERE.with(|n| n.set(n.get() + 1));
         v
     }
 
@@ -1115,10 +1123,10 @@ mod tests {
         let s = seen.clone();
         made.then(move |&v| s.store(v, Ordering::SeqCst));
         assert_eq!(seen.load(Ordering::SeqCst), 0, "not made yet");
-        let waits = STATS.waits.count.load(Ordering::Relaxed);
+        let waits = WAITS_HERE.with(std::cell::Cell::get);
         go.send(()).unwrap();
         assert_eq!(*made.get(), 42);
-        assert!(STATS.waits.count.load(Ordering::Relaxed) <= waits + 1);
+        assert!(WAITS_HERE.with(std::cell::Cell::get) <= waits + 1, "one wait at most");
         while seen.load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }

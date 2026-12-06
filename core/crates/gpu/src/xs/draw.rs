@@ -755,7 +755,8 @@ unsafe extern "system" fn execute_indirect(
         });
         (a, c)
     };
-    let recorded = if guard.is_some() { rec.record_lifted(copying) } else { rec.record(copying) };
+    let gather = super::call_times::Kind::Gather;
+    let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
     let Some(((a, a_at), (c, c_at))) = recorded else {
         return;
     };

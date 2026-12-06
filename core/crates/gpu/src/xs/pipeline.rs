@@ -546,9 +546,10 @@ fn built_for(shape: &[Known]) -> String {
     }
 }
 
-/// The program `s` runs as `gpu.time_calls` names it, with its `dxil` bytes and VGPRs.
+/// The program `s` runs as `gpu.time_calls` names it, with its `dxil` bytes and VGPRs, which `gpu.time_calls` keeps.
 fn compiled_program(s: &StageRecipe, dxil: usize) -> String {
     let p = super::call_times::Program::of(&s.native.code);
+    super::call_times::built(p, dxil, u32::from(s.native.vgprs));
     format!("{:016x}/{} ({} KiB of DXIL, {} VGPRs)", p.id, p.dwords, dxil.div_ceil(1024), s.native.vgprs)
 }
 

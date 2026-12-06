@@ -15,6 +15,7 @@ mod arguments;
 mod barrier;
 pub mod binder;
 pub mod bindless;
+pub mod binds;
 pub mod call_times;
 pub mod capture;
 pub mod clamp;
