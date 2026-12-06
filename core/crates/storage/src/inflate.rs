@@ -56,6 +56,23 @@ pub fn zlib(src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
     })
 }
 
+/// As [`zlib`], but inflated into memory of its own and copied to `dst` only once its checksum matches: what the
+/// inflater reads back of what it wrote is then its own, whatever else writes `dst` meanwhile. `dst` is untouched on a
+/// failure.
+pub fn zlib_apart(src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
+    let mut own = Vec::new();
+    {
+        let _scope = owner_scope(Owner::Storage);
+        if own.try_reserve_exact(dst.len()).is_err() {
+            return Err(error::ZLIB_PARITY_FAIL);
+        }
+        own.resize(dst.len(), 0);
+    }
+    let n = zlib(src, &mut own)?;
+    dst[..n].copy_from_slice(&own[..n]);
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +101,20 @@ mod tests {
         assert_eq!(out[..5_000], other[..]);
         assert_eq!(zlib(&a, &mut out), Ok(20_000));
         assert_eq!(out, data());
+    }
+
+    #[test]
+    fn a_stream_inflated_apart_lands_whole_and_a_failed_one_leaves_the_destination() {
+        let packed = compress_to_vec_zlib(&data(), 6);
+        let mut out = vec![0xA5; 20_000];
+        assert_eq!(zlib_apart(&packed, &mut out), Ok(20_000));
+        assert_eq!(out, data());
+        let mut sum = packed.clone();
+        let last = sum.len() - 1;
+        sum[last] ^= 1;
+        let mut out = vec![0xA5; 20_000];
+        assert_eq!(zlib_apart(&sum, &mut out), Err(error::ZLIB_PARITY_FAIL));
+        assert!(out.iter().all(|&b| b == 0xA5), "untouched");
     }
 
     #[test]

@@ -693,17 +693,8 @@ fn failed(mut job: Job, f: Failure, read: u64) {
 /// meanwhile fails the checksum though the stream is whole; this tells the two apart in the log. A stream that fails
 /// again on its own has bad bytes, which a read again may not ([`Failure::passes`]).
 fn inflate_again(job: &Job, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
-    let mut own = Vec::new();
-    {
-        let _scope = owner_scope(Owner::Storage);
-        if own.try_reserve_exact(dst.len()).is_err() {
-            return Err(error::ZLIB_PARITY_FAIL);
-        }
-        own.resize(dst.len(), 0);
-    }
-    match timed_inflate(src, &mut own) {
+    match inflate::zlib_apart(src, dst) {
         Ok(n) => {
-            dst[..n].copy_from_slice(&own[..n]);
             eprintln!(
                 "xsemu-core: DirectStorage: {} inflated with a checksum that didn't match, then whole into memory of its own: \
                  its destination changed while it was inflated",
