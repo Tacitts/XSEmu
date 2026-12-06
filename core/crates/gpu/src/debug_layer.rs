@@ -20,6 +20,14 @@ pub fn enable() -> Result<(), String> {
     Ok(())
 }
 
+/// Scratch lever (`XSEMU_LEVER_DEBUG`): the title device's info queue, for warm-up's refusals.
+pub static LEVER: std::sync::OnceLock<Info> = std::sync::OnceLock::new();
+
+/// The lever's messages since the last call, if it is on.
+pub fn lever_take() -> Vec<String> {
+    LEVER.get().map(Info::take).unwrap_or_default()
+}
+
 /// A device's info queue, keeping only errors and corruption.
 pub struct Info(Mutex<ID3D12InfoQueue>);
 

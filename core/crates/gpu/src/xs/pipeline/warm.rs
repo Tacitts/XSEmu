@@ -104,9 +104,11 @@ impl Warmer {
                 let dxil_bytes = dxil.len();
                 let compile = Box::new(move |device: &Device| {
                     let root = host_root(device).map_err(|hr| (hr, "the host refused the compute root signature".to_string()))?;
-                    compute_pipeline(&device.gpu.device, &root, &dxil, &refusal)
-                        .map(drop)
-                        .map_err(|e| (e.code().0, "the host refused the pipeline".into()))
+                    let started = std::time::Instant::now();
+                    compute_pipeline(&device.gpu.device, &root, &dxil, &refusal).map(drop).map_err(|e| {
+                        let said = crate::debug_layer::lever_take().join(" | ");
+                        (e.code().0, format!("the host refused the pipeline ({dxil_bytes} B of DXIL, {:.1} s) {said}", started.elapsed().as_secs_f64()))
+                    })
                 });
                 Ok(Ok(Translated { key, refusal, dxil: dxil_bytes, compile }))
             }
@@ -122,7 +124,11 @@ impl Warmer {
                 let compile = Box::new(move |device: &Device| {
                     let root = graphics_root(device).map_err(|hr| (hr, "the host refused the graphics root signature".to_string()))?;
                     let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, d)| (*s, &d[..])).collect();
-                    stream_pipeline(&device.gpu.device, &root, &g, &shaders).map(drop)
+                    let started = std::time::Instant::now();
+                    stream_pipeline(&device.gpu.device, &root, &g, &shaders).map(drop).map_err(|(hr, why)| {
+                        let said = crate::debug_layer::lever_take().join(" | ");
+                        (hr, format!("{why} ({dxil_bytes} B of DXIL, {:.1} s) {said}", started.elapsed().as_secs_f64()))
+                    })
                 });
                 Ok(Ok(Translated { key, refusal: key, dxil: dxil_bytes, compile }))
             }

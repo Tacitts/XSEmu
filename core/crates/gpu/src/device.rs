@@ -115,10 +115,19 @@ impl GpuProbe for Gpu {
 }
 
 fn create_device(adapter: &IDXGIAdapter1) -> Result<ID3D12Device> {
+    let lever = std::env::var_os("XSEMU_LEVER_DEBUG").is_some();
+    if lever && let Err(e) = crate::debug_layer::enable() {
+        eprintln!("xsemu-core: lever: {e}");
+    }
     let mut device: Option<ID3D12Device> = None;
     // SAFETY: a valid adapter and out pointer.
     unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, &mut device)? };
-    device.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+    let device = device.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    if lever && device.cast::<windows::Win32::Graphics::Direct3D12::ID3D12InfoQueue>().is_ok() {
+        let _ = crate::debug_layer::LEVER.set(crate::debug_layer::Info::new(&device));
+        eprintln!("xsemu-core: lever: debug layer on");
+    }
+    Ok(device)
 }
 
 fn info(desc: &DXGI_ADAPTER_DESC1) -> AdapterInfo {
