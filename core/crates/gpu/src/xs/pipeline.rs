@@ -16,7 +16,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -150,8 +150,8 @@ struct Stages {
     built: Mutex<Vec<(Shape, StagesOnce)>>,
 }
 
-/// One shape's build of a pipeline's stages, made once.
-type StagesOnce = Arc<OnceLock<Result<BuiltStages, Refusal>>>;
+/// One shape's build of a pipeline's stages, made once: what they bind, and their DXIL while a compile holds it.
+type StagesOnce = Arc<OnceLock<Result<(Arc<[(Stage, Bound)]>, Vec<(Stage, Weak<Vec<u8>>)>), Refusal>>>;
 
 /// What the stages bind, and each one's DXIL for the host pipelines compiled from them.
 type BuiltStages = (Arc<[(Stage, Bound)]>, Vec<(Stage, Arc<Vec<u8>>)>);
@@ -162,7 +162,8 @@ impl Stages {
     }
 
     /// The stages translated for `shape` and placed on `device`, the first time any pipeline running them is built
-    /// for it.
+    /// for it. Their DXIL is kept only while a compile holds it: a later compile once it's gone translates them again,
+    /// which the translation cache answers.
     fn built(&self, device: &Device, shape: &[Known]) -> Result<BuiltStages, Refusal> {
         let once = {
             let mut built = self.built.lock().unwrap_or_else(|e| e.into_inner());
@@ -175,7 +176,8 @@ impl Stages {
                 }
             }
         };
-        once.get_or_init(|| {
+        let mut fresh = None;
+        let kept = once.get_or_init(|| {
             let mut programs = Vec::new();
             let mut refusals: Vec<Refusal> = Vec::new();
             for (k, (stage, s)) in self.programs.iter().enumerate() {
@@ -188,11 +190,25 @@ impl Stages {
             if let Some(&(hr, _)) = refusals.first() {
                 return Err((hr, refusals.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join("; ")));
             }
-            let dxil = programs.iter_mut().map(|(s, p)| (*s, std::mem::take(&mut p.dxil))).collect();
+            let dxil: Vec<(Stage, Arc<Vec<u8>>)> = programs.iter_mut().map(|(s, p)| (*s, std::mem::take(&mut p.dxil))).collect();
             let stages = programs.into_iter().map(|(s, p)| Ok((s, bound(device, p)?))).collect::<Result<Vec<_>, Refusal>>()?;
-            Ok((stages.into(), dxil))
-        })
-        .clone()
+            let held = dxil.iter().map(|(s, d)| (*s, Arc::downgrade(d))).collect();
+            fresh = Some(dxil);
+            Ok((stages.into(), held))
+        });
+        let (stages, held) = kept.as_ref().map_err(Clone::clone)?;
+        if let Some(dxil) = fresh {
+            return Ok((stages.clone(), dxil));
+        }
+        if let Some(dxil) = held.iter().map(|(s, d)| d.upgrade().map(|d| (*s, d))).collect::<Option<Vec<_>>>() {
+            return Ok((stages.clone(), dxil));
+        }
+        STATS.dxil_again.fetch_add(1, Ordering::Relaxed);
+        let mut dxil = Vec::new();
+        for (k, (stage, s)) in self.programs.iter().enumerate() {
+            dxil.push((*stage, translated(device, s, shape.get(k).unwrap_or(&Known::default()))?.dxil));
+        }
+        Ok((stages.clone(), dxil))
     }
 }
 

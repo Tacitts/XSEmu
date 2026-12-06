@@ -76,6 +76,8 @@ pub struct Stats {
     /// which took its build that reads each V# as it runs.
     pub shapes: AtomicU64,
     pub past_shapes: AtomicU64,
+    /// Compiles of a graphics pipeline's stages after their DXIL was let go, which translated them again.
+    pub dxil_again: AtomicU64,
     /// Pipelines whose programs trace rays, built as nothing while `gpu.raytracing` is off, and the draws and
     /// dispatches that bound one and were skipped.
     pub rays_off: AtomicU64,
@@ -99,6 +101,7 @@ pub static STATS: Stats = Stats {
     asked: AtomicU64::new(0),
     shapes: AtomicU64::new(0),
     past_shapes: AtomicU64::new(0),
+    dxil_again: AtomicU64::new(0),
     rays_off: AtomicU64::new(0),
     rays_skipped: AtomicU64::new(0),
 };
@@ -224,10 +227,11 @@ pub fn status() -> Vec<String> {
             s.rays_skipped.load(Ordering::Relaxed)
         ),
         format!(
-            "pipelines: builds asked {}; for the V# words bound {}; binds past a pipeline's last shape {}",
+            "pipelines: builds asked {}; for the V# words bound {}; binds past a pipeline's last shape {}; stages translated again for a compile after their DXIL was let go {}",
             s.asked.load(Ordering::Relaxed),
             s.shapes.load(Ordering::Relaxed),
-            s.past_shapes.load(Ordering::Relaxed)
+            s.past_shapes.load(Ordering::Relaxed),
+            s.dxil_again.load(Ordering::Relaxed)
         ),
         format!("pipelines: translation cache {}", xsemu_shader::cache::describe()),
         format!("pipelines: compiled-pipeline cache {}", super::pipeline_cache::describe()),
