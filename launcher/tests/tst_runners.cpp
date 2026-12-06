@@ -282,7 +282,7 @@ void TestRunners::initTestCase()
                                                                    {QStringLiteral("sha256"), QString(64, QLatin1Char('a'))},
                                                                    {QStringLiteral("url"), QUrl::fromLocalFile(m_zip).toString()},
                                                                    {QStringLiteral("executable"), QStringLiteral("native/engine")}});
-    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "sandbar", "darner", "victory-lite", "fixture-archive", "fixture-archive-wrong-hash", "fixture-replaced"})
+    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "larp-community", "sandbar", "darner", "victory-lite", "fixture-archive", "fixture-archive-wrong-hash", "fixture-replaced"})
         feed.insert(QLatin1String(id), QJsonObject{{QStringLiteral("keep"), true}});
     feed.insert(QStringLiteral("fixture-source"), QJsonObject{{QStringLiteral("commit"), m_commit.isEmpty() ? QString(40, QLatin1Char('0')) : m_commit},
                                                                {QStringLiteral("repo"), QUrl::fromLocalFile(repo).toString()},
@@ -333,7 +333,7 @@ void TestRunners::aRunnerOnAForgeIsFetchedFromIt()
 void TestRunners::curatedList()
 {
     // the catalog's runners, in its order, then the install tests' fixtures from the saved list
-    const QStringList catalogIds{QStringLiteral("larp"), QStringLiteral("larp-amd"), QStringLiteral("larp-gimzzy"),
+    const QStringList catalogIds{QStringLiteral("larp"), QStringLiteral("larp-amd"), QStringLiteral("larp-gimzzy"), QStringLiteral("larp-community"),
                                  QStringLiteral("sandbar"), QStringLiteral("darner"), QStringLiteral("victory-lite")};
     const QStringList fixtureIds{QStringLiteral("fixture-release"), QStringLiteral("fixture-wrong-hash"), QStringLiteral("fixture-source"),
                                  QStringLiteral("fixture-remotes"), QStringLiteral("fixture-archive"), QStringLiteral("fixture-archive-wrong-hash"),

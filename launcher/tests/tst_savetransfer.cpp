@@ -89,10 +89,10 @@ private slots:
             if (target.format)
                 ++usable;
         }
-        // every runner has a VIctory-lineage profile (VIctory-SandBar and VIctory-LITE among them); Darner names its
-        // profile DARNER_DATA_DIR and the larp builds LARP_DATA_DIR
-        QCOMPARE(usable, 6);
-        QCOMPARE(targets.size(), 6);
+        // every curated runner declares its save root (VICTORY_DATA_DIR, Darner's DARNER_DATA_DIR, the larp
+        // builds' LARP_DATA_DIR), so each one is a usable save location
+        QCOMPARE(usable, targets.size());
+        QCOMPARE(targets.size(), curated.size());
         QVERIFY(!QDir(temp.filePath(QStringLiteral("runners"))).exists());
 
         // the Cores 0.3.0 shipped are sources only, and only where their save folders exist
