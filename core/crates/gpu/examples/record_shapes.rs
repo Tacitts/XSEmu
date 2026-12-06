@@ -99,4 +99,54 @@ fn main() {
     let progs_a: BTreeSet<_> = pa.iter().map(|(d, _)| d.clone()).collect();
     let new_programs = pb.iter().filter(|(d, _)| !progs_a.contains(d)).count();
     println!("B pipelines not in A: {new} of {}; of them with programs A never bound together: {new_programs}", pb.len());
+    let cats: Vec<(&str, Box<dyn Fn(&Known) -> String>)> = vec![
+        ("images_common", Box::new(|k: &Known| format!("{}", k.images_common))),
+        ("images_apart", Box::new(|k: &Known| format!("{}", k.images_apart))),
+        ("word3 places", Box::new(|k: &Known| format!("{:?}", k.buffer_word3.iter().map(|(p, _)| p).collect::<Vec<_>>()))),
+        ("guarded", Box::new(|k: &Known| format!("{:?}", k.buffer_guarded))),
+        ("word3 values", Box::new(|k: &Known| format!("{:?}", k.buffer_word3))),
+        ("image classes", Box::new(|k: &Known| format!("{:?} {:?}", k.image_classes, k.image_guarded))),
+        ("table runs places", Box::new(|k: &Known| format!("{:?}", k.table_runs.iter().map(|(p, _)| p).collect::<Vec<_>>()))),
+        ("buffer runs places", Box::new(|k: &Known| format!("{:?}", k.buffer_runs.iter().map(|(p, _)| p).collect::<Vec<_>>()))),
+        ("run indices", Box::new(|k: &Known| format!("{:?} {:?}", k.table_runs, k.buffer_runs))),
+    ];
+    let mut by_cat: BTreeMap<String, usize> = BTreeMap::new();
+    let mut a_by_of: HashMap<String, Vec<&Vec<Known>>> = HashMap::new();
+    for p in &a.pipelines {
+        a_by_of.entry(format!("{:?}", p.of)).or_default().push(&p.shape);
+    }
+    for p in &b.pipelines {
+        let key = format!("{:?}", p.of);
+        let Some(shapes) = a_by_of.get(&key) else {
+            *by_cat.entry("a pipeline A never recorded".into()).or_default() += 1;
+            continue;
+        };
+        if shapes.iter().any(|s| **s == p.shape) {
+            continue;
+        }
+        let first = |s: &Vec<Known>| {
+            for (name, f) in &cats {
+                let ours: Vec<String> = p.shape.iter().map(|k| f(k)).collect();
+                let theirs: Vec<String> = s.iter().map(|k| f(k)).collect();
+                if s.is_empty() || p.shape.is_empty() {
+                    return "an empty shape on one side".to_string();
+                }
+                if ours != theirs {
+                    return name.to_string();
+                }
+            }
+            "same".to_string()
+        };
+        let best = shapes.iter().map(|s| first(s)).min_by_key(|c| cats.iter().position(|(n, _)| n == c).map_or(0, |i| cats.len() - i)).unwrap();
+        *by_cat.entry(best).or_default() += 1;
+    }
+    println!("B pipelines whose shape A never recorded, by the first field (in this order) that differs from A's closest: {by_cat:?}");
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for vs in wb.values().filter(|v| v.len() > 1) {
+        let zero = vs.contains(&0);
+        *kinds.entry(if zero { "one of them 0 (a null V#)".into() } else { format!("{} non-zero values", vs.len()) }).or_default() += 1;
+    }
+    println!("places within B with several word3 values: {kinds:?}");
+    let empty = b.pipelines.iter().filter(|p| p.shape.is_empty()).count();
+    println!("B pipelines recorded with no shape: {empty}");
 }
