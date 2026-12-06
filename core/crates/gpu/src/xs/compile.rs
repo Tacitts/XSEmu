@@ -226,6 +226,28 @@ pub enum Need {
     Blocking,
 }
 
+/// Where a job waits in a pool's queue: a [`Need`], or past [`Need::Blocking`] one level for each depth a call that
+/// feeds the present ([`super::feeds`]) is at, the nearest highest ([`Level::feeds`]). The pool runs the highest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Level(u8);
+
+/// The levels of a pool's queue.
+const LEVELS: usize = Need::Blocking as usize + 2 + super::feeds::DEEPEST as usize;
+
+impl Level {
+    /// A job a draw or dispatch writing what feeds the present `depth` passes back waits for: ahead of every
+    /// [`Need`], nearer first.
+    pub fn feeds(depth: u8) -> Level {
+        Level(Need::Blocking as u8 + 1 + super::feeds::DEEPEST - depth.min(super::feeds::DEEPEST))
+    }
+}
+
+impl From<Need> for Level {
+    fn from(need: Need) -> Level {
+        Level(need as u8)
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The waits [`Pending::get`] made on this thread: what a test reads, since the totals count every test's.
@@ -260,12 +282,12 @@ struct Slot<T> {
 }
 
 impl<T> Slot<T> {
-    fn new(value: OnceLock<T>, lane: Lane, need: Need) -> Self {
+    fn new(value: OnceLock<T>, lane: Lane, need: Level) -> Self {
         Slot {
             value,
             lane,
             then: Mutex::new(Vec::new()),
-            need: AtomicU8::new(need as u8),
+            need: AtomicU8::new(need.0),
             wanted: Arc::default(),
             progress: Arc::default(),
             gave_up: AtomicBool::new(false),
@@ -280,7 +302,7 @@ impl<T> Slot<T> {
 
 impl<T: Send + Sync + 'static> Pending<T> {
     pub fn ready(value: T) -> Self {
-        Pending(Arc::new(Slot::new(OnceLock::from(value), Lane::Compile, Need::Blocking)))
+        Pending(Arc::new(Slot::new(OnceLock::from(value), Lane::Compile, Need::Blocking.into())))
     }
 
     /// `make`'s value, made on the pool as `need`s it, or now when compiles don't run there or the pool can't start.
@@ -305,7 +327,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
     /// only while memory holds it ([`room`]), and leaves it queued meanwhile, its threads taking the jobs behind it, so a
     /// held compile never parks a thread. The job's own [`admit`] then lets it start at once.
     pub fn make_gated(need: Need, dxil: usize, make: impl FnOnce() -> T + Send + 'static) -> Self {
-        Self::make_sized(is_async(), Lane::Compile, need, dxil, make)
+        Self::make_sized(is_async(), Lane::Compile, need.into(), dxil, make)
     }
 
     /// As [`Pending::make_gated`], for the driver compile a job on the pool comes to once it knows its DXIL (a build
@@ -319,22 +341,17 @@ impl<T: Send + Sync + 'static> Pending<T> {
     fn make_gated_next_with(on_pool: bool, dxil: usize, make: impl FnOnce() -> T + Send + 'static) -> Self {
         match RUNNING_JOB.with(|j| j.borrow().clone()) {
             Some(wanted) if NEED.get() != 0 => {
-                let need = match need_at(NEED.get()) {
-                    n if n == Need::Blocking as u8 => Need::Blocking,
-                    n if n == Need::Bound as u8 => Need::Bound,
-                    _ => Need::Ahead,
-                };
-                Self::make_queued(on_pool, Lane::Compile, need, dxil, Some(wanted), make)
+                Self::make_queued(on_pool, Lane::Compile, Level(need_at(NEED.get())), dxil, Some(wanted), make)
             }
-            _ => Self::make_sized(on_pool, Lane::Compile, Need::Ahead, dxil, make),
+            _ => Self::make_sized(on_pool, Lane::Compile, Need::Ahead.into(), dxil, make),
         }
     }
 
-    fn make_on(on_pool: bool, lane: Lane, need: Need, make: impl FnOnce() -> T + Send + 'static) -> Self {
-        Self::make_sized(on_pool, lane, need, 0, make)
+    fn make_on(on_pool: bool, lane: Lane, need: impl Into<Level>, make: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self::make_sized(on_pool, lane, need.into(), 0, make)
     }
 
-    fn make_sized(on_pool: bool, lane: Lane, need: Need, dxil: usize, make: impl FnOnce() -> T + Send + 'static) -> Self {
+    fn make_sized(on_pool: bool, lane: Lane, need: Level, dxil: usize, make: impl FnOnce() -> T + Send + 'static) -> Self {
         Self::make_queued(on_pool, lane, need, dxil, None, make)
     }
 
@@ -342,7 +359,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
     fn make_queued(
         on_pool: bool,
         lane: Lane,
-        need: Need,
+        need: Level,
         dxil: usize,
         wanted: Option<Arc<AtomicU32>>,
         make: impl FnOnce() -> T + Send + 'static,
@@ -391,7 +408,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
         if let Some(v) = self.0.value.get() {
             return v;
         }
-        self.need(Need::Blocking);
+        self.need(Need::Blocking.into());
         let started = Instant::now();
         let v = self.0.value.wait();
         STATS.waits.add(started.elapsed());
@@ -408,20 +425,24 @@ impl<T: Send + Sync + 'static> Pending<T> {
     /// The value, waiting for it as [`Pending::get`] does up to `limit`, or without a limit for `None`, and no longer
     /// than what is left of the frame's wait budget ([`set_wait_budget`]). `None` while it isn't made and the wait ran
     /// out, its job first in the pool's queue all the same. Once a wait ran out its own `limit` rather than the budget,
-    /// none waits for it again: from then on it answers as [`Pending::try_get`], at once.
-    pub fn get_within(&self, limit: Option<Duration>) -> Option<&T> {
-        self.get_within_budget(limit, &BUDGET)
+    /// none waits for it again: from then on it answers as [`Pending::try_get`], at once. Its job is needed at `level`
+    /// at least ([`Need::Blocking`], or [`Level::feeds`]), however the wait goes.
+    pub fn get_within(&self, limit: Option<Duration>, level: Level) -> Option<&T> {
+        self.get_within_budget(limit, level, &BUDGET)
     }
 
-    fn get_within_budget(&self, limit: Option<Duration>, budget: &Budget) -> Option<&T> {
-        let Some(limit) = limit else { return Some(self.get()) };
+    fn get_within_budget(&self, limit: Option<Duration>, level: Level, budget: &Budget) -> Option<&T> {
+        let Some(limit) = limit else {
+            self.need(level);
+            return Some(self.get());
+        };
         if let Some(v) = self.0.value.get() {
             return Some(v);
         }
+        self.need(level.max(Need::Blocking.into()));
         if self.0.gave_up.load(Ordering::Relaxed) {
             return self.try_get();
         }
-        self.need(Need::Blocking);
         let (allowed, frame) = budget.reserve(limit);
         if allowed.is_zero() {
             budget.spent();
@@ -462,14 +483,14 @@ impl<T: Send + Sync + 'static> Pending<T> {
             if self.0.wanted.load(Ordering::Relaxed) != now {
                 self.0.wanted.store(now, Ordering::Relaxed);
             }
-            self.need(Need::Bound);
+            self.need(Need::Bound.into());
         }
         value
     }
 
     /// Moves the job behind the others needed as much, if it is still waiting and was needed less.
-    fn need(&self, need: Need) {
-        if self.0.need.fetch_max(need as u8, Ordering::Relaxed) < need as u8
+    fn need(&self, need: Level) {
+        if self.0.need.fetch_max(need.0, Ordering::Relaxed) < need.0
             && let Some(pool) = pool_of(self.0.lane)
         {
             pool.promote(self.0.id(), need);
@@ -651,8 +672,8 @@ struct Pool {
 
 #[derive(Default)]
 struct Queue {
-    /// The jobs waiting by [`Need`], each in the order they came.
-    jobs: [VecDeque<Queued>; 3],
+    /// The jobs waiting by [`Level`], each in the order they came.
+    jobs: [VecDeque<Queued>; LEVELS],
     /// Threads running the pool, and how many should: one past it stops after its job.
     threads: usize,
     target: usize,
@@ -703,13 +724,14 @@ impl Pool {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn submit(&self, id: usize, need: Need, large: bool, first: bool, wanted: Arc<AtomicU32>, job: Job) {
+    fn submit(&self, id: usize, need: impl Into<Level>, large: bool, first: bool, wanted: Arc<AtomicU32>, job: Job) {
         let queued = Queued { id, large, wanted, job };
+        let need = usize::from(need.into().0).min(LEVELS - 1);
         let mut q = self.lock();
         if first {
-            q.jobs[need as usize].push_front(queued);
+            q.jobs[need].push_front(queued);
         } else {
-            q.jobs[need as usize].push_back(queued);
+            q.jobs[need].push_back(queued);
         }
         drop(q);
         self.ready.notify_one();
@@ -717,9 +739,9 @@ impl Pool {
 
     /// Moves the job of slot `id` behind the jobs needed as much as `need`, if it is still waiting as one needed
     /// less.
-    fn promote(&self, id: usize, need: Need) {
+    fn promote(&self, id: usize, need: impl Into<Level>) {
         let mut q = self.lock();
-        let (lower, higher) = q.jobs.split_at_mut(need as usize);
+        let (lower, higher) = q.jobs.split_at_mut(usize::from(need.into().0).min(LEVELS - 1));
         for jobs in lower {
             if let Some(i) = jobs.iter().position(|q| q.id == id)
                 && let Some(job) = jobs.remove(i)
@@ -1192,27 +1214,29 @@ fn pool_of(lane: Lane) -> Option<&'static Pool> {
     }
 }
 
-/// The pool's threads, how many run a job, and the jobs waiting by [`Need`] (`Need as usize`); before it starts, the
-/// threads it would start and nothing else.
-pub fn load() -> (usize, usize, [usize; 3]) {
+/// The pool's threads, how many run a job, and the jobs waiting by [`Need`] (`Need as usize`), then those for calls that
+/// feed the present ([`Level::feeds`]); before it starts, the threads it would start and nothing else.
+pub fn load() -> (usize, usize, [usize; 4]) {
     match POOL.get() {
         Some(Some(pool)) => {
             let q = pool.lock();
-            (q.threads.min(q.target), pool.busy.load(Ordering::Relaxed), q.jobs.each_ref().map(VecDeque::len))
+            let n = q.jobs.each_ref().map(VecDeque::len);
+            let feeding = n[Need::Blocking as usize + 1..].iter().sum();
+            (q.threads.min(q.target), pool.busy.load(Ordering::Relaxed), [n[0], n[1], n[2], feeding])
         }
-        _ => (threads(), 0, [0; 3]),
+        _ => (threads(), 0, [0; 4]),
     }
 }
 
 /// The pool as the overlay and the stop notes say it: its size and where that comes from, its threads busy and the
 /// jobs waiting.
 pub fn describe() -> String {
-    let (threads, busy, [ahead, bound, blocking]) = load();
+    let (threads, busy, [ahead, bound, blocking, feeding]) = load();
     let size = match CONFIGURED.load(Ordering::Relaxed) {
         0 => format!("{} hardware less {RESERVE}", hardware_threads()),
         _ => "gpu.compile_threads".to_string(),
     };
-    let queued = ahead + bound + blocking;
+    let queued = ahead + bound + blocking + feeding;
     let analysis = match ANALYSIS.get() {
         Some(Some(pool)) => {
             let q = pool.lock();
@@ -1228,7 +1252,7 @@ pub fn describe() -> String {
     let times = HELD.load(Ordering::Relaxed);
     let times = if times > 0 { format!("; large compiles held back for memory {times} times") } else { String::new() };
     format!(
-        "{threads} threads ({size}), {busy} busy; {queued} queued: {blocking} a draw waits on, {bound} bound, {ahead} made ahead{analysis}; {}{times}",
+        "{threads} threads ({size}), {busy} busy; {queued} queued: {feeding} for what feeds the present, {blocking} a draw waits on, {bound} bound, {ahead} made ahead{analysis}; {}{times}",
         gate()
     )
 }
@@ -1592,20 +1616,20 @@ mod tests {
         let pending = Pending::make_with(true, Need::Ahead, move || gate.lock().unwrap().recv().unwrap());
         let gave_up = STATS.gave_up.load(Ordering::Relaxed);
         let started = Instant::now();
-        assert!(pending.get_within(Some(Duration::from_millis(30))).is_none());
+        assert!(pending.get_within(Some(Duration::from_millis(30)), Need::Blocking.into()).is_none());
         assert!(started.elapsed() >= Duration::from_millis(30), "waited its limit");
         assert_eq!(pending.0.need.load(Ordering::Relaxed), Need::Blocking as u8, "its job still first");
         assert!(STATS.gave_up.load(Ordering::Relaxed) > gave_up, "counted");
         let again = Instant::now();
-        assert!(pending.get_within(Some(Duration::from_secs(10))).is_none());
+        assert!(pending.get_within(Some(Duration::from_secs(10)), Need::Blocking.into()).is_none());
         assert!(again.elapsed() < Duration::from_secs(5), "not waited for again");
         go.send(()).unwrap();
         while pending.try_get().is_none() {
             std::thread::yield_now();
         }
-        assert!(pending.get_within(Some(Duration::from_millis(30))).is_some(), "made: answered");
+        assert!(pending.get_within(Some(Duration::from_millis(30)), Need::Blocking.into()).is_some(), "made: answered");
         let quick = Pending::make_with(true, Need::Ahead, || 7);
-        assert_eq!(quick.get_within(Some(Duration::from_secs(10))), Some(&7), "made within the limit: waited for");
+        assert_eq!(quick.get_within(Some(Duration::from_secs(10)), Need::Blocking.into()), Some(&7), "made within the limit: waited for");
     }
 
     #[test]
@@ -1616,19 +1640,19 @@ mod tests {
         let pending = Pending::make_with(true, Need::Ahead, move || gate.lock().unwrap().recv().unwrap());
         let limit = Some(Duration::from_secs(10));
         let started = Instant::now();
-        assert!(pending.get_within_budget(limit, &budget).is_none());
+        assert!(pending.get_within_budget(limit, Need::Blocking.into(), &budget).is_none());
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(25) && waited < Duration::from_secs(5), "waited the budget, not the limit: {waited:?}");
         assert_eq!(pending.0.need.load(Ordering::Relaxed), Need::Blocking as u8, "its job first all the same");
         assert!(!pending.0.gave_up.load(Ordering::Relaxed), "a spent budget doesn't give up on the pipeline");
         assert!(budget.spent.load(Ordering::Relaxed));
         let again = Instant::now();
-        assert!(pending.get_within_budget(limit, &budget).is_none());
+        assert!(pending.get_within_budget(limit, Need::Blocking.into(), &budget).is_none());
         assert!(again.elapsed() < Duration::from_millis(20), "the frame's budget is spent: skipped at once");
         budget.renew();
         assert_eq!(budget.left(), Some(Duration::from_millis(25)), "the next frame's whole");
         go.send(()).unwrap();
-        assert!(pending.get_within_budget(limit, &budget).is_some(), "waited for within it");
+        assert!(pending.get_within_budget(limit, Need::Blocking.into(), &budget).is_some(), "waited for within it");
         assert!(Budget::new(0).left().is_none(), "0: no budget");
     }
 
@@ -1764,6 +1788,71 @@ mod tests {
         pool.promote(6, Need::Bound);
         drain(&pool);
         assert_eq!(*ran.lock().unwrap(), [6, 4, 2, 5, 1, 3], "a job is never moved down, and each moves behind its peers");
+    }
+
+    #[test]
+    fn jobs_for_what_feeds_the_present_run_before_every_other_nearest_first_and_a_newly_marked_one_moves_up() {
+        let pool = Pool::new("gpu.test");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let levels = [
+            (1, Level::from(Need::Blocking)),
+            (2, Need::Bound.into()),
+            (3, Level::feeds(2)),
+            (4, Level::feeds(0)),
+            (5, Need::Blocking.into()),
+            (6, Need::Ahead.into()),
+            (7, Level::feeds(super::super::feeds::DEEPEST + 3)),
+        ];
+        for (id, level) in levels {
+            let ran = ran.clone();
+            pool.submit(id, level, false, false, Arc::default(), Box::new(move || ran.lock().unwrap().push(id)));
+        }
+        pool.promote(5, Level::feeds(1));
+        pool.promote(4, Need::Blocking);
+        drain(&pool);
+        assert_eq!(*ran.lock().unwrap(), [4, 5, 3, 7, 1, 2, 6], "nearest first, a newly marked job moved up, none moved down");
+        assert!(Level::feeds(0) > Level::feeds(1) && Level::feeds(super::super::feeds::DEEPEST) > Need::Blocking.into());
+    }
+
+    #[test]
+    fn a_large_job_feeding_the_present_held_for_memory_holds_back_no_small_one() {
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let job = |name: &'static str| -> Job {
+            let ran = ran.clone();
+            Box::new(move || ran.lock().unwrap().push(name))
+        };
+        let mut q = Queue::default();
+        q.jobs[Level::feeds(0).0 as usize].push_back(queued(1, true, 0, job("large, feeds 0")));
+        q.jobs[Level::feeds(1).0 as usize].push_back(queued(2, false, 0, job("small, feeds 1")));
+        q.jobs[Need::Blocking as usize].push_back(queued(3, false, 0, job("small, blocking")));
+        while let Some((job, large)) = q.next(|| false) {
+            assert!(!large);
+            job();
+        }
+        assert_eq!(*ran.lock().unwrap(), ["small, feeds 1", "small, blocking"]);
+        let (job, large) = q.next(|| true).expect("room now");
+        assert!(large);
+        job();
+        assert_eq!(ran.lock().unwrap().last(), Some(&"large, feeds 0"));
+    }
+
+    #[test]
+    fn a_wait_for_a_call_that_feeds_the_present_raises_its_job_to_that_level_and_no_wait_lowers_it() {
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let pending = Pending::make_with(true, Need::Ahead, move || gate.lock().unwrap().recv().unwrap());
+        let budget = Budget::new(0);
+        assert!(pending.get_within_budget(Some(Duration::from_millis(2)), Level::feeds(1), &budget).is_none());
+        assert_eq!(pending.0.need.load(Ordering::Relaxed), Level::feeds(1).0);
+        assert!(pending.get_within_budget(Some(Duration::from_millis(2)), Level::feeds(0), &budget).is_none());
+        assert_eq!(pending.0.need.load(Ordering::Relaxed), Level::feeds(0).0, "raised again though its wait gave up");
+        assert!(pending.get_within_budget(Some(Duration::from_millis(2)), Need::Blocking.into(), &budget).is_none());
+        assert_eq!(pending.try_get(), None);
+        assert_eq!(pending.0.need.load(Ordering::Relaxed), Level::feeds(0).0, "never lowered");
+        go.send(()).unwrap();
+        while pending.try_get().is_none() {
+            std::thread::yield_now();
+        }
     }
 
     #[test]
