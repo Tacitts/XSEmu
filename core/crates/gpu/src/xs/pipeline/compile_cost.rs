@@ -106,7 +106,7 @@ fn cost(device: &Device, file: &[u8]) -> Result<Cost, String> {
             let dxil = &program.dxil;
             let root = host_root(device).map_err(|hr| format!("the root signature: {hr:#x}"))?;
             let t = Instant::now();
-            compute_pipeline(host, &root, dxil, &compute_refusal_key(&s)).map_err(|e| format!("the host refused it: {e}"))?;
+            compute_pipeline(host, &root, dxil, &compute_refusal_key(&s, &known)).map_err(|e| format!("the host refused it: {e}"))?;
             let ms = t.elapsed().as_secs_f64() * 1e3;
             Ok((ms, vec![("compute", dxil.len())]))
         }

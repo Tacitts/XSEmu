@@ -918,7 +918,7 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             let site = "ID3D12Device::CreateComputePipelineState (its compile)";
             let programs = format!("compute {}, built for {}", compiled_program(program_recipe, dxil.len()), built_for(shape));
             let key = Some(compute_key(&dxil));
-            let refusal = compute_refusal_key(program_recipe);
+            let refusal = compute_refusal_key(program_recipe, shape.first().unwrap_or(&Known::default()));
             let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, Some(refusal), move |d| {
                 compute_pipeline(d, &root, &dxil, &refusal).map_err(|e| (e.code().0, refused))
             })?;
@@ -1006,12 +1006,17 @@ fn compute_key(dxil: &[u8]) -> [u8; 16] {
     pipeline_cache::key(&[b"compute", dxil])
 }
 
-/// The pipeline cache's key of a refusal of the compute pipeline translated from `s`, for any V# words it is built for:
-/// the key of its translation without them. Not the DXIL's, which holds the static samplers' slots, placed in the order
-/// a run came to them, and the words a build is for, which change how the program reads its buffers, not how large it is.
-fn compute_refusal_key(s: &StageRecipe) -> [u8; 16] {
-    let program = xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, &Known::default());
-    pipeline_cache::key(&[b"compute refusal", &program])
+/// The pipeline cache's key of a refusal of the compute pipeline translated from `s` for `known`: its translation's key,
+/// which holds the program, the V# words the build is for and the translator build (`XSEMU_SHADER_BUILD`), with the
+/// adapter and driver, so a translator that makes other DXIL of it asks the driver again. Not the DXIL's, which holds
+/// the static samplers' slots, placed in the order a run came to them.
+fn compute_refusal_key(s: &StageRecipe, known: &Known) -> [u8; 16] {
+    refusal_key(&xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, known))
+}
+
+/// The refusal key of the compute build whose translation key is `program`.
+fn refusal_key(program: &[u8; 16]) -> [u8; 16] {
+    pipeline_cache::key(&[b"compute refusal", program])
 }
 
 /// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one;
@@ -1075,8 +1080,9 @@ impl Drop for Gate {
 
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
 /// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
-/// a kept one). A pipeline compiled here is kept under `key`; one the driver gave up compiling is kept as a refusal
-/// under `refusal`, which answers the next compile with that key without asking the driver.
+/// a kept one). A pipeline compiled here is kept under `key`. One the driver gave up compiling while the PC had memory
+/// to spare ([`compile::memory_ample`]) is kept as a refusal under `refusal`, which answers the next compile with that
+/// key, when no compiled form is kept, without asking the driver.
 fn with_kept(
     key: &[u8; 16],
     refusal: &[u8; 16],
@@ -1084,10 +1090,6 @@ fn with_kept(
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use std::sync::atomic::Ordering::Relaxed;
-    if pipeline_cache::refused(refusal) {
-        pipeline_cache::STATS.refusals_taken.fetch_add(1, Relaxed);
-        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)));
-    }
     let mut turned_down = false;
     if let Some(blob) = pipeline_cache::load(key) {
         match create(Some(&blob)) {
@@ -1102,10 +1104,14 @@ fn with_kept(
             }
         }
     }
+    if pipeline_cache::refused(refusal) {
+        pipeline_cache::STATS.refusals_taken.fetch_add(1, Relaxed);
+        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)));
+    }
     // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
     let _admitted = turned_down.then(|| Gate::admit(dxil));
     let made = create(None).inspect_err(|e| {
-        if e.code().0 == E_OUTOFMEMORY {
+        if e.code().0 == E_OUTOFMEMORY && compile::memory_ample() {
             pipeline_cache::store_refusal(refusal);
         }
     })?;
@@ -1921,9 +1927,24 @@ mod tests {
             assert!(with_kept(&refused_otherwise, &refused_otherwise, 1, |_| refuse(E_INVALIDARG)).is_err());
         }
         assert_eq!(calls.get(), 3, "only a compile the driver gave up on is kept as a refusal");
+        let native = xsemu_shader::container::NativeProgram {
+            stage: HwStage::Cs,
+            wave: xsemu_shader::container::Wave::W32,
+            vgprs: 128,
+            sgprs: 8,
+            lds_bytes: 0,
+            layout: Vec::new(),
+            used: Default::default(),
+            io: StageIo::Cs(xsemu_shader::container::native::ComputeIo { rsrc2: 0, threads: [64, 1, 1] }),
+            code: vec![0xbf81_0000],
+        };
+        let under = |build: &str| refusal_key(&xsemu_shader::cache::key_built(build, &native, None, &[], &Known::default()));
+        assert!(with_kept(&under("an older build"), &under("an older build"), 1, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert!(with_kept(&under("a newer build"), &under("a newer build"), 1, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert_eq!(calls.get(), 5, "a refusal kept under one translator build doesn't answer another's compile");
         pipeline_cache::set_folder(None, &[]).unwrap();
         assert!(with_kept(&gave_up, &gave_up, 1, |_| refuse(E_OUTOFMEMORY)).is_err());
-        assert_eq!(calls.get(), 4, "with nothing kept, the driver is asked");
+        assert_eq!(calls.get(), 6, "with nothing kept, the driver is asked");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -730,6 +730,16 @@ fn large_may_start(running: usize) -> bool {
         && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, running))
 }
 
+/// Whether the PC's available memory, read now, holds [`MEMORY_FLOOR`] and one more [`LARGE_PEAK`]: a driver that gives
+/// up on a compile with that much free ran out of its own room, not the PC's.
+#[cfg(windows)]
+pub fn memory_ample() -> bool {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: dwLength is set.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() && m.ullAvailPhys >= MEMORY_FLOOR + LARGE_PEAK
+}
+
 /// Whether `available` bytes, less [`MEMORY_FLOOR`], hold the peak of each of `running` large compiles and one more.
 /// Part of what the running ones hold is already gone from `available`, so this errs low; one always runs.
 fn room(available: u64, running: usize) -> bool {
