@@ -199,6 +199,40 @@ fn main() {
         let builds: usize = per.values().map(|s| s.len()).sum();
         println!("B {name}: {} pipelines, {builds} builds, {} beyond one per pipeline", per.len(), builds - per.len());
     }
+    // the variant lookup in first-bind order, a null V# served by any variant equal elsewhere (runs exact)
+    let serves = |v: &Vec<Known>, s: &Vec<Known>| {
+        v.len() == s.len()
+            && v.iter().zip(s).all(|(v, s)| {
+                let nulls: Vec<_> = s.buffer_word3.iter().filter(|(_, w)| *w == 0).map(|(p, _)| *p).collect();
+                let vw: Vec<_> = v.buffer_word3.iter().filter(|(p, _)| !nulls.contains(p)).collect();
+                let sw: Vec<_> = s.buffer_word3.iter().filter(|(_, w)| *w != 0).collect();
+                let vg: Vec<_> = v.buffer_guarded.iter().filter(|p| !nulls.contains(p)).collect();
+                let sg: Vec<_> = s.buffer_guarded.iter().filter(|p| !nulls.contains(p)).collect();
+                vw == sw
+                    && vg == sg
+                    && v.buffer_runs == s.buffer_runs
+                    && v.table_runs == s.table_runs
+                    && v.image_classes == s.image_classes
+                    && v.image_guarded == s.image_guarded
+                    && v.images_apart == s.images_apart
+                    && v.images_common == s.images_common
+            })
+    };
+    let mut vars: HashMap<String, Vec<Vec<Known>>> = HashMap::new();
+    let (mut exact, mut built) = (0usize, 0usize);
+    let mut seen: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for p in &b.pipelines {
+        let key = format!("{:?}", p.of);
+        if seen.entry(key.clone()).or_default().insert(format!("{:?}", p.shape)) {
+            exact += 1;
+        }
+        let vs = vars.entry(key).or_default();
+        if !vs.iter().any(|v| serves(v, &p.shape)) {
+            vs.push(p.shape.iter().map(|k| strip(k, false)).collect());
+            built += 1;
+        }
+    }
+    println!("B variant lookup in bind order: {exact} builds as now, {built} with a null V# served by any variant equal elsewhere (runs exact), {} pipelines", vars.len());
     let empty = b.pipelines.iter().filter(|p| p.shape.is_empty()).count();
     println!("B pipelines recorded with no shape: {empty}");
 }
