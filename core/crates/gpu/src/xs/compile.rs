@@ -85,6 +85,7 @@ pub const COMPILING: super::com::Hresult = 0x8000_000a_u32 as i32;
 
 static WAIT_DISPATCHES: AtomicU32 = AtomicU32::new(512);
 static WAIT_LIMIT_MS: AtomicU32 = AtomicU32::new(100);
+static BUDGET: Budget = Budget::new(0);
 
 /// Under [`skips`], dispatches of compute programs of at most `dwords` dwords of console code wait for their pipeline
 /// rather than being skipped (`gpu.wait_small_dispatches`), 0 none: a title's small compute passes clear, reset and
@@ -104,6 +105,86 @@ pub fn waits_for_dispatch(dwords: usize) -> bool {
 /// driver compile stuck behind the large ones must not hold the title's thread until the title's own watchdog fires.
 pub fn set_wait_limit(ms: u32) {
     WAIT_LIMIT_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Under [`set_wait_limit`], how long the draws and dispatches that wait for their pipelines may wait in all between two
+/// presents (`gpu.wait_budget_ms`, 8 by default), 0 for no budget. Once a frame's is spent, they are skipped like the
+/// rest, their jobs still first, so a burst of new pipelines that must be waited for fills in over a few frames without
+/// stalling the title.
+pub fn set_wait_budget(ms: u32) {
+    BUDGET.set(ms.saturating_mul(1000));
+}
+
+/// The title presented a frame: the next one has the whole wait budget.
+pub fn new_frame() {
+    BUDGET.renew();
+}
+
+/// The time the waits for pipelines may take between two presents. A wait reserves its share before it starts and
+/// settles it when it ends, so waits on several threads at once share one frame's, and one that spans a present is
+/// settled against its own frame, never the next.
+struct Budget {
+    /// A frame's, in microseconds; 0 for no budget.
+    per_frame_us: AtomicU32,
+    /// The frame (counted from presents) and what is left of its budget, in microseconds: below 0 once a wait overran.
+    frame: Mutex<(u64, i64)>,
+    /// Whether this frame's ran out, counted once a frame.
+    spent: AtomicBool,
+}
+
+impl Budget {
+    const fn new(us: u32) -> Budget {
+        Budget { per_frame_us: AtomicU32::new(us), frame: Mutex::new((0, us as i64)), spent: AtomicBool::new(false) }
+    }
+
+    fn set(&self, us: u32) {
+        self.per_frame_us.store(us, Ordering::Relaxed);
+        self.renew();
+    }
+
+    fn renew(&self) {
+        let mut f = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        *f = (f.0 + 1, i64::from(self.per_frame_us.load(Ordering::Relaxed)));
+        self.spent.store(false, Ordering::Relaxed);
+    }
+
+    /// What is left of it; `None` without one.
+    #[cfg(test)]
+    fn left(&self) -> Option<Duration> {
+        (self.per_frame_us.load(Ordering::Relaxed) != 0)
+            .then(|| Duration::from_micros(self.frame.lock().unwrap_or_else(|e| e.into_inner()).1.max(0) as u64))
+    }
+
+    /// Takes up to `limit` of what is left for a wait: how long it may wait and the frame it is charged to; the whole
+    /// `limit` and no frame without a budget.
+    fn reserve(&self, limit: Duration) -> (Duration, Option<u64>) {
+        if self.per_frame_us.load(Ordering::Relaxed) == 0 {
+            return (limit, None);
+        }
+        let mut f = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        let take = (f.1.max(0) as u64).min(limit.as_micros() as u64);
+        f.1 -= take as i64;
+        (Duration::from_micros(take), Some(f.0))
+    }
+
+    /// A wait `reserved` for `frame` took `waited`: gives back what it didn't use, or charges what it overran, if its
+    /// frame is still the current one.
+    fn settle(&self, frame: Option<u64>, reserved: Duration, waited: Duration) {
+        let Some(frame) = frame else { return };
+        let mut f = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        if f.0 == frame {
+            f.1 += reserved.as_micros() as i64 - waited.as_micros() as i64;
+        }
+    }
+
+    /// A wait was cut short or skipped because it is spent: counted, and the frame once.
+    fn spent(&self) {
+        super::activity::add(super::activity::Count::SkippedForBudget, 1);
+        if !self.spent.swap(true, Ordering::Relaxed) {
+            STATS.budget_spent.fetch_add(1, Ordering::Relaxed);
+            super::activity::add(super::activity::Count::WaitBudgetSpent, 1);
+        }
+    }
 }
 
 /// How long a draw or dispatch waits for each step of its pipeline under [`set_wait_limit`]; `None` without a limit.
@@ -317,10 +398,15 @@ impl<T: Send + Sync + 'static> Pending<T> {
         self.0.value.get()
     }
 
-    /// The value, waiting up to `limit` for it as [`Pending::get`] does, or without a limit for `None`. `None` once a
-    /// wait for it ran out, this one or an earlier one, its job still first in the pool's queue: from then on it answers
-    /// as [`Pending::try_get`], at once.
+    /// The value, waiting for it as [`Pending::get`] does up to `limit`, or without a limit for `None`, and no longer
+    /// than what is left of the frame's wait budget ([`set_wait_budget`]). `None` while it isn't made and the wait ran
+    /// out, its job first in the pool's queue all the same. Once a wait ran out its own `limit` rather than the budget,
+    /// none waits for it again: from then on it answers as [`Pending::try_get`], at once.
     pub fn get_within(&self, limit: Option<Duration>) -> Option<&T> {
+        self.get_within_budget(limit, &BUDGET)
+    }
+
+    fn get_within_budget(&self, limit: Option<Duration>, budget: &Budget) -> Option<&T> {
         let Some(limit) = limit else { return Some(self.get()) };
         if let Some(v) = self.0.value.get() {
             return Some(v);
@@ -329,20 +415,32 @@ impl<T: Send + Sync + 'static> Pending<T> {
             return self.try_get();
         }
         self.need(Need::Blocking);
+        let (allowed, frame) = budget.reserve(limit);
+        if allowed.is_zero() {
+            budget.spent();
+            return None;
+        }
         let started = Instant::now();
         let value = loop {
             if let Some(v) = self.0.value.get() {
                 break Some(v);
             }
-            if started.elapsed() >= limit {
-                if !self.0.gave_up.swap(true, Ordering::Relaxed) {
-                    STATS.gave_up.fetch_add(1, Ordering::Relaxed);
+            if started.elapsed() >= allowed {
+                if allowed == limit {
+                    if !self.0.gave_up.swap(true, Ordering::Relaxed) {
+                        STATS.gave_up.fetch_add(1, Ordering::Relaxed);
+                    }
+                } else {
+                    budget.spent();
                 }
                 break None;
             }
             std::thread::sleep(Duration::from_millis(1));
         };
-        STATS.waits.add(started.elapsed());
+        let waited = started.elapsed();
+        budget.settle(frame, allowed, waited);
+        super::activity::add(super::activity::Count::PipelineWaitUs, waited.as_micros() as u64);
+        STATS.waits.add(waited);
         #[cfg(test)]
         WAITS_HERE.with(|n| n.set(n.get() + 1));
         value
@@ -1501,6 +1599,47 @@ mod tests {
         assert!(pending.get_within(Some(Duration::from_millis(30))).is_some(), "made: answered");
         let quick = Pending::make_with(true, Need::Ahead, || 7);
         assert_eq!(quick.get_within(Some(Duration::from_secs(10))), Some(&7), "made within the limit: waited for");
+    }
+
+    #[test]
+    fn a_frames_waits_stop_at_its_budget_and_the_next_frame_has_it_whole() {
+        let budget = Budget::new(25_000);
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let pending = Pending::make_with(true, Need::Ahead, move || gate.lock().unwrap().recv().unwrap());
+        let limit = Some(Duration::from_secs(10));
+        let started = Instant::now();
+        assert!(pending.get_within_budget(limit, &budget).is_none());
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(25) && waited < Duration::from_secs(5), "waited the budget, not the limit: {waited:?}");
+        assert_eq!(pending.0.need.load(Ordering::Relaxed), Need::Blocking as u8, "its job first all the same");
+        assert!(!pending.0.gave_up.load(Ordering::Relaxed), "a spent budget doesn't give up on the pipeline");
+        assert!(budget.spent.load(Ordering::Relaxed));
+        let again = Instant::now();
+        assert!(pending.get_within_budget(limit, &budget).is_none());
+        assert!(again.elapsed() < Duration::from_millis(20), "the frame's budget is spent: skipped at once");
+        budget.renew();
+        assert_eq!(budget.left(), Some(Duration::from_millis(25)), "the next frame's whole");
+        go.send(()).unwrap();
+        assert!(pending.get_within_budget(limit, &budget).is_some(), "waited for within it");
+        assert!(Budget::new(0).left().is_none(), "0: no budget");
+    }
+
+    #[test]
+    fn waits_at_once_share_the_frames_budget_and_one_across_a_present_is_settled_against_its_own_frame() {
+        let budget = Budget::new(8_000);
+        let limit = Duration::from_millis(100);
+        let (first, frame) = budget.reserve(limit);
+        let (second, _) = budget.reserve(limit);
+        assert_eq!((first, second), (Duration::from_millis(8), Duration::ZERO), "the second waiter finds it taken");
+        budget.settle(frame, first, Duration::from_millis(3));
+        assert_eq!(budget.left(), Some(Duration::from_millis(5)), "what the first didn't use comes back");
+        let (third, frame) = budget.reserve(limit);
+        assert_eq!(third, Duration::from_millis(5));
+        budget.renew();
+        budget.settle(frame, third, Duration::from_millis(9));
+        assert_eq!(budget.left(), Some(Duration::from_millis(8)), "a wait across a present leaves the next frame's whole");
+        assert_eq!(Budget::new(0).reserve(limit), (limit, None), "no budget: the wait's own limit");
     }
 
     #[test]
