@@ -25,7 +25,7 @@ use xsemu_telemetry::thread::{Role, spawn};
 use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use super::com::Hresult;
-use super::frame_image::{Layout, Picture, pix_text, png};
+use super::frame_image::{Layout, Picture, pix_text, png, too_small};
 
 /// The most textures one frame copies, and the most bytes their copies take.
 const MOST_SNAPS: usize = 160;
@@ -51,6 +51,8 @@ struct Diag {
     every: Duration,
     left: u32,
     taken: u32,
+    /// Textures whose width and height are both under this many texels aren't copied (`gpu.frame_diag_min_size`).
+    min_size: u32,
     capture: Option<Capture>,
     queue: Option<(ID3D12CommandQueue, ID3D12Fence, u64)>,
 }
@@ -136,8 +138,9 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Diag>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Turns the diagnosis on (`at` seconds from now, `count` frames `every` seconds apart) into `folder`, or off.
-pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32) {
+/// Turns the diagnosis on (`at` seconds from now, `count` frames `every` seconds apart, copying textures at least
+/// `min_size` texels on a side) into `folder`, or off.
+pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32, min_size: u32) {
     let _scope = owner_scope(Owner::Telemetry);
     let mut s = lock();
     *s = folder.filter(|_| at > 0 && count > 0).map(|folder| Diag {
@@ -147,6 +150,7 @@ pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32) {
         every: Duration::from_secs(every),
         left: count,
         taken: 0,
+        min_size,
         capture: None,
         queue: None,
     });
@@ -347,8 +351,15 @@ pub fn after_barriers(
 fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &ID3D12Resource, before: i32, after: i32) {
     let _scope = owner_scope(Owner::Telemetry);
     let mut s = lock();
-    let Some(c) = s.as_mut().and_then(|d| d.capture.as_mut()) else { return };
+    let Some(d) = s.as_mut() else { return };
+    let min_size = d.min_size;
+    let Some(c) = d.capture.as_mut() else { return };
     let id = windows::core::Interface::as_raw(r) as usize;
+    // SAFETY: a plain query of a live resource.
+    let desc = unsafe { r.GetDesc() };
+    if too_small(desc.Width, desc.Height, min_size) {
+        return;
+    }
     if c.copies.len() >= MOST_SNAPS || c.copies.iter().filter(|k| k.resource == id).count() >= MOST_PER_TEXTURE {
         return;
     }
