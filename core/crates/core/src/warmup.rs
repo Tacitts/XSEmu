@@ -398,6 +398,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let threads = if opts.threads == 0 { xsemu_gpu::xs::compile::threads() } else { opts.threads };
     xsemu_gpu::xs::compile::set_threads(threads);
     let total = record.pipelines.len() as u64;
+    let read_backs = Arc::new(xsemu_gpu::xs::pipeline_cache::ReadBacks::under(&exe_name()));
     let owed: Arc<Vec<bool>> = Arc::new(record.keys.iter().map(|k| !record.is_warmed(k, &read_back)).collect());
     let pipelines = Arc::new(record.pipelines);
     let pipeline_keys = Arc::new(record.keys);
@@ -426,19 +427,30 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                 said.clone(),
                 waiting.clone(),
             );
-            let (pipeline_keys, same_as_another, owed) = (pipeline_keys.clone(), same_as_another.clone(), owed.clone());
+            let (pipeline_keys, same_as_another, owed, read_backs) =
+                (pipeline_keys.clone(), same_as_another.clone(), owed.clone(), read_backs.clone());
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
-                let compile = |t: Translated, n: usize, wait: bool| warmer.compile(t, owed[n], &cancel, wait, |dxil| counts.running(dxil));
+                let compile =
+                    |t: Translated, read_back: bool, wait: bool| warmer.compile(t, read_back, &cancel, wait, |dxil| counts.running(dxil));
                 let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
                 let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
                     Err(why) => Some(Err(why)),
                     Ok(Err(built)) => Some(Ok(Some(built))),
                     Ok(Ok(t)) if !again && !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some(Ok(None)),
-                    Ok(Ok(t)) => match compile(t, n, wait) {
-                        Ok(Err(_)) => None,
-                        built => Some(built.map(|b| b.ok())),
-                    },
+                    Ok(Ok(t)) => {
+                        let (key, owed) = (t.key, !read_backs.has(&t.key));
+                        match compile(t, owed, wait) {
+                            Ok(Err(_)) => None,
+                            built => {
+                                let built = built.map(|b| b.ok());
+                                if owed && read_back_settled(&built) {
+                                    read_backs.mark(&key);
+                                }
+                                Some(built)
+                            }
+                        }
+                    }
                 };
                 while !cancel.load(Ordering::Relaxed) {
                     let mut outcome = None;
@@ -543,6 +555,12 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
 #[cfg(windows)]
 fn exe() -> std::path::PathBuf {
     std::env::current_exe().unwrap_or_default()
+}
+
+/// This Core's executable's file name.
+#[cfg(windows)]
+fn exe_name() -> String {
+    exe().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Another `xsemu-core.exe` process than this one, by its PID.

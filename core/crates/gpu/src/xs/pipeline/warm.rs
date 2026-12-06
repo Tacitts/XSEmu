@@ -133,7 +133,7 @@ impl Warmer {
     }
 
     /// Compiles `t` unless the pipeline cache holds its compiled form or a refusal of it; a compiled form it holds is
-    /// given to the driver with `read_back`, else left alone. With `wait`, it starts once
+    /// given to the driver with `read_back`, past the compile memory gate as a compile is, else left alone. With `wait`, it starts once
     /// the compile memory gate ([`compile::admit`]) lets it, unless `cancelled` is set by then; without, `t` comes back
     /// (`Ok(Err(t))`) when the gate won't let it start now ([`compile::try_admit`]), for the caller to take other work.
     /// `running` is called with its DXIL bytes as the driver compile starts, and what it returns is held until it ends.
@@ -145,16 +145,11 @@ impl Warmer {
         wait: bool,
         running: impl FnOnce(usize) -> G,
     ) -> Result<Result<Built, Translated>, String> {
-        if pipeline_cache::has(&t.key) {
-            if !read_back {
-                return Ok(Ok(Built::Kept));
-            }
-            let _running = running(t.dxil);
-            let started = Instant::now();
-            (t.compile)(&self.device.inner).map_err(|(hr, why)| format!("{why} ({hr:#010x})"))?;
-            return Ok(Ok(Built::ReadBack { ms: started.elapsed().as_secs_f64() * 1e3 }));
+        let kept = pipeline_cache::has(&t.key);
+        if kept && !read_back {
+            return Ok(Ok(Built::Kept));
         }
-        if pipeline_cache::refused(&super::on_this_stack(&t.refusal)) {
+        if !kept && pipeline_cache::refused(&super::on_this_stack(&t.refusal)) {
             return Err("the host gave up compiling it before, on this adapter and driver".into());
         }
         let admitted = if wait { compile::admit_unless(t.dxil, || cancelled.load(Ordering::Relaxed)) } else { compile::try_admit(t.dxil) };
@@ -166,7 +161,15 @@ impl Warmer {
         }
         let _running = running(t.dxil);
         let started = Instant::now();
-        (t.compile)(&self.device.inner).map_err(|(hr, why)| format!("{why} ({hr:#010x})"))?;
-        Ok(Ok(Built::Compiled { ms: started.elapsed().as_secs_f64() * 1e3, dxil: t.dxil }))
+        // admitted here, so a kept form the driver turns down is compiled again without waiting for room beside itself
+        let gated = super::GATED.with(|g| g.replace(true));
+        let made = (t.compile)(&self.device.inner);
+        super::GATED.with(|g| g.set(gated));
+        made.map_err(|(hr, why)| format!("{why} ({hr:#010x})"))?;
+        let ms = started.elapsed().as_secs_f64() * 1e3;
+        if kept {
+            return Ok(Ok(Built::ReadBack { ms }));
+        }
+        Ok(Ok(Built::Compiled { ms, dxil: t.dxil }))
     }
 }
