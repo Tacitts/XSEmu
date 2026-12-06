@@ -304,8 +304,9 @@ fn guarded_runs_compute_what_the_reference_does_and_reach_nothing_once_their_vsh
 /// checked as it runs or not: every image case computes what the reference does.
 /// Image reads built for a bind's common case (`Known::images_common`) with no class from the bind: each is one op
 /// through the float view whatever the format, which gives an integer format's texels as their integer bits, so they
-/// compute what the reference does. Cases with stores the reads may reach and D16 reads (which report another class
-/// and are built for every case from then on) are left to the other tests.
+/// compute what the reference does. A sample of an integer format, which HLSL can't write and the host leaves
+/// undefined, isn't the common case: there the bind's class is given, as a bind that sees the T# gives it. Cases with
+/// stores the reads may reach, D16 reads and atomics, which keep every class, are left to the other tests.
 #[test]
 fn image_reads_through_the_float_view_alone_compute_what_the_reference_does() {
     let device =
@@ -325,7 +326,15 @@ fn image_reads_through_the_float_view_alone_compute_what_the_reference_does() {
             continue;
         }
         let native = case.native();
-        let known = xsemu_shader::translate::Known { images_common: true, ..case.known(&native) };
+        let table = case.memory.iter().find(|(at, _)| *at == IMAGE_TABLE).map(|(_, t)| t);
+        let integer = |&(k, offset): &(u32, i64)| {
+            let at = usize::try_from(offset).ok().filter(|_| k == 0 && case.name.starts_with("image-samples"))? + 4;
+            let word1 = u32::from_le_bytes(table?.get(at..at + 4)?.try_into().ok()?);
+            let class = xsemu_shader::translate::image_class(word1 >> 20 & 0x1FF);
+            (class != 0).then_some(((k, offset), class))
+        };
+        let image_classes = xsemu_shader::translate::image_places(&native).iter().filter_map(integer).collect();
+        let known = xsemu_shader::translate::Known { images_common: true, image_classes, ..case.known(&native) };
         let translated = translate_dumping_known(&native, &case.dump, &known).unwrap_or_else(|e| panic!("{}: {e}", case.name));
         if warp.lacks(&translated.container).is_some() {
             continue;

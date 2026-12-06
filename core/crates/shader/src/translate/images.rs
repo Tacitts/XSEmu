@@ -45,7 +45,7 @@
 //! and the S#'s and T#'s clamps ([`lod_query`]). Without
 //! a class from a bind, an access branches on the T#'s number format (in the SGPRs the load filled): UINT and SINT
 //! formats go through an integer view, every other format through a float one (a float image's atomics as
-//! compare-exchanges); a build for a bind's common case reads through the float view alone ([`super::Known::images_common`]). A load gives the channels `dmask` picks,
+//! compare-exchanges); a build for a bind's common case reads (but D16 ones) through the float view alone ([`super::Known::images_common`]). A load gives the channels `dmask` picks,
 //! in order, to `v[vdata]` on, and a store writes the ones it picks, the rest 0; with D16 16 bits each, two to a VGPR,
 //! and with A16 the address likewise, all but its leading VGPRs: texel offsets, a reference and derivatives stay
 //! 32-bit (16-bit derivatives are the `_g16` forms, as LLVM lowers them on targets that have those) and a bias is a
@@ -93,9 +93,6 @@ pub(super) struct Bound {
     /// For a read through the read view whose T# is chosen as the program runs beside stores it may be one of, without
     /// [`super::Known::images_common`]: the stores' places (root slot and byte offset), which the read reports reaching.
     pub report: Vec<(u32, i64)>,
-    /// Whether, a D16 read, its class is taken as float only because no bind gave one, with
-    /// [`super::Known::images_common`]: another class found as it runs is reported.
-    pub speculative: bool,
 }
 
 /// Every image instruction's [`Bound`], by block and index.
@@ -376,7 +373,7 @@ fn bind_with(
                 false => None,
             };
             let gather = is_gather(inst.op);
-            found.push(((b, i), inst.op, Bound { place, view, sampler, gather, class: None, report: Vec::new(), speculative: false }));
+            found.push(((b, i), inst.op, Bound { place, view, sampler, gather, class: None, report: Vec::new() }));
         }
     }
     let stores: Vec<Bound> = found.iter().filter(|(_, op, _)| writes(*op)).map(|(_, _, b)| b.clone()).collect();
@@ -744,9 +741,6 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
         let class = cx.i32(class.into());
         cx.b.cmp(Pred::INe, running, class)
     });
-    if let Some(stale) = stale.filter(|_| bound.speculative) {
-        super::dynamic::report(cx, stale);
-    }
     if let Some(a) = atomic(op) {
         let write = cx.write_view(position);
         let at: Vec<Value> = (0..3).map(|c| if c < coords { address[c] } else { undef }).collect();
