@@ -1071,6 +1071,7 @@ fn with_kept(
     if let Some(blob) = pipeline_cache::load(key) {
         match create(Some(&blob)) {
             Ok(made) => {
+                pipeline_stats::MADE.set((true, blob.len()));
                 pipeline_cache::STATS.taken.fetch_add(1, Relaxed);
                 return Ok(made);
             }
@@ -1089,6 +1090,7 @@ fn with_kept(
         if let Ok(blob) = unsafe { made.GetCachedBlob() } {
             // SAFETY: the blob's bytes, read while it is held.
             let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+            pipeline_stats::MADE.set((false, bytes.len()));
             pipeline_cache::store(key, bytes);
         }
     }

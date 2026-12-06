@@ -132,10 +132,17 @@ pub fn set_slow_compiles(secs: u64) {
     SLOW_COMPILE_MS.store(secs.saturating_mul(1000), Ordering::Relaxed);
 }
 
+thread_local! {
+    /// How the pipeline being made on this thread came to be, for the heap census's line: from the compiled-pipeline
+    /// cache, and the size of its compiled form (read back, or kept after the compile).
+    pub(super) static MADE: std::cell::Cell<(bool, usize)> = const { std::cell::Cell::new((false, 0)) };
+}
+
 /// A driver compile of `programs` from `dxil` bytes: `work`'s result, its time added to the driver compiles and logged
 /// when slow; with the heap census on, the host heap it took at its peak is logged for each compile of a second or more.
 pub fn compile<T>(programs: &str, dxil: usize, work: impl FnOnce() -> T) -> T {
     let mark = xsemu_telemetry::sampler::host_heap_mark();
+    MADE.set((false, 0));
     let started = Instant::now();
     let out = work();
     let took = started.elapsed();
@@ -152,14 +159,17 @@ pub fn compile<T>(programs: &str, dxil: usize, work: impl FnOnce() -> T) -> T {
         if took >= Duration::from_secs(1) || made.is_multiple_of(50) {
             const MB: f64 = 1024.0 * 1024.0;
             let peak = m.peak();
+            let (cached, blob) = MADE.get();
             eprintln!(
-                "xsemu-core: d3d12_xs: compile peak: {:.0} MB of host heap for {} KiB of DXIL ({:.0} bytes a DXIL byte) over {:.1} s, {:.1} MB kept after it; {:.0} MB kept by the {made} pipelines made so far",
+                "xsemu-core: d3d12_xs: compile peak: {:.0} MB of host heap for {} KiB of DXIL ({:.0} bytes a DXIL byte) over {:.1} s, {:.1} MB kept after it; {:.0} MB kept by the {made} pipelines made so far; {}, its compiled form {} KiB; {programs:.120}",
                 peak as f64 / MB,
                 dxil / 1024,
                 peak as f64 / dxil.max(1) as f64,
                 took.as_secs_f64(),
                 kept as f64 / MB,
-                all as f64 / MB
+                all as f64 / MB,
+                if cached { "from the cache" } else { "compiled" },
+                blob / 1024
             );
         }
     }
