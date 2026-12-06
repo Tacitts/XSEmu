@@ -23,9 +23,10 @@ moves the pin to it when, and only when, nothing else has to change:
     (a release its author withdrew, or a test build).
 
 A runner with no Git home is hosted as archives on a mirror: a source archive (install "source" with
-no commit, such as Whiplash on files.zortos.me) or a release asset (install "release" with no repo,
-such as larp), its assetUrl holding {tag}. Its newest release is read
-from the index.json beside the {tag} folders, which scripts/whiplash_mirror.py writes: the newest
+no commit) or a release asset (install "release" with no repo, such as larp), its assetUrl holding
+{tag}. Its newest release is read
+from the index.json beside the {tag} folders (every version, newest first, each with its archives'
+names and SHA-256s): the newest
 version that carries the pinned archive name, with that archive's SHA-256, under the same rules.
 
 A pin that also names files inside its asset (fileSha256) moves with them: the new asset is

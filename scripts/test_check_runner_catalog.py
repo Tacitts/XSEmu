@@ -67,16 +67,16 @@ class Check(unittest.TestCase):
         self.assertRefused(edited(lambda c: runner(c, "sandbar").update(assetSha256="zz" * 32)), "sandbar", "assetSha256")
 
     def test_a_sha256_inside_the_asset_that_is_too_short_is_refused(self):
-        self.assertRefused(edited(lambda c: runner(c, "kelvaroq").update(fileSha256={"native/kelvaroq-engine.exe": "ab"})),
-                           "kelvaroq", "fileSha256")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar").update(fileSha256={"victory.exe": "ab"})),
+                           "sandbar", "fileSha256")
 
     def test_a_plain_http_url_is_refused(self):
-        self.assertRefused(edited(lambda c: runner(c, "whiplash-amd").update(
-            assetUrl="http://files.zortos.me/whiplash/{tag}/whiplash-amd-source.zip")), "whiplash-amd", "assetUrl")
+        self.assertRefused(edited(lambda c: runner(c, "larp").update(
+            assetUrl="http://files.example.org/larp/{tag}/larp-win64-xsemu.zip")), "larp", "assetUrl")
 
     def test_an_asset_url_without_a_tag_is_fine(self):
-        code, out = run(edited(lambda c: runner(c, "whiplash-amd").update(
-            assetUrl="https://files.zortos.me/whiplash/2026.11.30/whiplash-amd-source.zip")))
+        code, out = run(edited(lambda c: runner(c, "larp-amd").update(
+            assetUrl="https://files.example.org/larp-amd/4.2/larp-amd-fix-4.2.zip")))
         self.assertEqual(code, 0, out)
 
     def test_an_unknown_install_is_refused(self):
@@ -88,18 +88,20 @@ class Check(unittest.TestCase):
         self.assertIn("canonical form", out)
 
     def test_replaced_by_a_runner_not_in_the_list_is_refused(self):
-        self.assertRefused(edited(lambda c: runner(c, "victory-nvidia").update(replacedBy="nobody")), "victory-nvidia", "nobody")
+        self.assertRefused(edited(lambda c: runner(c, "larp-amd").update(replacedBy="nobody")), "larp-amd", "nobody")
 
-    def test_carry_settings_from_a_runner_not_in_the_list_is_refused(self):
-        self.assertRefused(edited(lambda c: runner(c, "darner")["carrySettings"][0].update(fromRunner="nobody")), "darner", "nobody")
+    def test_carry_settings_may_name_a_runner_that_left_the_list(self):
+        code, out = run(edited(lambda c: runner(c, "darner")["carrySettings"][0].update(fromRunner="gone-runner")))
+        self.assertEqual(code, 0, out)
+        self.assertRefused(edited(lambda c: runner(c, "darner")["carrySettings"][0].update(fromRunner="Not An Id")), "darner", "fromRunner")
 
     def test_a_path_the_launcher_writes_outside_the_runners_folders_is_refused(self):
-        self.assertRefused(edited(lambda c: runner(c, "mandy").update(configFile="{runnerDir}/../../Startup/x.cmd")), "mandy", "configFile")
+        self.assertRefused(edited(lambda c: runner(c, "victory-lite").update(configFile="{runnerDir}/../../Startup/x.cmd")), "victory-lite", "configFile")
         self.assertRefused(edited(lambda c: runner(c, "sandbar").update(cacheDir="{gameDir}/cache")), "sandbar", "cacheDir")
-        self.assertRefused(edited(lambda c: runner(c, "mandy")["configPaths"][0].update(value="C:/Windows", create=True)),
-                           "mandy", "configPaths")
-        self.assertRefused(edited(lambda c: runner(c, "mandy")["configPaths"][0].update(create=True)), "mandy", "configPaths")
-        self.assertRefused(edited(lambda c: runner(c, "mandy")["configPaths"][0].update(key="x\n[run]")), "mandy", "configPaths")
+        self.assertRefused(edited(lambda c: runner(c, "victory-lite")["configPaths"][0].update(value="C:/Windows", create=True)),
+                           "victory-lite", "configPaths")
+        self.assertRefused(edited(lambda c: runner(c, "victory-lite")["configPaths"][0].update(create=True)), "victory-lite", "configPaths")
+        self.assertRefused(edited(lambda c: runner(c, "victory-lite")["configPaths"][0].update(key="x\n[run]")), "victory-lite", "configPaths")
 
     def test_broken_versions_never_name_the_pin_and_caches_to_clear_stay_in_the_runners_folders(self):
         self.assertRefused(edited(lambda c: runner(c, "larp")["brokenVersions"].append(runner(c, "larp")["releaseTag"])), "larp", "pinned version")
@@ -111,15 +113,15 @@ class Check(unittest.TestCase):
         self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append("{installDir}/")), "larp", "clearOnVersionChange")
         for spelling in ("{runnerDir}/CACHES~1", "{runnerDir}/app::$INDEX_ALLOCATION", "{runnerDir}/app.", "{runnerDir}/cache/ x"):
             self.assertRefused(edited(lambda c: runner(c, "larp")["clearOnVersionChange"].append(spelling)), "larp", "clearOnVersionChange")
-        self.assertRefused(edited(lambda c: runner(c, "victory-nvidia").update(brokenVersions=["v0.0.1"])), "victory-nvidia", "replaced runner")
+        self.assertRefused(edited(lambda c: runner(c, "larp-amd").update(replacedBy="larp", brokenVersions=["v0.0.1"])), "larp-amd", "replaced runner")
 
     def test_a_source_builds_pin_is_its_commit_not_a_tag_it_also_names(self):
         def both(catalog, broken):
-            dexnom = runner(catalog, "victory-dexnom")
-            dexnom.update(releaseTag="v9.9.9", brokenVersions=[broken(dexnom)])
+            lite = runner(catalog, "victory-lite")
+            lite.update(releaseTag="v9.9.9", brokenVersions=[broken(lite)])
         code, out = run(edited(lambda c: both(c, lambda r: "v9.9.9")))
         self.assertEqual(code, 0, out)
-        self.assertRefused(edited(lambda c: both(c, lambda r: r["commit"][:7])), "victory-dexnom", "pinned version")
+        self.assertRefused(edited(lambda c: both(c, lambda r: r["commit"][:7])), "victory-lite", "pinned version")
 
     def test_the_launchers_own_ids_are_refused(self):
         self.assertRefused(edited(lambda c: runner(c, "sandbar").update(id="xsemu")), "xsemu", "id")
@@ -130,7 +132,8 @@ class Check(unittest.TestCase):
             del runner(catalog, "darner")["forge"], runner(catalog, "darner")["repo"]
         self.assertRefused(edited(unhosted), "darner", "must name a repo")
         def replaced(catalog):
-            del runner(catalog, "victory-nvidia")["forge"], runner(catalog, "victory-nvidia")["repo"]
+            runner(catalog, "larp-amd")["replacedBy"] = "larp"
+            del runner(catalog, "larp-amd")["repo"], runner(catalog, "larp-amd")["brokenVersions"]
         code, out = run(edited(replaced))
         self.assertEqual(code, 0, out)
 
@@ -162,19 +165,19 @@ class Check(unittest.TestCase):
 
     def test_a_mirror_is_checked_like_the_runners_own_home(self):
         def mirror(value):
-            return lambda c: runner(c, "kelvaroq").__setitem__("mirrors", value)
-        self.assertRefused(edited(mirror([{"forge": "http://git.example.org", "repo": "a/b"}])), "kelvaroq", "does not match")
-        self.assertRefused(edited(mirror([{"repo": "not a repo"}])), "kelvaroq", "does not match")
-        self.assertRefused(edited(mirror([{"forge": "https://git.example.org"}])), "kelvaroq", "mirrors/0")
-        self.assertRefused(edited(mirror([{"repo": "a/b", "token": "x"}])), "kelvaroq", "Additional properties")
-        self.assertRefused(edited(mirror([{"repo": "stellarr-studio/kelvaroq"}])), "kelvaroq", "the runner's own repository")
-        twice = {"forge": "https://git.gtahub.st/", "repo": "github/fablinoo--kelvaroq"}
-        self.assertRefused(edited(mirror([twice, dict(twice, forge="https://git.gtahub.st")])), "kelvaroq", "listed twice")
-        code, out = run(edited(mirror([{"assetUrl": "https://files.example.org/{tag}/k.zip"}, {"repo": "someone/kelvaroq"}])))
+            return lambda c: runner(c, "sandbar").__setitem__("mirrors", value)
+        self.assertRefused(edited(mirror([{"forge": "http://git.example.org", "repo": "a/b"}])), "sandbar", "does not match")
+        self.assertRefused(edited(mirror([{"repo": "not a repo"}])), "sandbar", "does not match")
+        self.assertRefused(edited(mirror([{"forge": "https://git.example.org"}])), "sandbar", "mirrors/0")
+        self.assertRefused(edited(mirror([{"repo": "a/b", "token": "x"}])), "sandbar", "Additional properties")
+        self.assertRefused(edited(mirror([{"repo": "SandBar-developer/VIctory-SandBar"}])), "sandbar", "the runner's own repository")
+        twice = {"forge": "https://git.gtahub.st/", "repo": "github/someone--VIctory-SandBar"}
+        self.assertRefused(edited(mirror([twice, dict(twice, forge="https://git.gtahub.st")])), "sandbar", "listed twice")
+        code, out = run(edited(mirror([{"assetUrl": "https://files.example.org/{tag}/k.zip"}, {"repo": "someone/VIctory-SandBar"}])))
         self.assertEqual(code, 0, out)
         # a wrong type is named by the schema, not a crash
-        self.assertRefused(edited(mirror([{"repo": "a/b", "forge": 123}])), "kelvaroq", "is not of type")
-        self.assertRefused(edited(mirror({"repo": "a/b"})), "kelvaroq", "is not of type")
+        self.assertRefused(edited(mirror([{"repo": "a/b", "forge": 123}])), "sandbar", "is not of type")
+        self.assertRefused(edited(mirror({"repo": "a/b"})), "sandbar", "is not of type")
 
     def test_a_file_that_is_not_json_is_named(self):
         code, out = run("{")
