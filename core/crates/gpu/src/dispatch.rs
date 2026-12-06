@@ -423,7 +423,7 @@ impl Warp {
             tables: bound.tables,
             start_instance: 0,
             clock: 0,
-            first_vertex: 0,
+            first_vertex: bound.first_vertex as i32,
             null_view: NULL_VIEW,
             dynamic: NULL_VIEW + UAV_OFFSET,
             reserved: 0,
@@ -613,7 +613,7 @@ impl Warp {
                     if let Some(r) = &rendered {
                         r.bind(&list);
                     }
-                    list.DrawInstanced(3, 1, 0, 0);
+                    list.DrawInstanced(3, 1, bound.first_vertex, 0);
                     if let Some(r) = &rendered {
                         r.copy(&list);
                     }
@@ -726,7 +726,8 @@ struct Dispatch<'a> {
 /// its words reads (`Bindings::dynamic` is the null write view here, so every lookup misses). `samplers` are the S#s of the program's
 /// static samplers (`Translated::samplers`), sampler `i` made at `SamplerDescriptorHeap[i]` and its twin without a
 /// depth comparison `PLAIN_SAMPLERS` above it; with none, both places hold a point sampler. `vertex_buffers` are a
-/// draw's V#s, slot by slot from 0, in `b1` (`Bindings::vertex_buffers`). `known_runs` are the ranges of `b1`'s known
+/// draw's V#s, slot by slot from 0, in `b1` (`Bindings::vertex_buffers`), and `first_vertex` its first vertex, the
+/// draw's own and `b1`'s (`Bindings::first_vertex`). `known_runs` are the ranges of `b1`'s known
 /// runs, entry by entry, each the run of packed pages that holds it (or the null pair where one doesn't), and
 /// `known_words` the words a guarded V# is checked against, entry by entry (`Bindings::known_words`).
 #[derive(Clone, Copy, Debug)]
@@ -736,6 +737,7 @@ pub struct Bound<'a> {
     pub images: &'a [Image],
     pub samplers: &'a [[u32; 4]],
     pub vertex_buffers: &'a [[u32; 4]],
+    pub first_vertex: u32,
     pub known_runs: &'a [(u64, u64)],
     pub known_words: &'a [[u32; 4]],
 }
@@ -748,6 +750,7 @@ impl Default for Bound<'_> {
             images: &[],
             samplers: &[],
             vertex_buffers: &[],
+            first_vertex: 0,
             known_runs: &[],
             known_words: &[],
         }

@@ -48,7 +48,8 @@ fn run_with(
     bound.tables[0] = 0;
     let vertex_buffers = case.vertex_buffers();
     let bound = if images.is_empty() { Bound::default() } else { bound };
-    let bound = Bound { vertex_buffers: &vertex_buffers, known_runs, known_words, ..bound };
+    let first_vertex = case.pixel.as_ref().map_or(0, |p| p.first_vertex);
+    let bound = Bound { vertex_buffers: &vertex_buffers, first_vertex, known_runs, known_words, ..bound };
     match case.stage() {
         HwStage::Ps => {
             let attributes = case.pixel.as_ref().map(|p| p.attributes.clone()).unwrap_or_default();
