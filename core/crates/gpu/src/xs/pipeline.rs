@@ -1355,7 +1355,6 @@ fn compiled(
         compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    // A refusal is looked up on the pool thread's stack, in `admit`; this thread's stack may be another.
     let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
     Ok(Pending::make_gated_next(gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
