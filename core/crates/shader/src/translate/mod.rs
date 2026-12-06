@@ -835,7 +835,13 @@ fn ablated(at: u32, inst: &Inst) -> bool {
         Fields::Flat(_) => "global",
         _ => "other",
     };
-    std::env::var("XSEMU_ABLATE_KIND").map_or(true, |k| k.split(',').any(|k| k == kind))
+    let kind_ok = std::env::var("XSEMU_ABLATE_KIND").map_or(true, |k| k.is_empty() || k.split(',').any(|k| k == kind));
+    let op_ok = std::env::var("XSEMU_ABLATE_OP").map_or(true, |o| o.is_empty() || o.split(',').any(|o| inst.op.name().contains(o)));
+    let out = kind_ok && op_ok;
+    if out && std::env::var_os("XSEMU_ABLATE_LOG").is_some() {
+        eprintln!("ablate: {at} {}", inst.op.name());
+    }
+    out
 }
 
 /// Scratch lever (never merge): `XSEMU_NO_WAVE` lists the sites (`branch`, `desc`, `lds`) whose WaveReadLaneFirst is left out.
