@@ -273,6 +273,51 @@ fn main() {
     for (d, n) in diff.iter().take(15) {
         println!("  {n:5} {d}");
     }
+    let variants: Vec<(&str, Box<dyn Fn(&Known) -> Known>)> = vec![
+        ("runs at guarded places dropped", Box::new(|k: &Known| {
+            let mut k = k.clone();
+            let g = k.buffer_guarded.clone();
+            k.buffer_runs.retain(|(p, _)| !g.contains(p));
+            k
+        })),
+        ("guarded places dropped (no volatile V#s)", Box::new(|k: &Known| {
+            let mut k = k.clone();
+            let g = k.buffer_guarded.clone();
+            k.buffer_runs.retain(|(p, _)| !g.contains(p));
+            k.buffer_word3.retain(|(p, _)| !g.contains(p));
+            k.buffer_guarded.clear();
+            k
+        })),
+        ("all runs dropped", Box::new(|k: &Known| {
+            let mut k = k.clone();
+            k.buffer_runs.clear();
+            k.table_runs.clear();
+            k
+        })),
+        ("guarded places and all runs dropped", Box::new(|k: &Known| {
+            let mut k = k.clone();
+            let g = k.buffer_guarded.clone();
+            k.buffer_word3.retain(|(p, _)| !g.contains(p));
+            k.buffer_guarded.clear();
+            k.buffer_runs.clear();
+            k.table_runs.clear();
+            k
+        })),
+    ];
+    for (name, f) in &variants {
+        let mut per: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut prog: HashMap<Digest, BTreeSet<String>> = HashMap::new();
+        for p in &b.pipelines {
+            let shape: Vec<Known> = p.shape.iter().map(|k| f(k)).collect();
+            for (k, d) in shape.iter().zip(p.programs()) {
+                prog.entry(d).or_default().insert(format!("{k:?}"));
+            }
+            per.entry(format!("{:?}", p.of)).or_default().insert(format!("{shape:?}"));
+        }
+        let builds: usize = per.values().map(|s| s.len()).sum();
+        let translations: usize = prog.values().map(|s| s.len()).sum();
+        println!("B with {name}: {builds} builds for {} pipelines, {translations} translations for {} programs", per.len(), prog.len());
+    }
     let empty = b.pipelines.iter().filter(|p| p.shape.is_empty()).count();
     println!("B pipelines recorded with no shape: {empty}");
 }
