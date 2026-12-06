@@ -62,12 +62,15 @@ pub enum Kind {
     Mesh,
     Dispatch,
     /// The Core's own work: the title's barriers as host barriers, those with a depth target's shadow copies, the
-    /// title's copies and clears, and the copies (and flattening) that gather an indirect call's arguments.
+    /// title's copies and clears, and before an indirect call: nothing where the host reads its arguments in place, the
+    /// copies that gather them, or those and the pass that flattens a mesh dispatch's groups.
     Barriers,
     Shadow,
     Copy,
     Clear,
+    InPlace,
     Gather,
+    Flatten,
 }
 
 impl Kind {
@@ -225,7 +228,9 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Shadow => "barriers with shadow copies",
         Kind::Copy => "copies",
         Kind::Clear => "clears",
+        Kind::InPlace => "indirect in place",
         Kind::Gather => "argument gathers",
+        Kind::Flatten => "argument gathers flattened",
     }
 }
 
