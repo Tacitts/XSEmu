@@ -910,7 +910,7 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             let dxil = std::mem::take(&mut program.dxil);
             if let Some(dir) = std::env::var_os("XSEMU_DXIL_DUMP") {
                 let id = super::call_times::Program::of(&program_recipe.native.code).id;
-                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:016x}-{}.dxil", dxil.len())), &dxil);
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:016x}-{}.dxil", dxil.len())), dxil.as_slice());
             }
             let refused = format!(
                 "the host refused the translated program ({} KiB of DXIL from {} dwords of console code, {} VGPRs, {} bytes of LDS)",
