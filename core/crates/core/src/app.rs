@@ -228,6 +228,7 @@ fn main_loop(
             xsemu_gpu::xs::compile::set_lazy(store.get(store.key::<bool>("gpu.lazy_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize(store.get(store.key::<bool>("gpu.specialize_buffers").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize_volatile(store.get(store.key::<bool>("gpu.specialize_volatile").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_analysis_lane(store.get(store.key::<bool>("gpu.analysis_lane").map_err(invalid)?));
             xsemu_gpu::xs::binder::set_spill(store.get(store.key::<bool>("gpu.spill_user_data").map_err(invalid)?));
             xsemu_gpu::xs::pages::set_queued(store.get(store.key::<bool>("gpu.queued_remaps").map_err(invalid)?));
             if store.get(store.key::<bool>("gpu.shader_cache").map_err(invalid)?) {
@@ -464,8 +465,18 @@ fn main_loop(
             && take(g, &presenter, &name)
         {
             g.taken(elapsed);
-            let memory = sampler::try_latest().map(|s| s.memory_lines().into_iter().chain([s.sampler_line()]).collect::<Vec<_>>());
-            for line in memory.unwrap_or_default().into_iter().chain(xsemu_storage::status()).chain(xsemu_audio::status()) {
+            let memory = sampler::try_latest().map(|s| {
+                let f = &s.frame;
+                let frames = format!(
+                    "frames: {:.1} fps, mean {:.1} ms, p99 {:.1} ms, worst {:.1} ms over the last second",
+                    f.fps, f.mean_ms, f.p99_ms, f.worst_ms
+                );
+                s.memory_lines().into_iter().chain([s.sampler_line(), frames]).collect::<Vec<_>>()
+            });
+            let pipelines = xsemu_gpu::xs::pipeline_stats::progress();
+            for line in
+                memory.unwrap_or_default().into_iter().chain([pipelines]).chain(xsemu_storage::status()).chain(xsemu_audio::status())
+            {
                 eprintln!("xsemu-core: {name}: {line}");
             }
         }

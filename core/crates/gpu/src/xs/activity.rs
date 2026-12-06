@@ -129,6 +129,13 @@ pub enum Count {
     /// In nanoseconds, logged as milliseconds.
     SyncTakeNs,
     SyncPagesNs,
+    /// Of those pages: how many were read, the slots on them rewritten with bytes that hold no T# over bytes that held
+    /// none (left alone: such a slot has no host views to change), and the time mirroring the slots that now hold a T#
+    /// and the rest. In nanoseconds, logged as milliseconds.
+    SyncPagesRead,
+    SlotsPlain,
+    SyncImageNs,
+    SyncOtherNs,
     /// Title pages (64 KiB) placed raw buffer views named for the first time, kept in the address directory with no
     /// resource; and raw pages that took a new mapping (remapped, or mapped or unmapped by xmem).
     RawPages,
@@ -151,7 +158,16 @@ const MICROS: [Count; 11] = [
     Count::SyncUs,
 ];
 /// The counters kept in nanoseconds and logged in milliseconds.
-const NANOS: [Count; 6] = [Count::SyncWaitNs, Count::LookupNs, Count::ViewNs, Count::BindingWaitNs, Count::SyncTakeNs, Count::SyncPagesNs];
+const NANOS: [Count; 8] = [
+    Count::SyncWaitNs,
+    Count::LookupNs,
+    Count::ViewNs,
+    Count::BindingWaitNs,
+    Count::SyncTakeNs,
+    Count::SyncPagesNs,
+    Count::SyncImageNs,
+    Count::SyncOtherNs,
+];
 const NAMES: [&str; COUNTS] = [
     "presents",
     "frame events",
@@ -218,6 +234,10 @@ const NAMES: [&str; COUNTS] = [
     "of them with bytes written before",
     "ms finding written descriptor pages",
     "ms on written descriptor pages",
+    "descriptor pages read",
+    "slots rewritten without a T# left alone",
+    "ms mirroring T# slots",
+    "ms mirroring other slots",
     "raw-view pages",
     "raw-view pages remapped",
 ];

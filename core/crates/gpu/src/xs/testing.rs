@@ -3504,6 +3504,49 @@ mod bindless {
         b.give_back(held);
     }
 
+    /// A slot rewritten from one V# to another is left alone by the sync, and still takes views when a T# comes back.
+    #[test]
+    fn a_slot_between_buffers_keeps_no_views_and_takes_them_for_a_texture_again() {
+        use crate::formats::descriptors::constant_buffer;
+        use crate::xs::heaps::NULL_PAIR;
+        let Some(d) = crate::xs::entry::tests::private_device() else { return };
+        let b = bindless(&d);
+        let (_h, start) = heap(&d, 0, 4, 1);
+        let srv: unsafe extern "system" fn(*mut c_void, *mut c_void, *const crate::xs::views::SrvDesc, u64) =
+            call(d.as_raw(), "CreateShaderResourceView");
+        let tex = super::resources::committed(
+            &d,
+            windows::Win32::Graphics::Direct3D12::D3D12_HEAP_TYPE_DEFAULT,
+            &super::resources::target(64),
+            0,
+        );
+        let slot = start + 32;
+        // SAFETY: the method's shape, on slot 1 of the heap.
+        unsafe { srv(d.as_raw(), tex.as_raw(), std::ptr::null(), slot) };
+        submit(&d);
+        assert_ne!(b.host_index(b.resolve(slot)), NULL_PAIR, "a texture's views");
+        let mut texture = [0u8; 32];
+        // SAFETY: slot 1's bytes.
+        unsafe { std::ptr::copy_nonoverlapping(slot as *const u8, texture.as_mut_ptr(), 32) };
+        let put = |words: [u64; 2]| {
+            let mut bytes = [0u8; 32];
+            bytes[..8].copy_from_slice(&words[0].to_le_bytes());
+            bytes[8..16].copy_from_slice(&words[1].to_le_bytes());
+            // SAFETY: slot 1, written as a title writes it.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), slot as *mut u8, 32) };
+        };
+        put(constant_buffer(0x2_0000_0000, 256));
+        submit(&d);
+        assert_eq!(b.host_index(b.resolve(slot)), NULL_PAIR, "a buffer gives the texture's views back");
+        put(constant_buffer(0x2_0000_1000, 512));
+        submit(&d);
+        assert_eq!(b.host_index(b.resolve(slot)), NULL_PAIR, "another buffer takes none");
+        // SAFETY: slot 1 again, the texture's bytes back.
+        unsafe { std::ptr::copy_nonoverlapping(texture.as_ptr(), slot as *mut u8, 32) };
+        submit(&d);
+        assert_ne!(b.host_index(b.resolve(slot)), NULL_PAIR, "the texture takes views again");
+    }
+
     /// A slot the pool turned away takes the descriptors given back by raw views let go of, at the next sync, though
     /// neither its bytes nor its resource changed.
     #[test]

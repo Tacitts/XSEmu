@@ -235,7 +235,7 @@ impl StageRecipe {
     fn places(&self) -> &Pending<Found> {
         self.places.get_or_init(|| {
             let native = self.native.clone();
-            Pending::make(Need::Bound, move || {
+            Pending::analyze(Need::Bound, move || {
                 let _scope = owner_scope(Owner::GpuObjects);
                 Found {
                     places: translate::buffer_places(&native).unwrap_or_default(),
@@ -457,6 +457,7 @@ impl PipelineState {
     fn build_later(&self, shape: Shape) -> Pending<Result<Built, Refusal>> {
         let device = self.device.clone();
         let recipe = self.recipe.clone().expect("only the tests' pipelines have no recipe, and they are built");
+        STATS.asked.fetch_add(1, Ordering::Relaxed);
         note(&recipe, &shape);
         let pending = Pending::make(Need::Bound, move || {
             let _scope = owner_scope(Owner::GpuObjects);
