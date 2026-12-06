@@ -532,6 +532,46 @@ private slots:
         QCOMPARE(SaveSync::plan(kTitle, f.victory, {f.larp}, f.data).steps.size(), 1);
     }
 
+    // Matching copies with no record yet: a sync with nothing to copy still records them, so progress
+    // in one runner later comes over without a question.
+    void matchingCopiesSetTheBaseline()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Folders f = folders(temp);
+        const auto same = slot(u"slot_1"_s, "same");
+        QString error;
+        QVERIFY(larp::write(f.larp.root, same, 1));
+        QVERIFY(SaveStore::write(f.victory.root, *f.victory.format, same, &error));
+        const auto plan = SaveSync::plan(kTitle, f.victory, {f.larp}, f.data);
+        QVERIFY(plan.steps.isEmpty());
+        QVERIFY(SaveSync::apply(plan, SaveSync::Resolve::Newest, f.data).errors.isEmpty());
+        QVERIFY(SaveStore::write(f.larp.root, *f.larp.format, slot(u"slot_1"_s, "played"), &error));
+        const auto next = SaveSync::plan(kTitle, f.victory, {f.larp}, f.data);
+        QCOMPARE(next.steps.size(), 1);
+        QCOMPARE(next.steps.front().kind, SaveSync::Step::Kind::Copy);
+    }
+
+    // A blob rewritten in place with the same length and the folder's time put back is still a change:
+    // every sync hashes the saves themselves, never a folder's time or size.
+    void sameSizeRewriteIsAChange()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Folders f = folders(temp);
+        QVERIFY(larp::write(f.larp.root, slot(u"slot_1"_s, "aaaa"), 1));
+        SaveSync::apply(SaveSync::plan(kTitle, f.victory, {f.larp}, f.data), SaveSync::Resolve::Newest, f.data);
+        const QString container = larp::folder(u"slot_1"_s);
+        stamp(f.larp.root, container, kBase);
+        const auto blob = QDir(f.larp.root).filePath(container + u"/v1/0"_s); // "Save Game Data", first by name
+        QVERIFY(put(blob, "bbbb"));
+        stamp(f.larp.root, container, kBase);
+        const auto plan = SaveSync::plan(kTitle, f.victory, {f.larp}, f.data);
+        QCOMPARE(plan.steps.size(), 1);
+        SaveSync::apply(plan, SaveSync::Resolve::Newest, f.data);
+        QCOMPARE(readSave(f.victory, u"slot_1"_s)->blobs.value(u"Save Game Data"_s), QByteArray("bbbb"));
+    }
+
     // A runner copy the launcher can't read is never replaced, and an unreadable source is skipped.
     void unreadableCopiesAreLeftAlone()
     {

@@ -5,6 +5,7 @@
 #include "core/Format.h"
 #include "core/HardwareInfo.h"
 #include "core/Paths.h"
+#include "core/ProcessGate.h"
 #include "core/SaveSync.h"
 #include "core/ShaderCacheInfo.h"
 #include "pages/RunnerUi.h"
@@ -517,6 +518,58 @@ void offerWarmup(QWidget* window, Services& s, const Game& game, std::function<v
 
 }
 
+namespace {
+
+// A sync plan applied the way a transfer on the Saves page runs: holding the saves gate, and never
+// while a game, a warm-up, another save job or a runner outside the launcher is running.
+SaveSync::Result applySync(Services& s, const SaveSync::Plan& plan, SaveSync::Resolve resolve, const QString& data)
+{
+    QString why = s.gate.blockedReason(ProcessGate::Action::LaunchGame);
+    if (why.isEmpty())
+        why = ProcessGate::externalFor(s.gate.busyMarker(), true).reason();
+    if (why.isEmpty() && !s.gate.acquire(ProcessGate::Owner::Saves, plan.title.name, {}))
+        why = QStringLiteral("Another save job is running.");
+    if (!why.isEmpty()) {
+        SaveSync::Result refused;
+        refused.errors << why;
+        return refused;
+    }
+    SaveSync::Result result = SaveSync::apply(plan, resolve, data);
+    s.gate.release(ProcessGate::Owner::Saves);
+    return result;
+}
+
+// next() at once after a clean sync; after one that couldn't bring something over, a dialog says what
+// and Play goes on only when the person says so.
+void afterSync(QWidget* window, const SaveSync::Result& result, std::function<void()> next)
+{
+    if (result.errors.isEmpty()) {
+        if (next)
+            next();
+        return;
+    }
+    auto* d = new Dialog(window, 500);
+    begin(d, QStringLiteral("warning"), Theme::Tone::Warning, QStringLiteral("Some saves weren't brought over"));
+    d->setObjectName(QStringLiteral("saveSyncFailed"));
+    d->body()->addWidget(paragraph(next ? QStringLiteral("The runner still has its own copy of these saves, and nothing was replaced without a backup. "
+                                                         "You can play with them as they are or cancel and try again.")
+                                        : QStringLiteral("The runner still has its own copy of these saves, and nothing was replaced without a backup. "
+                                                         "They're tried again at Play.")));
+    for (const QString& error : result.errors) {
+        d->body()->addSpacing(8);
+        d->body()->addWidget(paragraph(error, Theme::Role::Text, Label::Style::Small));
+    }
+    if (next) {
+        d->addButton(closeButton(d, QStringLiteral("Cancel")), true);
+        d->addButton(actionButton(d, QStringLiteral("Play anyway"), next));
+    } else {
+        d->addButton(closeButton(d, QStringLiteral("Close"), Button::Variant::Primary));
+    }
+    d->open();
+}
+
+}
+
 void LaunchErrors::syncSaves(QWidget* window, Services& s, const Game& game, std::function<void()> next)
 {
     const auto proceed = [next] {
@@ -525,7 +578,8 @@ void LaunchErrors::syncSaves(QWidget* window, Services& s, const Game& game, std
     };
     const RunnerSpec* runner = s.emulator.runnerFor(game);
     const auto title = SaveTransfer::titleOf(game);
-    if (!s.settings.saveSync() || !runner || !title) {
+    // a save job on the Saves page holds the gate: leave the sync to the next Play
+    if (!s.settings.saveSync() || !runner || !title || !s.gate.isFree()) {
         proceed();
         return;
     }
@@ -541,9 +595,9 @@ void LaunchErrors::syncSaves(QWidget* window, Services& s, const Game& game, std
     const QString data = Paths::launcherDataDir();
     const SaveSync::Plan plan = SaveSync::plan(*title, target, others, data);
     if (!plan.hasConflicts()) {
-        if (!plan.steps.isEmpty())
-            SaveSync::apply(plan, SaveSync::Resolve::Newest, data);
-        proceed();
+        // a sync with nothing to copy still records what every runner holds, so later progress in
+        // one of them counts as a change and not as a divergence
+        afterSync(window, applySync(s, plan, SaveSync::Resolve::Newest, data), next);
         return;
     }
     const auto name = [&s, &specs](const QString& id) {
@@ -571,10 +625,8 @@ void LaunchErrors::syncSaves(QWidget* window, Services& s, const Game& game, std
                                            .arg(slot, name(target.runner), when(step.target->modified), name(step.source.runner), when(step.source.modified)),
                                        Theme::Role::Text, Label::Style::Small));
     }
-    const auto settle = [plan, data, next](SaveSync::Resolve resolve) {
-        SaveSync::apply(plan, resolve, data);
-        if (next)
-            next();
+    const auto settle = [window = QPointer<QWidget>(window), &s, plan, data, next](SaveSync::Resolve resolve) {
+        afterSync(window, applySync(s, plan, resolve, data), next);
     };
     d->addButton(closeButton(d, QStringLiteral("Cancel")), true);
     d->addButton(actionButton(d, QStringLiteral("Keep %1's").arg(name(target.runner)), [settle] { settle(SaveSync::Resolve::KeepTarget); },

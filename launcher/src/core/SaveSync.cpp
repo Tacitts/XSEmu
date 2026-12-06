@@ -56,13 +56,6 @@ bool saveRecord(const QString& path, const QJsonObject& record)
     return file.commit();
 }
 
-QJsonObject copyJson(const SaveSync::Copy& copy)
-{
-    return {{QStringLiteral("hash"), copy.hash},
-            {QStringLiteral("modified"), copy.modified.isValid() ? copy.modified.toMSecsSinceEpoch() : qint64(0)},
-            {QStringLiteral("bytes"), copy.bytes}};
-}
-
 QJsonArray outcomesJson(const QList<SaveSync::Outcome>& list)
 {
     QJsonArray out;
@@ -137,15 +130,6 @@ void setViews(QJsonObject& record, const QString& container, const QList<SaveSyn
     record.insert(QStringLiteral("containers"), containers);
 }
 
-void cacheCopy(QJsonObject& record, const QString& container, const SaveSync::Copy& copy)
-{
-    QJsonObject cache = record.value(QStringLiteral("cache")).toObject();
-    QJsonObject runner = cache.value(copy.runner).toObject();
-    runner.insert(container, copyJson(copy));
-    cache.insert(copy.runner, runner);
-    record.insert(QStringLiteral("cache"), cache);
-}
-
 bool newer(const SaveSync::Copy& a, const SaveSync::Copy& b)
 {
     if (!a.modified.isValid())
@@ -192,7 +176,6 @@ SaveSync::Plan SaveSync::plan(const SaveTransfer::Title& title, const SaveTransf
     const QJsonObject record = loadRecord(recordPath(title, launcherData), &warning);
     if (!warning.isEmpty())
         plan.warnings << warning;
-    const QJsonObject cache = record.value(QStringLiteral("cache")).toObject();
 
     QSet<QString> roots{folderKey(target.root)};
     for (const SaveTransfer::Target& other : others) {
@@ -213,24 +196,16 @@ SaveSync::Plan SaveSync::plan(const SaveTransfer::Title& title, const SaveTransf
         const QList<SaveStore::Entry> entries = SaveStore::list(folder.root, *folder.format, &listWarning);
         if (!listWarning.isEmpty())
             plan.warnings << QStringLiteral("%1: %2").arg(folder.runner, listWarning);
-        const QJsonObject cached = cache.value(folder.runner).toObject();
         for (const SaveStore::Entry& entry : entries) {
-            Copy copy{folder.runner, {}, entry.modified, entry.bytes};
-            const QJsonObject known = cached.value(entry.name).toObject();
-            if (!known.isEmpty() && entry.modified.isValid() && known.value(QStringLiteral("modified")).toInteger() == entry.modified.toMSecsSinceEpoch()
-                && known.value(QStringLiteral("bytes")).toInteger() == entry.bytes) {
-                copy.hash = known.value(QStringLiteral("hash")).toString();
-            } else {
-                QString error;
-                const auto snapshot = SaveStore::read(folder.root, *folder.format, entry.name, &error);
-                if (!snapshot) {
-                    plan.warnings << QStringLiteral("%1: %2: %3").arg(folder.runner, entry.name, error);
-                    if (isTarget)
-                        blocked.insert(entry.name);
-                    continue;
-                }
-                copy.hash = hash(*snapshot);
+            QString error;
+            const auto snapshot = SaveStore::read(folder.root, *folder.format, entry.name, &error);
+            if (!snapshot) {
+                plan.warnings << QStringLiteral("%1: %2: %3").arg(folder.runner, entry.name, error);
+                if (isTarget)
+                    blocked.insert(entry.name);
+                continue;
             }
+            const Copy copy{folder.runner, hash(*snapshot), entry.modified, entry.bytes};
             copies[entry.name].append(copy);
             if (!displays.contains(entry.name) || isTarget)
                 displays.insert(entry.name, entry.display);
@@ -287,8 +262,6 @@ SaveSync::Result SaveSync::apply(const Plan& plan, Resolve conflicts, const QStr
     for (auto it = plan.copies.cbegin(); it != plan.copies.cend(); ++it) {
         const QString& name = it.key();
         QList<Copy> all = it.value();
-        for (const Copy& c : all)
-            cacheCopy(record, name, c);
         const auto step = std::find_if(plan.steps.cbegin(), plan.steps.cend(), [&name](const Step& s) { return s.container == name; });
         const QString own = all.front().runner == plan.target.runner ? all.front().hash : QString();
         if (step == plan.steps.cend()) {
@@ -330,9 +303,7 @@ SaveSync::Result SaveSync::apply(const Plan& plan, Resolve conflicts, const QStr
         qint64 bytes = 0;
         for (const QByteArray& blob : written->blobs)
             bytes += blob.size();
-        const Copy fresh{plan.target.runner, writtenHash, written->modified, bytes};
-        cacheCopy(record, name, fresh);
-        all.prepend(fresh);
+        all.prepend(Copy{plan.target.runner, writtenHash, written->modified, bytes});
         setViews(record, name, all, writtenHash, now);
         result.copied.append({name, step->display, step->source.runner, step->source.modified, step->target.has_value()});
     }
