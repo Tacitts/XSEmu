@@ -212,10 +212,21 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if let Err(e) = xsemu_gpu::xs::record::open(Some(path.clone())) {
         eprintln!("xsemu-core: warm-up: the pipeline record can't be added to: {e}; samplers placed here aren't recorded");
     }
-    let record = match Record::read(&path) {
+    let mut record = match Record::read(&path) {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
     };
+    if let Ok(only) = std::env::var("XSEMU_WARMUP_ONLY") {
+        let ids: Vec<u64> = only.split(',').filter_map(|s| u64::from_str_radix(s.trim(), 16).ok()).collect();
+        let keep: std::collections::HashSet<_> = record
+            .programs
+            .iter()
+            .filter(|(_, p)| ids.contains(&xsemu_gpu::xs::call_times::Program::of(&p.native.code).id))
+            .map(|(d, _)| *d)
+            .collect();
+        record.pipelines.retain(|p| p.programs().iter().any(|d| keep.contains(d)));
+        eprintln!("xsemu-core: warm-up: XSEMU_WARMUP_ONLY keeps {} pipelines of {} programs", record.pipelines.len(), keep.len());
+    }
     drop(record_scope);
     if record.pipelines.is_empty() {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
