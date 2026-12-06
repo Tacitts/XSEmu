@@ -1186,7 +1186,7 @@ impl State {
             let exec = self.exec();
             for l in (0..self.lanes).filter(|l| exec >> l & 1 != 0) {
                 for k in 0..4 {
-                    self.v[l][usize::from(m.vdata) + k] = u32::MAX;
+                    self.vload(l, m.vdata + k, u32::MAX);
                 }
             }
             return Ok(());

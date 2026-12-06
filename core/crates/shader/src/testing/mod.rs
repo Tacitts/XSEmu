@@ -3262,17 +3262,13 @@ fn group_info_cases() -> Vec<Case> {
         .collect()
 }
 
-/// A ray traced with `image_bvh_intersect_ray` and `image_bvh64_intersect_ray` in every other lane: each lane EXEC
-/// enables takes the result of a ray that misses every node (four invalid node pointers), the others keep theirs.
+/// Rays that miss every node (four invalid node pointers): `image_bvh_intersect_ray` and `image_bvh64_intersect_ray`
+/// in every other lane, where each lane EXEC enables takes the miss and the others keep their registers; and a
+/// traversal loop, which tests a node, carries on while a lane has a child to visit (at most 16 times) and ends after
+/// the root with every lane's miss.
 fn rays_miss_cases() -> Vec<Case> {
     use Operand::*;
-    let mut a = Asm::new();
-    for k in 0..8 {
-        a.v("v_add_nc_u32", 20 + k, &[Vgpr(0), Int(k as i8)]);
-    }
-    a.sop1("s_mov_b64", Sgpr(24), ExecLo);
-    a.sop1("s_mov_b32", ExecLo, Literal(0x5555_5555));
-    for (op, vdata) in [(crate::isa::Op::ImageBvhIntersectRay, 20), (crate::isa::Op::ImageBvh64IntersectRay, 24)] {
+    let bvh = |op, vdata| {
         let m = crate::isa::Mimg {
             dmask: 0xF,
             dim: 0,
@@ -3291,16 +3287,48 @@ fn rays_miss_cases() -> Vec<Case> {
             srsrc: 8,
             ssamp: 0,
         };
-        a.inst(op, Fields::Mimg(m));
+        (op, Fields::Mimg(m))
+    };
+    let mut t = Asm::new();
+    t.v("v_mov_b32", 20, &[Vgpr(0)]);
+    t.sop1("s_mov_b32", Sgpr(40), Int(0));
+    let (visit, done) = (t.label(), t.label());
+    t.place(visit);
+    t.sop2("s_add_u32", Sgpr(40), Sgpr(40), Int(1));
+    let (op, fields) = bvh(crate::isa::Op::ImageBvhIntersectRay, 20);
+    t.inst(op, fields);
+    t.v("v_cmp_ne_u32", 0, &[Int(-1), Vgpr(20)]);
+    t.branch("s_cbranch_vccz", done);
+    t.sopc("s_cmp_lt_u32", Sgpr(40), Int(16));
+    t.branch("s_cbranch_scc1", visit);
+    t.place(done);
+    t.v("v_mov_b32", 31, &[Sgpr(40)]);
+    t.v("v_cmp_eq_u32", 0, &[Int(-1), Vgpr(20)]);
+    t.v("v_mov_b32", 29, &[Int(1)]);
+    t.v("v_cndmask_b32", 30, &[Int(0), Vgpr(29)]);
+    let traversal = t.finish();
+    let mut a = Asm::new();
+    for k in 0..8 {
+        a.v("v_add_nc_u32", 20 + k, &[Vgpr(0), Int(k as i8)]);
+    }
+    a.sop1("s_mov_b64", Sgpr(24), ExecLo);
+    a.sop1("s_mov_b32", ExecLo, Literal(0x5555_5555));
+    for (op, vdata) in [(crate::isa::Op::ImageBvhIntersectRay, 20), (crate::isa::Op::ImageBvh64IntersectRay, 24)] {
+        let (op, fields) = bvh(op, vdata);
+        a.inst(op, fields);
     }
     a.sop1("s_mov_b64", ExecLo, Sgpr(24));
     let code = a.finish();
     let dump: Vec<Operand> = (20..28).map(Vgpr).collect();
+    let walked: Vec<Operand> = (20..24).chain(30..32).map(Vgpr).collect();
     [Wave::W32, Wave::W64]
         .into_iter()
-        .map(|wave| Case {
+        .flat_map(|wave| {
+            [("rays-miss", &code, &dump), ("rays-traversal", &traversal, &walked)].map(move |(name, code, dump)| (wave, name, code, dump))
+        })
+        .map(|(wave, name, code, dump)| Case {
             pixel: None,
-            name: format!("rays-miss-{}", wave.lanes()),
+            name: format!("{name}-{}", wave.lanes()),
             code: code.clone(),
             wave,
             threads: 64,
