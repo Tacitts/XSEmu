@@ -344,6 +344,32 @@ pub(super) fn counter(cx: &mut Ctx<'_, '_>, op: Op, d: &Ds) -> Result<()> {
     Ok(())
 }
 
+/// Whether `op` only reads the program's LDS.
+pub(super) fn reads_only(op: Op) -> bool {
+    matches!(
+        op,
+        Op::DsRead2B32
+            | Op::DsRead2B64
+            | Op::DsRead2st64B32
+            | Op::DsRead2st64B64
+            | Op::DsReadAddtidB32
+            | Op::DsReadB128
+            | Op::DsReadB32
+            | Op::DsReadB64
+            | Op::DsReadB96
+            | Op::DsReadI16
+            | Op::DsReadI8
+            | Op::DsReadI8D16
+            | Op::DsReadI8D16Hi
+            | Op::DsReadU16
+            | Op::DsReadU16D16
+            | Op::DsReadU16D16Hi
+            | Op::DsReadU8
+            | Op::DsReadU8D16
+            | Op::DsReadU8D16Hi
+    )
+}
+
 /// The groupshared array, declared at its first use: the allocation's dwords, at least one, and after them the dwords
 /// halves that exchange exchange through.
 pub(super) fn array(cx: &mut Ctx<'_, '_>) -> Value {

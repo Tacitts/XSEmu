@@ -795,8 +795,10 @@ const EXCHANGED: [Cross; 10] = [
     Cross::Lds,
 ];
 
-/// The groupshared dwords halves exchange through, after the program's own LDS: four from each half.
-pub const EXCHANGE_DWORDS: u32 = 8;
+/// The groupshared dwords halves exchange through, after the program's own LDS: two areas, each with four from each
+/// half, which exchanges take in turn ([`PARITY`]).
+pub const EXCHANGE_DWORDS: u32 = 16;
+const EXCHANGE_AREA: i64 = EXCHANGE_DWORDS as i64 / 2;
 
 /// Whether a 64-lane compute program whose halves interact runs as halves that exchange rather than as pairs: its
 /// group is one console wave, so the two host waves are the whole host group and, holding the same scalar state, meet
@@ -905,9 +907,11 @@ pub(crate) const SCC: Slot = 253;
 pub(crate) const VGPR: Slot = 256;
 /// How many times the wave has read the clock (`memory::clock`), past the pixel program's export slots.
 pub(crate) const CLOCK: Slot = 1100;
+/// In halves that exchange, the first dword of the exchange area the next exchange writes, past the program's LDS.
+pub(crate) const PARITY: Slot = 1101;
 /// Where the shadow registers that follow descriptors start ([`descriptors::shadow`]): past every other slot.
 pub(crate) const SHADOWS: Slot = 2048;
-const _: () = assert!(SHADOWS > CLOCK && SHADOWS > pixel::VALID && SHADOWS > VGPR + 2 * 256);
+const _: () = assert!(SHADOWS > PARITY && PARITY > CLOCK && CLOCK > pixel::VALID && SHADOWS > VGPR + 2 * 256);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Types {
@@ -1020,6 +1024,9 @@ pub(crate) struct Ctx<'m, 'p> {
     half: Option<Value>,
     /// In [`Layout::Halves`] with cross-half operations, how the halves exchange.
     exchange: Option<Exchange>,
+    /// In halves that exchange, whether the program's LDS has been (read, written) since the group last met in this
+    /// block; `None` at a block's start.
+    lds_since_sync: Option<(bool, bool)>,
     /// In [`Layout::Pairs`], which of this thread's two console lanes the vector pass being written is for.
     sub: u8,
     /// In [`Layout::Pairs`], the scalar writes of a vector instruction's first pass, held until its second has read
@@ -1097,6 +1104,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
             layout,
             half: None,
             exchange: None,
+            lds_since_sync: None,
             sub: 0,
             deferred: None,
             refused: Refusals::default(),
@@ -1272,6 +1280,10 @@ impl<'m, 'p> Ctx<'m, 'p> {
             let zero = self.i32(0);
             self.set(CLOCK, zero);
         }
+        if self.exchanging() {
+            let zero = self.i32(0);
+            self.set(PARITY, zero);
+        }
         for (sgpr, root) in self.driver_sgprs.clone() {
             let zero = self.i32(0);
             match root {
@@ -1415,6 +1427,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
         let program = self.program;
         let block = &program.blocks[i];
         self.exec_known = self.exec_facts.entry(i);
+        self.lds_since_sync = None;
         let mut next = block.at;
         for (index, inst) in block.insts.iter().enumerate() {
             self.index = index;
@@ -1515,8 +1528,15 @@ impl<'m, 'p> Ctx<'m, 'p> {
         self.narrowed = None;
         self.op = inst.op;
         if self.exchanging() && matches!(inst.fields, Fields::Ds(_)) && !matches!(inst.op, Op::DsNop | Op::DsSwizzleB32) {
-            // The halves meet before each LDS access, so each sees the other's accesses in the console wave's order.
-            self.group_sync();
+            // The halves meet before an LDS access that could see or change what the other half did since they last
+            // met, so each sees the other's accesses in the console wave's order: reads after reads need no meeting.
+            let writes = !lds::reads_only(inst.op);
+            let (read, wrote) = self.lds_since_sync.unwrap_or((true, true));
+            if wrote || (writes && read) {
+                self.group_sync();
+            }
+            let (read, wrote) = self.lds_since_sync.unwrap_or_default();
+            self.lds_since_sync = Some((read || !writes, wrote || writes));
         }
         match &inst.fields {
             _ if hwreg::accesses(inst.op) => hwreg::lower(self, inst),
@@ -1687,21 +1707,27 @@ impl<'m, 'p> Ctx<'m, 'p> {
     }
 
     /// In halves that exchange, each half's `own` dwords, as (the lower half's, the upper half's) for each: each half
-    /// writes its own to its groupshared dwords, the group meets, both read both, and the group meets again so the next
-    /// exchange may write them. Both halves reach it, holding the same scalar state, and the group holds no other wave.
+    /// writes its own to its dwords of the area whose turn it is ([`PARITY`]), the group meets, and both read both. The
+    /// next exchange writes the other area, and the one after it this one again only once the group has met at the
+    /// next exchange's barrier, which every thread reaches after its reads here. Both halves reach every exchange in
+    /// the same order, holding the same scalar state, and the group holds no other wave.
     pub fn exchange(&mut self, own: &[Value]) -> Vec<(Value, Value)> {
         let at = self.exchange.as_ref().expect("only halves that exchange exchange").at;
         let half = self.half.expect("halves know their half");
         let mut out = Vec::new();
-        for chunk in own.chunks(EXCHANGE_DWORDS as usize / 2) {
+        for chunk in own.chunks(EXCHANGE_AREA as usize / 2) {
             let lds = lds::array(self);
             let n = chunk.len() as i64;
             let zero = self.i32(0);
+            let parity = self.get(PARITY);
+            let at = self.i32(i64::from(at));
+            let area = self.b.bin(BinOp::Add, at, parity);
             let upper = self.b.cast(CastOp::ZExt, half, self.t.i32);
             let k = self.i32(n);
             let mine = self.b.bin(BinOp::Mul, upper, k);
+            let mine = self.b.bin(BinOp::Add, area, mine);
             for (i, &v) in chunk.iter().enumerate() {
-                let k = self.i32(i64::from(at) + i as i64);
+                let k = self.i32(i as i64);
                 let index = self.b.bin(BinOp::Add, mine, k);
                 let ptr = self.b.gep(lds, vec![zero, index]);
                 self.b.store(ptr, v, 4);
@@ -1709,20 +1735,24 @@ impl<'m, 'p> Ctx<'m, 'p> {
             self.group_sync();
             for i in 0..n {
                 let read = |cx: &mut Self, k: i64| {
-                    let index = cx.i32(i64::from(at) + k);
+                    let k = cx.i32(k);
+                    let index = cx.b.bin(BinOp::Add, area, k);
                     let ptr = cx.b.gep(lds, vec![zero, index]);
                     cx.b.load(ptr, 4)
                 };
                 let (lo, hi) = (read(self, i), read(self, n + i));
                 out.push((lo, hi));
             }
-            self.group_sync();
+            let other = self.i32(EXCHANGE_AREA);
+            let next = self.b.bin(BinOp::Sub, other, parity);
+            self.set(PARITY, next);
         }
         out
     }
 
     /// A barrier of the host group with its groupshared memory, as `s_barrier` is.
     pub fn group_sync(&mut self) {
+        self.lds_since_sync = Some((false, false));
         let mode = self.i32(1 | 8);
         self.op_call("dx.op.barrier", 80, self.t.void, &[self.t.i32], &[Attr::NoDuplicate, Attr::NoUnwind], &[mode]);
     }
@@ -1730,19 +1760,22 @@ impl<'m, 'p> Ctx<'m, 'p> {
     /// Before an instruction of halves that exchange: the masks it reads as data made whole in both halves, and SCC
     /// that holds a whole-mask test made the whole wave's.
     fn before_site(&mut self, site: &crate::ir::halves::Site) {
-        if !site.whole.is_empty() {
-            let own: Vec<Value> = site.whole.iter().map(|&s| self.own_mask(s as Slot)).collect();
-            let w = self.exchange(&own);
-            for (&s, (lo, hi)) in site.whole.iter().zip(w) {
-                self.set(s as Slot, lo);
-                self.set(s as Slot + 1, hi);
-            }
-        }
+        let mut own: Vec<Value> = site.whole.iter().map(|&s| self.own_mask(s as Slot)).collect();
         if site.scc {
             let scc = self.get(SCC);
-            let own = self.b.cast(CastOp::ZExt, scc, self.t.i32);
-            let w = self.exchange(&[own]);
-            let any = self.b.bin(BinOp::Or, w[0].0, w[0].1);
+            own.push(self.b.cast(CastOp::ZExt, scc, self.t.i32));
+        }
+        if own.is_empty() {
+            return;
+        }
+        let w = self.exchange(&own);
+        for (&s, &(lo, hi)) in site.whole.iter().zip(&w) {
+            self.set(s as Slot, lo);
+            self.set(s as Slot + 1, hi);
+        }
+        if site.scc {
+            let (lo, hi) = w[site.whole.len()];
+            let any = self.b.bin(BinOp::Or, lo, hi);
             let zero = self.i32(0);
             let scc = self.b.cmp(Pred::INe, any, zero);
             self.set(SCC, scc);
