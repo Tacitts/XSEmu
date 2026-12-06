@@ -183,9 +183,17 @@ pub const SETTINGS: &[Def] = &[
         id: "gpu.analysis_lane",
         group: "GPU",
         label: "Find what a bind reads on its own thread",
-        help: "With gpu.specialize_buffers, a pipeline's first bind waits for its programs to be read for where their V#s are loaded before it can ask for a build. On, that reading runs on a thread of its own, so it never waits behind a driver compile and each bind asks for its build within moments. Off, it queues on the compile threads with the builds.",
+        help: "With gpu.specialize_buffers, a pipeline's first bind waits for its programs to be read for where their V#s are loaded before it can ask for a build. On, that reading runs on threads of its own (gpu.analysis_threads), so it never waits behind a driver compile and each bind asks for its build within moments. Off, it queues on the compile threads with the builds.",
         kind: Kind::Bool { default: true },
         apply: Apply::Restart,
+    },
+    Def {
+        id: "gpu.analysis_threads",
+        group: "GPU",
+        label: "Bind analysis threads",
+        help: "How many threads read a first bind's programs for where they load their V#s under gpu.analysis_lane. 0 is the PC's hardware threads less 4, as for gpu.compile_threads. The reading is short CPU work at below normal priority, so a burst of new pipelines is read in parallel and the threads sit idle otherwise.",
+        kind: Kind::Int { min: 0, max: 64, default: 0, unit: "threads" },
+        apply: Apply::Live,
     },
     Def {
         id: "gpu.skip_compiling",
