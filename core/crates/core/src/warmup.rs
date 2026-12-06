@@ -109,9 +109,10 @@ pub fn done_line(counts: &Counts, total: u64, secs: f64, cancelled: bool) -> Str
 
 /// What a warmed mark is good for: the adapter and driver `adapter` names (`Gpu::driver_identity`), this build of the
 /// Core, by its executable's size and time, since another build may translate a pipeline differently, and whether
-/// `gpu.raytracing` is on, since with it off a pipeline tracing rays is skipped rather than built.
+/// `gpu.raytracing` and `gpu.ray_misses` are on, since with ray tracing off a pipeline tracing rays is built with its
+/// rays missing or skipped.
 #[cfg(windows)]
-fn host(adapter: &[u8], rays: bool) -> xsemu_gpu::xs::record::Digest {
+fn host(adapter: &[u8], rays: [bool; 2]) -> xsemu_gpu::xs::record::Digest {
     let build = std::env::current_exe().and_then(std::fs::metadata).map_or_else(
         |_| Vec::new(),
         |m| {
@@ -119,7 +120,7 @@ fn host(adapter: &[u8], rays: bool) -> xsemu_gpu::xs::record::Digest {
             [m.len().to_le_bytes(), at.to_le_bytes()].concat()
         },
     );
-    xsemu_gpu::xs::record::host(&[adapter, &build, &[u8::from(rays)]].concat())
+    xsemu_gpu::xs::record::host(&[adapter, &build, &rays.map(u8::from)].concat())
 }
 
 /// `--check`'s line: the recorded pipelines, and those no warm-up has built for this adapter and driver.
@@ -253,7 +254,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         let read_ms = read_started.elapsed().as_secs_f64() * 1e3;
         let adapter_started = Instant::now();
         let host = match xsemu_gpu::device::driver_identity(opts.warp) {
-            Ok(identity) => host(&identity, on("gpu.raytracing")),
+            Ok(identity) => host(&identity, [on("gpu.raytracing"), on("gpu.ray_misses")]),
             Err(e) => return fail(NO_DEVICE, format!("no D3D12 adapter: {e}")),
         };
         let unwarmed = record.unwarmed(&host);
@@ -273,7 +274,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         Ok(g) => g,
         Err(e) => return fail(NO_DEVICE, format!("no D3D12 device: {e}")),
     };
-    let host = host(&gpu.driver_identity(), on("gpu.raytracing"));
+    let host = host(&gpu.driver_identity(), [on("gpu.raytracing"), on("gpu.ray_misses")]);
     let caches = std::path::absolute(sandbox.join("xsemu-shader-cache"))
         .and_then(|f| xsemu_shader::cache::set_folder(Some(f)))
         .and_then(|()| std::path::absolute(sandbox.join("xsemu-pipeline-cache")))
@@ -281,6 +282,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if let Err(e) = caches {
         return fail(1, format!("the caches: {e}"));
     }
+    xsemu_gpu::xs::compile::set_ray_misses(on("gpu.ray_misses"));
     let warmer = match Warmer::new(gpu, on("gpu.raytracing"), &record) {
         Ok(w) => Arc::new(w),
         Err(hr) => return fail(NO_DEVICE, format!("the console device: {hr:#010x}")),

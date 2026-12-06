@@ -1084,3 +1084,15 @@ fn images_of_a_known_class_translate_for_that_class() {
     eprintln!("{c} bytes of DXIL for known classes, {k} guarded, {g} generic");
     assert!(c < k && k < g, "{c} known, {k} guarded, {g} generic");
 }
+
+/// A traversal loop over rays that miss every node visits the root once and ends with a miss in every lane: the four
+/// results are invalid node pointers, one pass ran, and the miss flag is set.
+#[test]
+fn a_traversal_of_rays_that_miss_ends_after_the_root_with_a_miss() {
+    for name in ["rays-traversal-32", "rays-traversal-64"] {
+        let case = cases().into_iter().find(|c| c.name == name).unwrap();
+        for thread in [0, 31, 63] {
+            assert_eq!(dump_of(&case, 0, thread), [u32::MAX, u32::MAX, u32::MAX, u32::MAX, 1, 1], "{name} thread {thread}");
+        }
+    }
+}
