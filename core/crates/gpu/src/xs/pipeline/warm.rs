@@ -33,6 +33,9 @@ pub enum Built {
     Kept,
     /// Compiled and kept, its driver compile taking `ms`, of `dxil` bytes.
     Compiled { ms: f64, dxil: usize },
+    /// The pipeline cache holds its compiled form, and the driver was given it (`CachedPSO`), taking `ms`: the driver
+    /// keeps what it makes of it in its own cache, under this executable's name, for the runs after.
+    ReadBack { ms: f64 },
     /// Its programs trace rays, and `gpu.raytracing` is off.
     RaysOff,
     /// Not compiled: the warm-up was cancelled while it waited for memory.
@@ -129,19 +132,27 @@ impl Warmer {
         }
     }
 
-    /// Compiles `t` unless the pipeline cache holds its compiled form or a refusal of it. With `wait`, it starts once
+    /// Compiles `t` unless the pipeline cache holds its compiled form or a refusal of it; a compiled form it holds is
+    /// given to the driver with `read_back`, else left alone. With `wait`, it starts once
     /// the compile memory gate ([`compile::admit`]) lets it, unless `cancelled` is set by then; without, `t` comes back
     /// (`Ok(Err(t))`) when the gate won't let it start now ([`compile::try_admit`]), for the caller to take other work.
     /// `running` is called with its DXIL bytes as the driver compile starts, and what it returns is held until it ends.
     pub fn compile<G>(
         &self,
         t: Translated,
+        read_back: bool,
         cancelled: &AtomicBool,
         wait: bool,
         running: impl FnOnce(usize) -> G,
     ) -> Result<Result<Built, Translated>, String> {
         if pipeline_cache::has(&t.key) {
-            return Ok(Ok(Built::Kept));
+            if !read_back {
+                return Ok(Ok(Built::Kept));
+            }
+            let _running = running(t.dxil);
+            let started = Instant::now();
+            (t.compile)(&self.device.inner).map_err(|(hr, why)| format!("{why} ({hr:#010x})"))?;
+            return Ok(Ok(Built::ReadBack { ms: started.elapsed().as_secs_f64() * 1e3 }));
         }
         if pipeline_cache::refused(&super::on_this_stack(&t.refusal)) {
             return Err("the host gave up compiling it before, on this adapter and driver".into());

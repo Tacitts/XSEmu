@@ -645,7 +645,17 @@ pub fn host(identity: &[u8]) -> Digest {
 impl Record {
     /// Its pipelines no warm-up has tried for the Core build, adapter and driver `host` names.
     pub fn unwarmed(&self, host: &Digest) -> usize {
-        self.keys.iter().filter(|k| !self.warmed.contains(&(**k, *host))).count()
+        self.unwarmed_for(std::slice::from_ref(host))
+    }
+
+    /// Its pipelines no warm-up has tried for one or more of `hosts`.
+    pub fn unwarmed_for(&self, hosts: &[Digest]) -> usize {
+        self.keys.iter().filter(|k| hosts.iter().any(|h| !self.is_warmed(k, h))).count()
+    }
+
+    /// Whether a warm-up tried the pipeline of digest `pipeline` for `host`.
+    pub fn is_warmed(&self, pipeline: &Digest, host: &Digest) -> bool {
+        self.warmed.contains(&(*pipeline, *host))
     }
 }
 
@@ -837,6 +847,24 @@ mod tests {
         file.extend(frame(WARMED, &[&record.keys[0][..], &this[..]].concat()));
         let record = Record::parse(&file);
         assert_eq!((record.unwarmed(&this), record.unwarmed(&other), record.unreadable), (1, 2, 0));
+    }
+
+    /// A pipeline is warmed for several hosts (a Core build, and a read-back under the executable's name) only once
+    /// a warm-up tried it for each.
+    #[test]
+    fn a_pipeline_is_warmed_for_several_hosts_only_once_tried_for_each() {
+        let mut file = MAGIC.to_vec();
+        for (order, p) in pipelines([1; 16], [2; 16]).iter().enumerate() {
+            file.extend(frame(PIPELINE, &pipeline_payload(order as u64, p)));
+        }
+        let (build, name) = (host(b"build"), host(b"read back under a name"));
+        let keys = Record::parse(&file).keys;
+        file.extend(frame(WARMED, &[&keys[0][..], &build[..]].concat()));
+        file.extend(frame(WARMED, &[&keys[1][..], &build[..]].concat()));
+        file.extend(frame(WARMED, &[&keys[1][..], &name[..]].concat()));
+        let record = Record::parse(&file);
+        assert_eq!((record.unwarmed_for(&[build, name]), record.unwarmed(&build), record.unwarmed(&name)), (1, 0, 1));
+        assert!(record.is_warmed(&keys[1], &name) && !record.is_warmed(&keys[0], &name));
     }
 
     #[test]
