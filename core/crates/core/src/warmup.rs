@@ -229,6 +229,14 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         record.pipelines.retain(|p| p.programs().iter().any(|d| keep.contains(d)));
         eprintln!("xsemu-core: warm-up: XSEMU_WARMUP_ONLY keeps {} pipelines of {} programs", record.pipelines.len(), keep.len());
     }
+    if let Some(k) = std::env::var("XSEMU_WARMUP_EVERY").ok().and_then(|k| k.parse::<usize>().ok()).filter(|&k| k > 0) {
+        let mut i = 0;
+        record.pipelines.retain(|_| {
+            i += 1;
+            (i - 1) % k == 0
+        });
+        eprintln!("xsemu-core: warm-up: XSEMU_WARMUP_EVERY keeps {} pipelines", record.pipelines.len());
+    }
     drop(record_scope);
     if record.pipelines.is_empty() {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
