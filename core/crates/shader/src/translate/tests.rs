@@ -874,6 +874,36 @@ fn images_through_a_table_and_a_heap_translate_to_valid_dxil() {
     }
 }
 
+/// Descriptors no table or heap load reaches (a table's T# changed by scalar ALU, an S# in user SGPRs of no parameter)
+/// translate to valid DXIL that looks their words up in the dynamic table, and need no root slot of their own; a store
+/// through one and a load through a table beside it translate too.
+#[test]
+fn descriptors_from_no_table_load_are_looked_up_by_their_words() {
+    for wave in [Wave::W32, Wave::W64] {
+        let mut a = crate::testing::Asm::new();
+        if wave == Wave::W64 {
+            a.v("v_readfirstlane_b32", 100, &[Operand::Vgpr(0)]);
+        }
+        image_descriptors(&mut a);
+        a.sop2("s_xor_b32", Operand::Sgpr(9), Operand::Sgpr(9), Operand::Literal(0x100));
+        a.sop2("s_or_b32", Operand::Sgpr(27), Operand::Sgpr(27), Operand::Literal(0x8000_0000));
+        let mut b = a.clone();
+        a.image("image_load", 4, 0, 8, 0, 0xF, 1);
+        a.image("image_sample_lz", 4, 0, 8, 0, 0xF, 1);
+        b.image("image_store", 4, 0, 24, 0, 0xF, 1);
+        b.image("image_load", 4, 0, 16, 0, 0xF, 1);
+        for (name, a, slots) in [("loads", a, &[][..]), ("stores", b, &[2][..])] {
+            let mut p = with_images(a.finish());
+            p.wave = wave;
+            let t = translate(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(t.heap_slots, slots, "{name}");
+            check(&format!("dynamic-{name}-{wave:?}"), &t);
+        }
+    }
+    assert_eq!(crate::binding::dynamic::hash(&[1, 2, 3, 4]), crate::binding::dynamic::hash(&[1, 2, 3, 4]));
+    assert_ne!(crate::binding::dynamic::hash(&[1, 2, 3, 4]), crate::binding::dynamic::hash(&[1, 2, 3, 5]));
+}
+
 /// Samples of each dimension with a static S# (constant in the code), one from a sampler table (root slot 0, at `s0`)
 /// and one from a sampler heap (root slot 3, at `s2`).
 #[test]
@@ -997,8 +1027,11 @@ fn static_samplers_built_with_64_bit_operations_translate_to_valid_dxil() {
             a.sop2("s_add_u32", pair(40), pair(40), Operand::Int(0));
         }
     });
-    let e = long.expect_err("a value made through more definitions than the fold looks through");
-    assert!(e.to_string().ends_with("written by s_add_u32"), "{e}");
+    assert_eq!(
+        long.map_err(|e| e.to_string()),
+        Ok(Vec::new()),
+        "an S# made through more definitions than the fold looks through is looked up by its words, no static sampler"
+    );
 }
 
 /// Descriptors read through a table whose address the program takes from root constants (root slot 0, `s0`-`s2`): an S#
@@ -1574,7 +1607,8 @@ fn images_that_arent_heap_indexed_or_taken_are_refused_by_name() {
             a.place(join);
             a.image("image_store", 4, 0, 32, 0, 0xF, 1);
         }),
-        "image_store with a T# not read from a table or a resource heap: several definitions, one of them user SGPRs (no parameter)"
+        "translated",
+        "a T# from a load on one path and user SGPRs on the other is looked up by its words"
     );
     assert_eq!(
         refusal(&|a| {
@@ -1758,7 +1792,8 @@ fn images_that_arent_heap_indexed_or_taken_are_refused_by_name() {
     assert_eq!(refusal(&|a| gather(a, "image_sample_c_cd", 8, 0x1, 1)), "image_sample_c_cd isn't translated yet");
     assert_eq!(
         refusal(&|a| a.image("image_load", 4, 0, 32, 0, 0xF, 1)),
-        "image_load with a T# not read from a table or a resource heap: user SGPRs (no parameter)"
+        "translated",
+        "a T# in user SGPRs of no parameter is looked up by its words"
     );
     assert_eq!(refusal(&|a| a.image("image_load", 4, 0, 8, 0, 0xF, 3)), "image_load with a cube or multisampled image");
     assert_eq!(refusal(&|a| a.image("image_store", 4, 0, 8, 0, 0x7, 1)), "translated", "a store of fewer than four channels");
@@ -1766,7 +1801,8 @@ fn images_that_arent_heap_indexed_or_taken_are_refused_by_name() {
     assert_eq!(refusal(&|a| gather(a, "image_sample", 8, 0xF, 1)), "translated", "a compute program's quads are the console's");
     assert_eq!(
         refusal(&|a| a.image("image_sample_c", 4, 0, 8, 0, 0xF, 1)),
-        "image_sample_c with an S# neither constant nor read from a table or a sampler heap: user SGPRs (no parameter)"
+        "translated",
+        "an S# in user SGPRs of no parameter is looked up by its words"
     );
 }
 
