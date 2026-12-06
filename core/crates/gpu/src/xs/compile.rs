@@ -393,6 +393,11 @@ impl<T: Send + Sync + 'static> Pending<T> {
         v
     }
 
+    /// The value once it's made, without waiting or saying it is wanted.
+    pub fn peek(&self) -> Option<&T> {
+        self.0.value.get()
+    }
+
     /// The value, waiting for it as [`Pending::get`] does up to `limit`, or without a limit for `None`, and no longer
     /// than what is left of the frame's wait budget ([`set_wait_budget`]). `None` while it isn't made and the wait ran
     /// out, its job first in the pool's queue all the same. Once a wait ran out its own `limit` rather than the budget,

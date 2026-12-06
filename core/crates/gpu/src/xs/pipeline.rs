@@ -467,6 +467,21 @@ impl PipelineState {
         Ok((&built.programs, host))
     }
 
+    /// Whether a bind now could run its calls: one that waits for the pipeline (`must`, its own dispatches' wait, or
+    /// `gpu.skip_compiling` off), or one of its builds compiled. False means a bind skips the call while the pipeline is
+    /// made, or always with its rays off, so the Core's own work for that call (an indirect call's argument gathers) can be
+    /// left out.
+    pub fn may_issue(&self, must: bool) -> bool {
+        if !self.device.inner.raytracing && self.skipped_without_rays() {
+            return false;
+        }
+        if must || self.waits || !compile::skips() {
+            return true;
+        }
+        let compiled = |b: &Building| matches!(b.peek(), Some(Ok(built)) if matches!(built.host.peek(), Some(Ok(_))));
+        self.built.get().into_iter().chain(self.variants.iter().filter_map(|v| v.get().map(|(_, b)| b))).any(compiled)
+    }
+
     /// What a bind reads for each of the pipeline's programs, under `gpu.specialize_buffers`; `None` where it reads no
     /// V# word and finds no images apart, or traces rays while `gpu.raytracing` is off. `Err` with [`compile::COMPILING`] while the places are found,
     /// as [`ready`] says.

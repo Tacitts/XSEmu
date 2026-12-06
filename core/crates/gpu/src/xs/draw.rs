@@ -755,48 +755,57 @@ unsafe extern "system" fn execute_indirect(
             return;
         }
     };
-    let counting = counted.is_some();
-    let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
-        Ok(s) => s.into_iter(),
-        Err(why) => {
-            failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
-            super::activity::add(super::activity::Count::IndirectDropped, 1);
-            return;
-        }
-    };
-    let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
-    let copying = |l: &ID3D12GraphicsCommandList| {
-        let a = args.record(l);
-        let c = counted.as_ref().map_or((None, 0), |c| {
-            let (b, at) = c.record(l);
-            (Some(b), at)
-        });
-        (a, c)
-    };
-    let gather = match (&args, &counted) {
-        (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
-        (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
-        _ => super::call_times::Kind::InPlace,
-    };
-    let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
-    let Some(((a, a_at), (c, c_at))) = recorded else {
-        return;
+    // A call its bind will skip while its pipeline compiles takes no gather room and runs none of its gathers; should
+    // the pipeline be done by the bind, that one call is skipped all the same.
+    let recorded = if rec.may_issue(kind != Indirect::Dispatch) {
+        let counting = counted.is_some();
+        let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
+            Ok(s) => s.into_iter(),
+            Err(why) => {
+                failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
+                super::activity::add(super::activity::Count::IndirectDropped, 1);
+                return;
+            }
+        };
+        let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
+        let copying = |l: &ID3D12GraphicsCommandList| {
+            let a = args.record(l);
+            let c = counted.as_ref().map_or((None, 0), |c| {
+                let (b, at) = c.record(l);
+                (Some(b), at)
+            });
+            (a, c)
+        };
+        let gather = match (&args, &counted) {
+            (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
+            (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
+            _ => super::call_times::Kind::InPlace,
+        };
+        let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
+        let Some(recorded) = recorded else { return };
+        Some(recorded)
+    } else {
+        None
     };
     // SAFETY: the title's resource pointers, which the planning above found to be the Core's.
     let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
     // SAFETY: a recording host list; the buffers are the title's, live until the GPU is done with them, or the
     // allocator's, kept until it is reset.
-    let issue = |l: &ID3D12GraphicsCommandList| unsafe { l.ExecuteIndirect(&host, max, &a, a_at, c.as_ref(), c_at) };
+    let issue = |l: &ID3D12GraphicsCommandList| {
+        if let Some(((a, a_at), (c, c_at))) = &recorded {
+            unsafe { l.ExecuteIndirect(&host, max, a, *a_at, c.as_ref(), *c_at) }
+        }
+    };
     match kind {
         Indirect::Draw | Indirect::DrawIndexed => draw_with(p, SITE, 0, 0, false, issue),
         Indirect::DispatchMesh => draw_with(p, SITE, 0, 0, true, issue),
         Indirect::Dispatch => match rec.dispatch_prepared(
             |l, allocator, call, threads, predicate| {
-                let Some((pass, budget)) = guard else { return };
+                let (Some((pass, budget)), Some(((a, a_at), (c, c_at)))) = (guard, &recorded) else { return };
                 let checked = super::clamp::Checked { call, args: address(arguments, at).unwrap_or(0), threads: threads.iter().product() };
                 let records = super::clamp::Records {
-                    args: (&a, a_at),
-                    count: c.as_ref().map(|c| (c, c_at)),
+                    args: (a, *a_at),
+                    count: c.as_ref().map(|c| (c, *c_at)),
                     commands: max,
                     stride: s.inner.stride,
                     budget,
