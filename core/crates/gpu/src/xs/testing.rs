@@ -5688,6 +5688,89 @@ mod compute {
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
+    /// A guarded indirect dispatch the title's predicate skips still has its records copied into their room, so its
+    /// pass reads them and not what an earlier list left there: a later dispatch in the list keeps its budget.
+    #[test]
+    fn a_predicated_indirect_dispatch_is_charged_its_own_records() {
+        let Some(d) = title_device() else { return };
+        if let Some(lacks) = host_lacks() {
+            super::skip(&format!("the host can't run translated programs ({lacks})"));
+            return;
+        }
+        let root = signature(&d);
+        let cs = container(&store_ids());
+        let create: Create = call(d.as_raw(), "CreateComputePipelineState");
+        let mut out = std::ptr::null_mut();
+        // SAFETY: the method's shape.
+        let pipeline = take(unsafe { create(d.as_raw(), &desc(&root, &cs), &IID_PIPELINE_STATE, &mut out) }, out);
+        let memory = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &buffer_uav(512), 0x8);
+        let at = gpu_address(&memory);
+        let back = committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(512), 0x400);
+        let (large, empty, one) = (
+            committed(&d, D3D12_HEAP_TYPE_UPLOAD, &buffer(256), 0xAC3),
+            committed(&d, D3D12_HEAP_TYPE_UPLOAD, &buffer(256), 0xAC3),
+            committed(&d, D3D12_HEAP_TYPE_UPLOAD, &buffer(256), 0xAC3),
+        );
+        let predicate = committed(&d, D3D12_HEAP_TYPE_UPLOAD, &buffer(16), 0xAC3);
+        // SAFETY: mapped upload buffers: three records of 2^20 groups, three empty ones, one group, a zero predicate.
+        unsafe {
+            std::ptr::copy_nonoverlapping([1024u32, 1024, 1, 1024, 1024, 1, 1024, 1024, 1].as_ptr(), map(&large).cast(), 9);
+            std::ptr::write_bytes(map(&empty), 0, 256);
+            std::ptr::copy_nonoverlapping([1u32, 1, 1].as_ptr(), map(&one).cast(), 3);
+            std::ptr::write_bytes(map(&predicate), 0, 16);
+        }
+        let dispatches = super::graphics::command_signature(&d, &[[D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH.0 as u32, 0, 0, 0]], 12);
+        let (q, a, f) = (super::queue(&d, DIRECT), super::allocator(&d, DIRECT), super::fence(&d));
+        let record = |l: &Unknown, steps: &[(Option<&Unknown>, &Unknown, u32, u64, u32)], read: bool| {
+            let raw = l.as_raw();
+            let set_signature: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetComputeRootSignature");
+            let set_constants: unsafe extern "system" fn(*mut c_void, u32, u32, *const u32, u32) =
+                call(raw, "SetComputeRoot32BitConstants");
+            let set_pipeline: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetPipelineState");
+            let indirect: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut c_void, u64, *mut c_void, u64) =
+                call(raw, "ExecuteIndirect");
+            let set_predication: unsafe extern "system" fn(*mut c_void, *mut c_void, u64, i32) = call(raw, "SetPredication");
+            let barrier: unsafe extern "system" fn(*mut c_void, u32, *const crate::xs::commands::Barrier) = call(raw, "ResourceBarrier");
+            let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u64, *mut c_void, u64, u64) = call(raw, "CopyBufferRegion");
+            let equal_zero = D3D12_PREDICATION_OP_EQUAL_ZERO.0;
+            // SAFETY: the methods' shapes, with the test's objects.
+            unsafe {
+                set_signature(raw, root.as_raw());
+                set_pipeline(raw, pipeline.as_raw());
+                for &(predicated, arguments, max, to, base) in steps {
+                    set_predication(raw, predicated.map_or(std::ptr::null_mut(), |p| p.as_raw()), 0, equal_zero);
+                    set_constants(raw, 0, 3, [(at + to) as u32, ((at + to) >> 32) as u32, base].as_ptr(), 0);
+                    indirect(raw, dispatches.as_raw(), max, arguments.as_raw(), 0, std::ptr::null_mut(), 0);
+                }
+                set_predication(raw, std::ptr::null_mut(), 0, equal_zero);
+                if read {
+                    barrier(raw, 1, &crate::xs::commands::Barrier::transition(memory.as_raw(), 0xffff_ffff, 0x8, 0x800));
+                    copy(raw, back.as_raw(), 0, memory.as_raw(), 0, 512);
+                }
+            }
+        };
+        let reset: unsafe extern "system" fn(*mut c_void) -> i32 = call(a.as_raw(), "Reset");
+        let first = super::list(&d, DIRECT, &a);
+        record(&first, &[(Some(&predicate), &large, 3, 0, 100)], false);
+        assert_eq!(close(&first), S_OK);
+        super::execute(&q, &[&first]);
+        super::signal(&q, &f, 1);
+        super::wait_cpu(&f, 1);
+        // SAFETY: the method's shape; the GPU is done with the allocator's list.
+        assert_eq!(unsafe { reset(a.as_raw()) }, S_OK);
+        let second = super::list(&d, DIRECT, &a);
+        record(&second, &[(Some(&predicate), &empty, 3, 0, 100), (None, &one, 1, 256, 300)], true);
+        assert_eq!(close(&second), S_OK);
+        super::execute(&q, &[&second]);
+        super::signal(&q, &f, 2);
+        super::wait_cpu(&f, 2);
+        // SAFETY: a mapped readback buffer of 512 bytes the GPU is done with.
+        let got = unsafe { std::slice::from_raw_parts(map(&back).cast::<u32>(), 128) };
+        assert_eq!(&got[..64], &[0; 64][..], "the predicated dispatches are skipped");
+        assert_eq!(&got[64..], &(300..364).collect::<Vec<u32>>()[..], "the last one runs as asked");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
     /// An indirect mesh dispatch's group counts are copied into a gather buffer and flattened there into the one row of
     /// groups `DispatchMesh` issues, and into nothing past the row the host takes; the bytes between commands stay.
     #[test]

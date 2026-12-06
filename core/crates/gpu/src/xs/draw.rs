@@ -747,14 +747,16 @@ unsafe extern "system" fn execute_indirect(
         }
     };
     let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
-    let Some(((a, a_at), (c, c_at))) = rec.record(|l| {
+    let copying = |l: &ID3D12GraphicsCommandList| {
         let a = args.record(l);
         let c = counted.as_ref().map_or((None, 0), |c| {
             let (b, at) = c.record(l);
             (Some(b), at)
         });
         (a, c)
-    }) else {
+    };
+    let recorded = if guard.is_some() { rec.record_lifted(copying) } else { rec.record(copying) };
+    let Some(((a, a_at), (c, c_at))) = recorded else {
         return;
     };
     // SAFETY: the title's resource pointers, which the planning above found to be the Core's.

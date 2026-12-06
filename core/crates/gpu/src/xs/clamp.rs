@@ -176,7 +176,7 @@ mod host {
 RWByteAddressBuffer args : register(u0);
 RWByteAddressBuffer state : register(u1);
 RWByteAddressBuffer count : register(u2);
-cbuffer Pass : register(b0) { uint commands; uint stride; uint threads; uint budget; uint fresh; uint call; uint counted; uint logged_max; };
+cbuffer Guard : register(b0) { uint commands; uint stride; uint threads; uint budget; uint fresh; uint call; uint counted; uint logged_max; };
 [numthreads(1, 1, 1)]
 void main() {
     uint remaining = fresh != 0 ? budget : state.Load(0);
@@ -311,8 +311,9 @@ void main() {
 
         /// Records `pass` over `records` of dispatch `checked` on `list`, before the dispatch's own pipeline is set;
         /// `false` when there's no memory for the log, and the dispatch then runs as the title asked. The pass runs
-        /// with the title's predicate lifted, so a list's first pass
-        /// always opens its budget; a dispatch the predicate then skips is charged all the same.
+        /// with the title's predicate lifted, as the copies of the records into their room do
+        /// ([`crate::xs::list::Recorder::record_lifted`]), so a list's first pass always opens its budget and every
+        /// pass reads the dispatch's own records; a dispatch the predicate then skips is charged all the same.
         pub fn record(
             &mut self,
             device: &ID3D12Device,
@@ -383,10 +384,7 @@ void main() {
             ];
             // SAFETY: a recording host list; the rooms live until the allocator's reset, the buffer and the pass with
             // the allocator and the device. The dispatch's own pipeline and root signature are set after this.
-            unsafe {
-                if records.predicate.is_some() {
-                    list.SetPredication(None, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-                }
+            crate::xs::list::lifted(list, records.predicate, || unsafe {
                 list.ResourceBarrier(&before);
                 list.SetComputeRootSignature(&pass.root);
                 list.SetPipelineState(&pass.pipeline);
@@ -396,10 +394,7 @@ void main() {
                 list.SetComputeRoot32BitConstants(3, constants.len() as u32, constants.as_ptr().cast(), 0);
                 list.Dispatch(1, 1, 1);
                 list.ResourceBarrier(&after);
-                if let Some((buffer, offset, op)) = records.predicate {
-                    list.SetPredication(buffer, *offset, *op);
-                }
-            }
+            });
             true
         }
 

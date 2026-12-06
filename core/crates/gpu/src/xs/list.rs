@@ -101,6 +101,21 @@ const GATHER_ALIGNMENT: u64 = 256;
 /// A predicate (`SetPredication`): the buffer, the offset of its 64-bit value and the op.
 pub type Predicate = (ID3D12Resource, u64, D3D12_PREDICATION_OP);
 
+/// Records `f` on `list` with `predicate`, the title's predicate set on it, lifted, and sets it back after: the
+/// Core's own work that must run whatever the title's predicate says (the indirect guard's copies and pass).
+pub fn lifted<R>(list: &ID3D12GraphicsCommandList, predicate: Option<&Predicate>, f: impl FnOnce() -> R) -> R {
+    if predicate.is_some() {
+        // SAFETY: a recording host list.
+        unsafe { list.SetPredication(None, 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
+    }
+    let out = f();
+    if let Some((buffer, offset, op)) = predicate {
+        // SAFETY: a recording host list and the title's live predicate buffer.
+        unsafe { list.SetPredication(buffer, *offset, *op) };
+    }
+    out
+}
+
 /// A base shading rate and its two combiners.
 pub type ShadingRate = (D3D12_SHADING_RATE, [D3D12_SHADING_RATE_COMBINER; 2]);
 
@@ -382,6 +397,12 @@ impl Recorder {
     /// command on a closed list is on the console).
     pub fn record<R>(&self, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
         self.lock().current.as_ref().map(|s| f(s.list()))
+    }
+
+    /// [`Recorder::record`], with the title's predicate, if one is set, lifted around `f` ([`lifted`]).
+    pub fn record_lifted<R>(&self, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
+        let r = self.lock();
+        r.current.as_ref().map(|s| lifted(s.list(), r.predication.as_ref(), || f(s.list())))
     }
 
     /// Under `gpu.probe`, records a read of the watched dword after `op`, which the list just recorded.
