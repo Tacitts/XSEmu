@@ -263,7 +263,8 @@ mod tests {
         presented(0x10);
         let deep: Vec<u64> = (1..=MOST as u64).map(|k| 0x10 + k * 0x100).collect();
         wrote(3, &deep, &[]);
-        assert_eq!(nearest([deep[0]]), Some(4));
+        new_frame();
+        assert_eq!(nearest([deep[1]]), Some(4), "reached a present later than the rest");
         wrote(0, &[0xb222_0000], &[]);
         assert_eq!(nearest([0xb222_0000]), Some(1), "a frame's nearer input takes a deeper one's place");
         assert_eq!(MARKED.read().unwrap().as_ref().unwrap().len(), MOST + 1, "the most kept");
