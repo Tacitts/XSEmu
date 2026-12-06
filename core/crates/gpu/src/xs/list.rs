@@ -561,6 +561,25 @@ impl Recorder {
         known
     }
 
+    /// Under `gpu.frame_diag_buffers_of`: the buffers a program of layout `layout` binds as the root arguments stand.
+    fn diag_ranges(&self, compute: bool, layout: &[RootParam], found: &Found) -> Vec<(u64, u64)> {
+        let _scope = owner_scope(Owner::Telemetry);
+        let r = self.lock();
+        let args = if compute { &r.roots.compute } else { &r.roots.graphics };
+        let bindless = &self.device.inner.bindless;
+        binder::buffer_ranges(layout, args, &found.places, |at| bindless.heap_word(at))
+    }
+
+    /// Copies the first bytes of each of `ranges` right after the call just recorded on `l`.
+    fn diag_buffers(&self, gpu: &ID3D12Device, l: &ID3D12GraphicsCommandList, ranges: Vec<(u64, u64)>) {
+        let _scope = owner_scope(Owner::Telemetry);
+        let bound = ranges
+            .into_iter()
+            .map(|(a, n)| (a, n, super::commands::host_spans(self, a, super::frame_diag::buffer_bytes(n), false)))
+            .collect();
+        super::frame_diag::buffers(gpu, l, self as *const _ as usize, bound);
+    }
+
     /// `SetPipelineState` on a list that's recording.
     pub fn set_pipeline(&self, pipeline: ComPtr<PipelineState>) {
         let _scope = owner_scope(Owner::GpuObjects);
@@ -624,7 +643,13 @@ impl Recorder {
         let pso = &pipeline.inner;
         let _scope = owner_scope(Owner::GpuObjects);
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let (programs, host) = pso.bind(&|layout, found| self.known(true, pso, layout, found, &runs, &words))?;
+        let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
+        let (programs, host) = pso.bind(&|layout, found| {
+            if diag {
+                diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, found));
+            }
+            self.known(true, pso, layout, found, &runs, &words)
+        })?;
         let Programs::Compute { program, threads } = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a graphics pipeline".into()));
         };
@@ -664,6 +689,9 @@ impl Recorder {
         let gpu = &self.device.inner.gpu.device;
         allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || issue(l, *threads));
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
+        if diag {
+            self.diag_buffers(gpu, l, diag_buffers.into_inner());
+        }
         Ok(())
     }
 
@@ -701,7 +729,14 @@ impl Recorder {
         let Some(pipeline) = pipeline else { return Err((E_INVALIDARG, "no pipeline is set".into())) };
         let _scope = owner_scope(Owner::GpuObjects);
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let (programs, host) = pipeline.inner.bind(&|layout, found| self.known(false, &pipeline.inner, layout, found, &runs, &words))?;
+        let diag = super::frame_diag::wants_buffers(pipeline.inner.programs_named().iter().map(|p| p.id));
+        let diag_buffers = RefCell::new(Vec::new());
+        let (programs, host) = pipeline.inner.bind(&|layout, found| {
+            if diag {
+                diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, found));
+            }
+            self.known(false, &pipeline.inner, layout, found, &runs, &words)
+        })?;
         let Programs::Graphics(stages) = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a compute pipeline".into()));
         };
@@ -787,6 +822,12 @@ impl Recorder {
             super::call_times::Shape::Draw
         });
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
+        if diag {
+            let mut ranges = diag_buffers.into_inner();
+            ranges.sort_unstable();
+            ranges.dedup();
+            self.diag_buffers(gpu, l, ranges);
+        }
         Ok(())
     }
 }
