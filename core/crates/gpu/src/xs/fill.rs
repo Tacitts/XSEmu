@@ -96,6 +96,9 @@ pub struct Tracked {
     states: Mutex<Vec<D3D12_RESOURCE_STATES>>,
     /// The GPU untile's terms for its description, once a fill has asked; none where the program can't untile it.
     tables: OnceLock<Option<Arc<Tables>>>,
+    /// Its description's fill layout, once a fill has asked while `gpu.fill_plans` is on; none where the Core can't
+    /// untile it.
+    layout: OnceLock<Option<Arc<Layout>>>,
     /// The host heap over its title memory the GPU untile last read it through, kept open while it lives so its next
     /// fill finds it open.
     chunk: Mutex<Option<Arc<Chunk>>>,
@@ -127,6 +130,7 @@ impl Tracked {
             fillable,
             states: Mutex::new(vec![state; subresources as usize]),
             tables: OnceLock::new(),
+            layout: OnceLock::new(),
             chunk: Mutex::default(),
             no_heap: AtomicBool::new(false),
         })
@@ -468,6 +472,8 @@ pub struct Fills {
     written: Arc<Mutex<BTreeSet<u64>>>,
     /// The GPU untile's terms by texture description, shared by the textures alive with it.
     tables: Mutex<HashMap<[u64; 11], Weak<Tables>>>,
+    /// Fill layouts by texture description, shared by the textures alive with it (`gpu.fill_plans`).
+    layouts: Mutex<HashMap<[u64; 11], Weak<Layout>>>,
     /// The title's page pools the GPU untile has read through, by base (`gpu.untile_pool_windows`).
     pools: Mutex<BTreeMap<u64, Pool>>,
     /// Tests: this device untiles on the GPU whatever `gpu.untile_on_gpu` says, and counts the subresources it did.
@@ -489,6 +495,7 @@ impl Default for Fills {
             tiles: Arc::default(),
             written,
             tables: Mutex::default(),
+            layouts: Mutex::default(),
             pools: Mutex::default(),
             #[cfg(test)]
             force_gpu: AtomicBool::new(false),
@@ -499,6 +506,21 @@ impl Default for Fills {
 }
 
 impl Fills {
+    /// The fill layout of `r`'s description: the one a texture alive with the same description has, else a new one.
+    pub(super) fn layout(&self, device: &ID3D12Device, r: &Resource) -> Option<Arc<Layout>> {
+        let key = fields(&r.desc);
+        let mut shared = self.layouts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = shared.get(&key).and_then(Weak::upgrade) {
+            return Some(l);
+        }
+        let l = Arc::new(Layout::new(device, r)?);
+        if shared.len() >= 64 && shared.len().is_power_of_two() {
+            shared.retain(|_, w| w.strong_count() > 0);
+        }
+        shared.insert(key, Arc::downgrade(&l));
+        Some(l)
+    }
+
     /// `RegisterPagePoolX` and `UnregisterPagePoolX`: the windows the GPU untile kept over the pool at `base` close,
     /// once the fills in flight that read through them are done.
     pub fn forget_pool(&self, base: u64) {
@@ -782,17 +804,38 @@ impl Host {
             let covered = |bytes: Range<u64>| {
                 fills.watched.lock().unwrap_or_else(|e| e.into_inner()).covered(res.address, tracked.bytes, res.serial, bytes)
             };
-            let Some((surface, mut footprints, end)) = plan(device, &self.queue, res, want, &covered, 0) else { continue };
-            if footprints.is_empty() {
+            add(
+                match want {
+                    Want::All => Count::FillFresh,
+                    Want::Written(_) => Count::FillRefills,
+                    Want::Bare(_) | Want::Used(_) => Count::FillBare,
+                },
+                1,
+            );
+            let layout = if super::fill_plans() {
+                tracked.layout.get_or_init(|| fills.layout(device, res)).clone()
+            } else {
+                Layout::new(device, res).map(Arc::new)
+            };
+            let Some(layout) = layout else { continue };
+            let wanted = plan(device, &self.queue, res, &layout, want, &covered);
+            add(Count::FillSubresources, wanted.len() as u64);
+            add(Count::FillSubresourcesSkipped, (layout.subresources() - wanted.len()) as u64);
+            if wanted.is_empty() {
+                if matches!(want, Want::Written(_)) {
+                    add(Count::FillRefillsEmpty, 1);
+                }
                 continue;
             }
+            let (mut footprints, end) = layout.pack(&wanted);
+            let surface = *layout.surface();
             let source = match &program {
                 None => None,
                 Some(_) if gpu_total + end > u64::from(u32::MAX) => {
                     add(Count::FillCpuOther, footprints.len() as u64);
                     None
                 }
-                Some(_) => gpu_source(d, res, tracked, &surface, fills)
+                Some(_) => super::activity::timed(Count::FillSourceNs, || gpu_source(d, res, tracked, &surface, fills))
                     .inspect_err(|why| {
                         add(why.count(), footprints.len() as u64);
                         #[cfg(test)]
@@ -1317,92 +1360,173 @@ fn gpu_source(d: &Device, r: &Resource, tracked: &Tracked, surface: &Surface, fi
     }
 }
 
-/// A texture's console layout and the footprints in the upload buffer, from `base`, of the
-/// subresources to fill: each one's index, footprint and rows; then where the next texture's
-/// start; and whether every byte under it is readable. The subresources it `want`s; of a reserved texture, only
-/// those with a page mapped, and, unless it is `Used`, not those whose bytes are all `covered` by newer textures, which give their tiles
-/// back. None, the reason logged, when the Core can't fill it.
-#[allow(clippy::type_complexity)]
+/// A texture description's fill layout, the same for every texture placed with it: its console surface and each
+/// subresource's footprint at offset 0, rows, row bytes, bytes, and the span of title bytes it reads. Made once per
+/// description while `gpu.fill_plans` is on, at every fill while it's off.
+pub(super) struct Layout {
+    surface: Surface,
+    mips: u32,
+    subresources: Vec<Sub>,
+}
+
+/// A subresource of a [`Layout`].
+struct Sub {
+    footprint: D3D12_SUBRESOURCE_FOOTPRINT,
+    rows: u32,
+    row_bytes: u64,
+    bytes: u64,
+    /// The bytes of the texture's title memory it reads, offsets from its address; none where the layout has no span.
+    span: Option<Range<u64>>,
+}
+
+impl Layout {
+    /// `r`'s layout. None, the reason logged, when the Core can't untile its description.
+    pub(super) fn new(device: &ID3D12Device, r: &Resource) -> Option<Layout> {
+        use super::activity::{Count, add, timed};
+        add(Count::FillLayouts, 1);
+        let surface = timed(Count::FillSurfaceNs, || states::texture_surface(console_desc(&r.desc)));
+        let surface = match surface {
+            Ok(s) if untile::supported(&s) => s,
+            Ok(_) => {
+                let d = &r.desc;
+                failures::failed(E_NOTIMPL, SITE, || {
+                    format!(
+                        "texture at {:#x} (dimension {}, format {}, {} samples, flags {:#x}): untiling depth and multisampled textures",
+                        r.address, d.Dimension.0, d.Format.0, d.SampleDesc.Count, d.Flags.0
+                    )
+                });
+                return None;
+            }
+            Err(hr) => {
+                failures::failed(hr, SITE, || format!("texture at {:#x}: {:?}", r.address, console_desc(&r.desc)));
+                return None;
+            }
+        };
+        let (mips, volume, mut subresources) = timed(Count::FillFootprintNs, || {
+            // SAFETY: a valid resource.
+            let desc = unsafe { r.host().GetDesc() };
+            let mips = u32::from(desc.MipLevels);
+            let volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+            let count = if volume { mips } else { mips * u32::from(desc.DepthOrArraySize) };
+            let subresources: Vec<Sub> = (0..count)
+                .map(|i| {
+                    let mut f = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+                    let (mut rows, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
+                    // SAFETY: one entry each.
+                    unsafe {
+                        device.GetCopyableFootprints(&desc, i, 1, 0, Some(&mut f), Some(&mut rows), Some(&mut row_bytes), Some(&mut bytes))
+                    };
+                    Sub { footprint: f.Footprint, rows, row_bytes, bytes, span: None }
+                })
+                .collect();
+            (mips, volume, subresources)
+        });
+        timed(Count::FillSurfaceNs, || {
+            for (i, sub) in subresources.iter_mut().enumerate() {
+                let (mip, slice) = (i as u32 % mips, i as u32 / mips);
+                sub.span = if volume { Some(0..surface.size()) } else { span(&surface, slice, mip) };
+            }
+        });
+        Some(Layout { surface, mips, subresources })
+    }
+
+    /// The footprints and rows of `wanted` subresources packed one after another in a buffer from offset 0, each at
+    /// the host's placement alignment, as `GetCopyableFootprints` places them one at a time; and where the next
+    /// texture's start.
+    pub(super) fn pack(&self, wanted: &[u32]) -> (Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, Rows)>, u64) {
+        let align = u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        let mut end = 0u64;
+        let each = wanted
+            .iter()
+            .map(|&i| {
+                let sub = &self.subresources[i as usize];
+                let offset = end.next_multiple_of(align);
+                end = (offset + sub.bytes).next_multiple_of(align);
+                let f = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: offset, Footprint: sub.footprint };
+                let rows = Rows {
+                    mip: i % self.mips,
+                    slice: i / self.mips,
+                    offset: offset as usize,
+                    pitch: sub.footprint.RowPitch as usize,
+                    rows: sub.rows,
+                    row_bytes: sub.row_bytes as usize,
+                    depth: sub.footprint.Depth,
+                };
+                (i, f, rows)
+            })
+            .collect();
+        (each, end)
+    }
+
+    /// The number of subresources.
+    pub(super) fn subresources(&self) -> usize {
+        self.subresources.len()
+    }
+
+    pub(super) fn surface(&self) -> &Surface {
+        &self.surface
+    }
+}
+
+/// Whether one of the sorted `pages` holds a byte of `bytes`.
+fn written_in(pages: &[u64], bytes: Range<u64>) -> bool {
+    let first = pages.partition_point(|&p| p + PAGE <= bytes.start);
+    pages.get(first).is_some_and(|&p| p < bytes.end)
+}
+
+/// The subresources of `r`, laid out as `layout`, a fill writes: those it `want`s; of a reserved texture, only those
+/// with a page mapped, and, unless it is `Used`, not those whose bytes are all `covered` by newer textures, which give
+/// their tiles back.
 fn plan(
     device: &ID3D12Device,
     queue: &ID3D12CommandQueue,
     r: &Resource,
+    layout: &Layout,
     want: &Want,
     covered: &dyn Fn(Range<u64>) -> bool,
-    base: u64,
-) -> Option<(Surface, Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, Rows)>, u64)> {
+) -> Vec<u32> {
+    use super::activity::{Count, timed};
     let (pages, bare, used) = match want {
         Want::All => (None, false, false),
         Want::Written(p) => (Some(&p[..]), false, false),
         Want::Bare(p) => (Some(&p[..]), true, false),
         Want::Used(p) => (Some(&p[..]), true, true),
     };
-    let surface = match states::texture_surface(console_desc(&r.desc)) {
-        Ok(s) if untile::supported(&s) => s,
-        Ok(_) => {
-            let d = &r.desc;
-            failures::failed(E_NOTIMPL, SITE, || {
-                format!(
-                    "texture at {:#x} (dimension {}, format {}, {} samples, flags {:#x}): untiling depth and multisampled textures",
-                    r.address, d.Dimension.0, d.Format.0, d.SampleDesc.Count, d.Flags.0
-                )
-            });
-            return None;
-        }
-        Err(hr) => {
-            failures::failed(hr, SITE, || format!("texture at {:#x}: {:?}", r.address, console_desc(&r.desc)));
-            return None;
-        }
-    };
-    xsemu_memory::commit::range(r.address, surface.size());
-    // SAFETY: a valid resource.
-    let desc = unsafe { r.host().GetDesc() };
-    let mips = u32::from(desc.MipLevels);
-    let volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-    let count = if volume { mips } else { mips * u32::from(desc.DepthOrArraySize) };
-    let mut end = base;
-    let mut each = Vec::new();
-    for i in 0..count {
-        let (mip, slice) = (i % mips, i / mips);
+    timed(Count::FillCommitNs, || xsemu_memory::commit::range(r.address, layout.surface.size()));
+    let mut wanted = Vec::new();
+    for (i, sub) in layout.subresources.iter().enumerate() {
+        let i = i as u32;
         if let Some(pages) = pages
-            && let Some(span) = if volume { Some(0..surface.size()) } else { span(&surface, slice, mip) }
-            && !pages.iter().any(|&p| p < r.address + span.end && p + PAGE > r.address + span.start)
+            && let Some(span) = &sub.span
+            && !timed(Count::FillWrittenNs, || written_in(pages, r.address + span.start..r.address + span.end))
         {
             continue;
         }
         if let Some(reserved) = r.reserved() {
-            if bare && reserved.mapped(i) {
-                continue;
-            }
-            let span = if volume { Some(0..surface.size()) } else { span(&surface, slice, mip) };
-            let over = !used && !reserved.packed(i) && span.as_ref().is_some_and(|s| covered(r.address + s.start..r.address + s.end));
-            let mapped = !over && span.is_some_and(|s| any_mapped(r.address + s.start, s.end - s.start));
-            if !mapped && !(reserved.packed(i) && reserved.mapped(i)) {
-                reserved.unmap(queue, r.host(), i);
-                continue;
-            }
-            if mapped && let Err(e) = reserved.map(device, queue, r.host(), i) {
-                failures::failed_each(e.code().0, SITE, "a reserved texture's tiles", || format!("texture at {:#x}: {e}", r.address));
+            let keep = timed(Count::FillReservedNs, || {
+                if bare && reserved.mapped(i) {
+                    return false;
+                }
+                let over =
+                    !used && !reserved.packed(i) && sub.span.as_ref().is_some_and(|s| covered(r.address + s.start..r.address + s.end));
+                let mapped = !over && sub.span.as_ref().is_some_and(|s| any_mapped(r.address + s.start, s.end - s.start));
+                if !mapped && !(reserved.packed(i) && reserved.mapped(i)) {
+                    reserved.unmap(queue, r.host(), i);
+                    return false;
+                }
+                if mapped && let Err(e) = reserved.map(device, queue, r.host(), i) {
+                    failures::failed_each(e.code().0, SITE, "a reserved texture's tiles", || format!("texture at {:#x}: {e}", r.address));
+                    return false;
+                }
+                true
+            });
+            if !keep {
                 continue;
             }
         }
-        let mut f = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
-        let (mut rows, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
-        // SAFETY: one entry each.
-        unsafe { device.GetCopyableFootprints(&desc, i, 1, end, Some(&mut f), Some(&mut rows), Some(&mut row_bytes), Some(&mut bytes)) };
-        end = (f.Offset + bytes).next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
-        let to = Rows {
-            mip,
-            slice,
-            offset: f.Offset as usize,
-            pitch: f.Footprint.RowPitch as usize,
-            rows,
-            row_bytes: row_bytes as usize,
-            depth: f.Footprint.Depth,
-        };
-        each.push((i, f, to));
+        wanted.push(i);
     }
-    Some((surface, each, end))
+    wanted
 }
 
 /// Whether a page of `[address, address + len)` has memory: a section's view, or committed memory of another kind.
