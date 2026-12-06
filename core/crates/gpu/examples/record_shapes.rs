@@ -233,6 +233,46 @@ fn main() {
         }
     }
     println!("B variant lookup in bind order: {exact} builds as now, {built} with a null V# served by any variant equal elsewhere (runs exact), {} pipelines", vars.len());
+    let projections: Vec<(&str, Box<dyn Fn(&Known) -> String>)> = vec![
+        ("guarded places", Box::new(|k: &Known| format!("{:?}", k.buffer_guarded))),
+        ("null V#s", Box::new(|k: &Known| format!("{:?}", k.buffer_word3.iter().filter(|(_, w)| *w == 0).map(|(p, _)| p).collect::<Vec<_>>()))),
+        ("other word3 places", Box::new(|k: &Known| format!("{:?}", k.buffer_word3.iter().filter(|(p, w)| *w != 0 && !k.buffer_guarded.contains(p)).map(|(p, _)| p).collect::<Vec<_>>()))),
+        ("word3 values", Box::new(|k: &Known| format!("{:?}", k.buffer_word3.iter().filter(|(_, w)| *w != 0).collect::<Vec<_>>()))),
+        ("buffer runs", Box::new(|k: &Known| format!("{:?}", k.buffer_runs))),
+        ("table runs", Box::new(|k: &Known| format!("{:?}", k.table_runs))),
+        ("image classes", Box::new(|k: &Known| format!("{:?} {:?}", k.image_classes, k.image_guarded))),
+        ("images apart", Box::new(|k: &Known| format!("{}", k.images_apart))),
+        ("images common", Box::new(|k: &Known| format!("{}", k.images_common))),
+    ];
+    let mut per: HashMap<String, Vec<&Vec<Known>>> = HashMap::new();
+    for p in &b.pipelines {
+        per.entry(format!("{:?}", p.of)).or_default().push(&p.shape);
+    }
+    let mut diff: BTreeMap<String, usize> = BTreeMap::new();
+    let mut hist: BTreeMap<usize, usize> = BTreeMap::new();
+    for shapes in per.values() {
+        *hist.entry(shapes.len().min(10)).or_default() += 1;
+        let first = shapes[0];
+        for s in &shapes[1..] {
+            let cats: Vec<&str> = if s.len() != first.len() || s.is_empty() || first.is_empty() {
+                vec!["empty shape"]
+            } else {
+                projections
+                    .iter()
+                    .filter(|(_, f)| s.iter().zip(first.iter()).any(|(a, b)| f(a) != f(b)))
+                    .map(|(n, _)| *n)
+                    .collect()
+            };
+            *diff.entry(cats.join(" + ")).or_default() += 1;
+        }
+    }
+    println!("B shapes per pipeline (10 = 10 or more): {hist:?}");
+    let mut diff: Vec<_> = diff.into_iter().collect();
+    diff.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    println!("B pipelines' later shapes against their first, by the fields that differ:");
+    for (d, n) in diff.iter().take(15) {
+        println!("  {n:5} {d}");
+    }
     let empty = b.pipelines.iter().filter(|p| p.shape.is_empty()).count();
     println!("B pipelines recorded with no shape: {empty}");
 }
