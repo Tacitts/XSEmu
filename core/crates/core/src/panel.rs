@@ -112,6 +112,7 @@ fn pipelines() -> Section {
         Row::new("creation calls", s.calls.describe()),
         Row::new("translations", s.translations.describe()),
         Row::new("driver compiles", s.compiles.describe()),
+        Row::new("by kind", xsemu_gpu::xs::pipeline_stats::compile_kinds()),
         bound(),
         translation_cache(),
         background_compiles(),

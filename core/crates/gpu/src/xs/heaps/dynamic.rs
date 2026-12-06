@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS;
 use xsemu_shader::binding::dynamic::{
     BYTES, HEADER, MAX_REQUESTS, PROBES, RECORD, REQUESTED, REQUESTED_BITS, REQUESTS, RESOURCE_BUCKET, RESOURCE_BUCKETS, RESOURCES,
-    SAMPLER_BUCKET, SAMPLER_BUCKETS, SAMPLERS, hash,
+    SAMPLER_BUCKET, SAMPLER_BUCKETS, SAMPLERS, hash, report,
 };
 use xsemu_telemetry::ranges::{Span, span};
 
@@ -213,6 +213,12 @@ impl Bindless {
             };
             d.fill(at, &key, position);
         }
+    }
+
+    /// Whether the program tagged `tag` (`xsemu_shader::translate::report_tag`) reported an image access outside the
+    /// common case, so its builds from now on are for every case (no `Known::images_common`).
+    pub fn reported(&self, tag: u64) -> bool {
+        self.dynamic.dword(report(tag)) != 0
     }
 
     /// Mirrors again the looked-up T# slots among `addresses` (stale or starved slots), from their words.

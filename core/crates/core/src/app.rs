@@ -165,6 +165,7 @@ fn main_loop(
         untile_pool_windows: store.key("gpu.untile_pool_windows").map_err(invalid)?,
         untile_verify: store.key("gpu.untile_verify").map_err(invalid)?,
     };
+    xsemu_gpu::xs::compile::set_stack_mb(store.get(store.key::<i64>("gpu.compile_stack_mb").map_err(invalid)?).max(0) as usize);
     xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
     xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
     xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
@@ -217,6 +218,7 @@ fn main_loop(
     xsemu_gpu::cpu_times::set_on(store.get(store.key::<bool>("gpu.cpu_times").map_err(invalid)?));
     xsemu_gpu::xs::pipeline_stats::set_slow_compiles(store.get(store.key::<i64>("gpu.slow_compiles").map_err(invalid)?).max(0) as u64);
     xsemu_gpu::xs::probe::set(store.get(store.key::<i64>("gpu.probe").map_err(invalid)?) as u64);
+    xsemu_gpu::xs::clamp::set(store.get(store.key::<i64>("gpu.indirect_budget").map_err(invalid)?).max(0) as u64);
     let synthetic = game.is_none() && store.get(store.key::<bool>("harness.title").map_err(invalid)?);
     // A title's frames, or the synthetic title's, are what the window shows.
     let mut screen = if game.is_some() || synthetic { Some(Screen::new(&gpu.device)?) } else { None };
@@ -233,9 +235,17 @@ fn main_loop(
             if diag_at > 0 {
                 let every = store.get(store.key::<i64>("gpu.frame_diag_every").map_err(invalid)?).max(1) as u64;
                 let count = store.get(store.key::<i64>("gpu.frame_diag_count").map_err(invalid)?).max(1) as u32;
-                let min_size = store.get(store.key::<i64>("gpu.frame_diag_min_size").map_err(invalid)?).max(0) as u32;
+                let int = |id: &str| store.key::<i64>(id).map(|k| store.get(k).max(0)).map_err(invalid);
+                let reads = xsemu_gpu::xs::frame_diag::Reads {
+                    min_size: int("gpu.frame_diag_min_size")? as u32,
+                    buffers_of: int("gpu.frame_diag_buffers_of")? as u32,
+                    buffers_also: int("gpu.frame_diag_buffers_also")? as u32,
+                    buffer_bytes: int("gpu.frame_diag_buffer_bytes")? as u32,
+                    watch_at: int("gpu.frame_diag_watch_at")? as u64,
+                    watch_bytes: int("gpu.frame_diag_watch_bytes")? as u32,
+                };
                 match std::path::absolute(sandbox.join("xsemu-frame-diag")) {
-                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count, min_size),
+                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count, reads),
                     Err(e) => eprintln!("xsemu-core: gpu.frame_diag: {e}"),
                 }
             }

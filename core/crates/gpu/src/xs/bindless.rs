@@ -510,6 +510,11 @@ impl<T: Copy> AddressIndex<T> {
         })
     }
 
+    /// Every texture: its start, serial and resource, by start.
+    pub fn textures(&self) -> impl Iterator<Item = (u64, u64, T)> + '_ {
+        self.textures.iter().map(|(&(start, serial), &v)| (start, serial, v))
+    }
+
     /// The newest buffer holding `address`, or with `buffer` false the newest texture starting
     /// there, with its serial.
     pub fn find(&self, address: u64, buffer: bool) -> Option<(u64, T)> {

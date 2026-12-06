@@ -22,13 +22,6 @@ pub const ANOTHER_CORE: u8 = 3;
 pub const NO_DEVICE: u8 = 2;
 
 #[cfg(windows)]
-/// Compile threads when none are asked for, at most the PC's hardware threads. On the RTX 3080 (33 pipelines,
-/// 2026-12-05): 518 s on one thread, 186 s on 4, 157 s on 8, each compile 15.7, 17.4 and 18.9 s on average; the same
-/// 33 split over 4 or 8 processes cost each compile the same (17.8 and 17.5 s), so threads, which share one queue,
-/// win. The compile memory gate holds the large ones back when RAM runs short.
-pub const DEFAULT_THREADS: usize = 8;
-
-#[cfg(windows)]
 /// DXIL bytes from which a compile counts among the giants the progress lines name.
 const GIANT_DXIL: usize = 1 << 20;
 
@@ -44,10 +37,33 @@ pub struct Counts {
     pub kept: AtomicU64,
     pub same: AtomicU64,
     pub rays_off: AtomicU64,
+    /// Driver compiles running, past the compile memory gate, and those of them of at least `GIANT_DXIL` bytes.
     pub in_flight: AtomicU64,
     pub giants: AtomicU64,
     /// Milliseconds the driver compiles took, summed over the threads.
     pub compile_ms: AtomicU64,
+}
+
+#[cfg(windows)]
+impl Counts {
+    /// Counts a driver compile of `dxil` bytes in flight until the guard drops.
+    fn running(&self, dxil: usize) -> Running<'_> {
+        let giant = u64::from(dxil >= GIANT_DXIL);
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+        self.giants.fetch_add(giant, Ordering::Relaxed);
+        Running(self, giant)
+    }
+}
+
+#[cfg(windows)]
+struct Running<'a>(&'a Counts, u64);
+
+#[cfg(windows)]
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+        self.0.giants.fetch_sub(self.1, Ordering::Relaxed);
+    }
 }
 
 fn get(n: &AtomicU64) -> u64 {
@@ -173,19 +189,41 @@ fn say(json_out: bool, line: &str, human: impl FnOnce() -> String) {
     }
 }
 
+/// Each recorded pipeline's shape as a run's first binds build it: a program whose image accesses have a common case
+/// (`tagged`, by `translate::report_tag`) is built for it (`Known::images_common`, with a shape where it had none)
+/// until a run reports otherwise, and a report lasts one run, so every run's first builds are those. A record from
+/// before the common case, or a build after a report, has it off; warmed as recorded, it fills the caches with
+/// builds the next run's first binds don't ask for.
+#[cfg(any(windows, test))]
+fn as_first_built(pipelines: &mut [xsemu_gpu::xs::record::Pipeline], tagged: impl Fn(&xsemu_gpu::xs::record::Digest) -> bool) {
+    for p in pipelines {
+        let programs = p.programs();
+        if !programs.iter().any(&tagged) {
+            continue;
+        }
+        if p.shape.is_empty() {
+            p.shape = vec![xsemu_shader::translate::Known::default(); programs.len()];
+        }
+        for (k, d) in p.shape.iter_mut().zip(&programs) {
+            k.images_common |= tagged(d);
+        }
+    }
+}
+
 #[cfg(windows)]
 pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
+    use std::collections::VecDeque;
     use std::process::ExitCode;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use xsemu_gpu::xs::record::Record;
-    use xsemu_gpu::xs::warm::{Built, Warmer};
+    use xsemu_gpu::xs::warm::{Built, Translated, Warmer};
     use xsemu_settings::Store;
     use xsemu_telemetry::Owner;
     use xsemu_telemetry::alloc::owner_scope;
     use xsemu_telemetry::sampler::{self, Sampler};
-    use xsemu_telemetry::thread::{Role, spawn};
+    use xsemu_telemetry::thread::{Role, spawn, spawn_with_stack};
 
     let json_out = opts.progress_json;
     let started = Instant::now();
@@ -242,7 +280,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         eprintln!("xsemu-core: warm-up: the pipeline record can't be added to: {e}; samplers placed here aren't recorded");
     }
     let read_started = Instant::now();
-    let record = match Record::read(&path) {
+    let mut record = match Record::read(&path) {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
     };
@@ -269,6 +307,12 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         });
         return ExitCode::SUCCESS;
     }
+    if on("gpu.lazy_pipelines") && on("gpu.specialize_buffers") {
+        let _scope = owner_scope(Owner::GpuObjects);
+        let tagged: std::collections::HashSet<_> =
+            record.programs.iter().filter(|(_, p)| xsemu_shader::translate::report_tag(&p.native).is_some()).map(|(&d, _)| d).collect();
+        as_first_built(&mut record.pipelines, |d| tagged.contains(d));
+    }
     let _sampler = Sampler::start(|| Duration::from_secs(1));
     let gpu = match xsemu_gpu::device::Gpu::new(opts.warp) {
         Ok(g) => g,
@@ -283,6 +327,9 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         return fail(1, format!("the caches: {e}"));
     }
     xsemu_gpu::xs::compile::set_ray_misses(on("gpu.ray_misses"));
+    if let Ok(k) = store.key::<i64>("gpu.compile_stack_mb") {
+        xsemu_gpu::xs::compile::set_stack_mb(store.get(k).max(0) as usize);
+    }
     let warmer = match Warmer::new(gpu, on("gpu.raytracing"), &record) {
         Ok(w) => Arc::new(w),
         Err(hr) => return fail(NO_DEVICE, format!("the console device: {hr:#010x}")),
@@ -299,7 +346,8 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         }
     );
 
-    let threads = if opts.threads == 0 { DEFAULT_THREADS.min(xsemu_gpu::xs::compile::hardware_threads()) } else { opts.threads };
+    let threads = if opts.threads == 0 { xsemu_gpu::xs::compile::threads() } else { opts.threads };
+    xsemu_gpu::xs::compile::set_threads(threads);
     let total = record.pipelines.len() as u64;
     let pipelines = Arc::new(record.pipelines);
     let pipeline_keys = Arc::new(record.keys);
@@ -313,30 +361,62 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let next = Arc::new(AtomicU64::new(0));
     let keys = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let said = Arc::new(AtomicU64::new(0));
+    let waiting: Arc<Mutex<VecDeque<usize>>> = Arc::default();
     let phase_started = Instant::now();
     let workers: Vec<_> = (0..threads)
         .filter_map(|k| {
-            let (warmer, pipelines, counts, next, keys, cancel, said) =
-                (warmer.clone(), pipelines.clone(), counts.clone(), next.clone(), keys.clone(), cancel.clone(), said.clone());
+            let (warmer, pipelines, counts, next, keys, cancel, said, waiting) = (
+                warmer.clone(),
+                pipelines.clone(),
+                counts.clone(),
+                next.clone(),
+                keys.clone(),
+                cancel.clone(),
+                said.clone(),
+                waiting.clone(),
+            );
             let pipeline_keys = pipeline_keys.clone();
-            spawn(&format!("warm-up-{k}"), Role::ShaderCompile, move || {
+            spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
+                let compile = |t: Translated, wait: bool| warmer.compile(t, &cancel, wait, |dxil| counts.running(dxil));
+                let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
+                let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
+                    Err(why) => Some(Err(why)),
+                    Ok(Err(built)) => Some(Ok(Some(built))),
+                    Ok(Ok(t)) if !again && !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some(Ok(None)),
+                    Ok(Ok(t)) => match compile(t, wait) {
+                        Ok(Err(_)) => None,
+                        built => Some(built.map(|b| b.ok())),
+                    },
+                };
                 while !cancel.load(Ordering::Relaxed) {
-                    let n = next.fetch_add(1, Ordering::Relaxed) as usize;
-                    let Some(p) = pipelines.get(n) else { break };
-                    let outcome = warmer.translate(p).and_then(|t| match t {
-                        Err(built) => Ok(Some(built)),
-                        Ok(t) if !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Ok(None),
-                        Ok(t) => {
-                            let giant = t.dxil >= GIANT_DXIL;
-                            counts.in_flight.fetch_add(1, Ordering::Relaxed);
-                            counts.giants.fetch_add(u64::from(giant), Ordering::Relaxed);
-                            let built = warmer.compile(t, &cancel);
-                            counts.giants.fetch_sub(u64::from(giant), Ordering::Relaxed);
-                            counts.in_flight.fetch_sub(1, Ordering::Relaxed);
-                            built.map(Some)
+                    let mut outcome = None;
+                    let first_held = held().pop_front();
+                    if let Some(n) = first_held {
+                        match attempt(n, true, false) {
+                            None => held().push_front(n),
+                            Some(o) => outcome = Some((n, o)),
                         }
-                    });
+                    }
+                    if outcome.is_none() {
+                        let n = next.fetch_add(1, Ordering::Relaxed) as usize;
+                        outcome = if n < pipelines.len() {
+                            match attempt(n, false, false) {
+                                None => {
+                                    held().push_back(n);
+                                    None
+                                }
+                                Some(o) => Some((n, o)),
+                            }
+                        } else {
+                            let last_held = held().pop_front();
+                            match last_held {
+                                Some(n) => attempt(n, true, true).map(|o| (n, o)),
+                                None => break,
+                            }
+                        };
+                    }
+                    let Some((n, outcome)) = outcome else { continue };
                     if !matches!(outcome, Ok(Some(Built::Cancelled))) {
                         xsemu_gpu::xs::record::warmed(&pipeline_keys[n], &host);
                     }
@@ -421,6 +501,24 @@ fn other_core() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recorded shape without the common case (from before it, or after a report), and a pipeline built with no
+    /// shape, are warmed as a run's first binds build them: each tagged program for its common case, the others as
+    /// recorded; a pipeline with no tagged program keeps its shape.
+    #[test]
+    fn recorded_shapes_are_warmed_as_a_runs_first_binds_build_them() {
+        use xsemu_gpu::xs::record::{Of, Pipeline};
+        use xsemu_shader::translate::Known;
+        let compute = |program: u8, shape: Vec<Known>| Pipeline { of: Of::Compute { program: [program; 16], threads: [64, 1, 1] }, shape };
+        let classed = Known { image_classes: vec![((0, 0), 1)], ..Known::default() };
+        let mut pipelines =
+            vec![compute(1, vec![classed.clone()]), compute(2, Vec::new()), compute(3, Vec::new()), compute(3, vec![classed.clone()])];
+        as_first_built(&mut pipelines, |d| d[0] != 3);
+        let common = Known { images_common: true, ..Known::default() };
+        assert_eq!(pipelines[0].shape, vec![Known { images_common: true, ..classed.clone() }]);
+        assert_eq!(pipelines[1].shape, vec![common]);
+        assert_eq!((pipelines[2].shape.clone(), pipelines[3].shape.clone()), (Vec::new(), vec![classed]));
+    }
 
     fn value(line: &str) -> serde_json::Value {
         serde_json::from_str(line).unwrap()

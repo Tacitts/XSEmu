@@ -99,8 +99,22 @@ pub fn count(site: &'static str, hr: i32) -> u64 {
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&(site, hr)).copied()).unwrap_or(0)
 }
 
+/// How many times `site` has failed with `hr` on this thread while logging was on: what a test counts, as the tests
+/// run side by side and [`count`] takes every thread's failures.
+#[cfg(test)]
+pub fn count_here(site: &'static str, hr: i32) -> u64 {
+    HERE.with(|h| h.borrow().get(&(site, hr)).copied().unwrap_or(0))
+}
+
+#[cfg(test)]
+thread_local! {
+    static HERE: std::cell::RefCell<HashMap<(&'static str, i32), u64>> = std::cell::RefCell::new(HashMap::new());
+}
+
 fn counted(site: &'static str, hr: i32) -> u64 {
     let _scope = owner_scope(Owner::GpuObjects);
+    #[cfg(test)]
+    HERE.with(|h| *h.borrow_mut().entry((site, hr)).or_insert(0) += 1);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let n = seen.get_or_insert_with(HashMap::new).entry((site, hr)).or_insert(0);
     *n += 1;
@@ -132,8 +146,13 @@ mod tests {
         assert_eq!(failed(1, "test::B", &mut ask), 1);
         assert_eq!(asked, 2, "success never logs; a repeat doesn't");
         assert_eq!((count("test::A", -1), count("test::A", -2), count("test::B", 0)), (2, 1, 0));
+        let elsewhere =
+            xsemu_telemetry::thread::spawn("failures test", xsemu_telemetry::thread::Role::Other, || failed(-1, "test::A", String::new))
+                .unwrap();
+        assert_eq!(elsewhere.join().unwrap(), -1);
+        assert_eq!((count("test::A", -1), count_here("test::A", -1)), (3, 2), "another thread's failure isn't this one's");
         let ours: Vec<_> = sites().into_iter().filter(|s| s.0.starts_with("test::")).collect();
-        assert_eq!(ours, [("test::A", -1, 2), ("test::A", -2, 1)], "the most failed first");
+        assert_eq!(ours, [("test::A", -1, 3), ("test::A", -2, 1)], "the most failed first");
         assert!([1, 10, 100, 1000].into_iter().all(power_of_ten));
     }
 

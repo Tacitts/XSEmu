@@ -11,12 +11,12 @@
 //! before it can ask for a build (where a program reads its V#s) runs on `gpu.analyze` threads of its own (`gpu.analysis_threads`), in
 //! the same order, so it never queues behind a driver compile. Plain Rust.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
-use xsemu_telemetry::thread::{Role, spawn};
+use xsemu_telemetry::thread::{Role, spawn_with_stack};
 
 use super::pipeline_stats::STATS;
 
@@ -308,6 +308,73 @@ impl<T: Send + Sync + 'static> Pending<T> {
     }
 }
 
+impl<T> Clone for Pending<T> {
+    fn clone(&self) -> Self {
+        Pending(self.0.clone())
+    }
+}
+
+/// Values made once per key while anything holds them: a second ask for a key whose value is still held, being made
+/// or made, takes that one instead of making it again. Held weakly, so a value goes once its last holder lets it go.
+/// Each ask a held value answers counts in [`STATS`]`.shared`.
+pub struct Shared<T> {
+    /// Each key's value once its first ask has made it; an ask that comes while it is made waits for it.
+    held: Mutex<HashMap<[u8; 16], Arc<Claim<T>>>>,
+}
+
+/// A key's value, set once its first ask has made it.
+type Claim<T> = OnceLock<Weak<Slot<T>>>;
+
+impl<T> Default for Shared<T> {
+    fn default() -> Self {
+        Shared { held: Mutex::default() }
+    }
+}
+
+impl<T: Send + Sync + 'static> Shared<T> {
+    /// The value held under `key`, or `make`'s, held from now on. The first ask for a key claims it before `make` runs
+    /// (outside the lock, since it may make its value at once), so an ask meanwhile waits for that value, never makes
+    /// another.
+    pub fn share(&self, key: [u8; 16], make: impl FnOnce() -> Pending<T>) -> Pending<T> {
+        let (cell, mine) = {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            match held.get(&key) {
+                Some(cell) if cell.get().is_none_or(|w| w.strong_count() > 0) => (cell.clone(), false),
+                _ => {
+                    if held.len() >= 64 && held.len().is_power_of_two() {
+                        held.retain(|_, c| c.get().is_none_or(|w| w.strong_count() > 0));
+                    }
+                    let cell = Arc::new(OnceLock::new());
+                    held.insert(key, cell.clone());
+                    (cell, true)
+                }
+            }
+        };
+        if mine {
+            let unset = Unset(&cell);
+            let made = make();
+            let _ = unset.0.set(Arc::downgrade(&made.0));
+            return made;
+        }
+        match cell.wait().upgrade() {
+            Some(slot) => {
+                STATS.shared.fetch_add(1, Ordering::Relaxed);
+                Pending(slot)
+            }
+            None => self.share(key, make),
+        }
+    }
+}
+
+/// Sets a claimed key's cell to nothing if its `make` never returned, so the asks waiting on it go on and make it.
+struct Unset<'a, T>(&'a Claim<T>);
+
+impl<T> Drop for Unset<'_, T> {
+    fn drop(&mut self) {
+        let _ = self.0.set(Weak::new());
+    }
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Where a job on the pool is ([`Pending::progress`]).
@@ -532,7 +599,7 @@ impl Pool {
         while q.threads < q.target {
             let k = q.started;
             q.started += 1;
-            match spawn(&format!("{}-{k}", self.name), Role::ShaderCompile, || self.run()) {
+            match spawn_with_stack(&format!("{}-{k}", self.name), Role::ShaderCompile, Some(stack_bytes()), || self.run()) {
                 Ok(_) => q.threads += 1,
                 Err(e) => {
                     eprintln!("xsemu-core: gpu.compile_threads: a compile thread didn't start: {e}");
@@ -675,15 +742,27 @@ impl Drop for Admitted {
 }
 
 /// Waits until a driver compile of `dxil` bytes may start: a small one at once, a large one ([`LARGE_DXIL`]) while the
-/// PC's available memory, as the sampler last saw it, holds its peak beside the running ones' ([`room`]) and no large
-/// one waiting is needed more ([`first`]), so a draw that comes to wait on a compile held back gets it next.
+/// running ones are under [`large_cap`], the PC's available memory, as the sampler last saw it, holds its peak beside
+/// theirs ([`room`]) and no large one waiting is needed more ([`first`]), so a draw that comes to wait on a compile held
+/// back gets it next.
 pub fn admit(dxil: usize) -> Admitted {
     admit_unless(dxil, || false).expect("never gives up")
 }
 
-/// As [`admit`], giving up (`None`) once `give_up` says so while it waits for memory.
+/// As [`admit`], giving up (`None`) once `give_up` says so while it waits for memory. A small compile waits only
+/// while its own peak doesn't fit ([`small_may_start`]).
 pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted> {
-    if dxil < LARGE_DXIL || PRE_ADMITTED.get() {
+    if PRE_ADMITTED.get() {
+        return Some(Admitted { large: false, id: running().start() });
+    }
+    if dxil < LARGE_DXIL {
+        while !small_may_start(dxil) {
+            if give_up() {
+                return None;
+            }
+            HELD.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         return Some(Admitted { large: false, id: running().start() });
     }
     let me = NEED.get();
@@ -691,8 +770,7 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
     large.waiting.push(me);
     running().hold(1);
     loop {
-        let go = first(need_at(me), large.waiting.iter().map(|&w| need_at(w)))
-            && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, large.running));
+        let go = first(need_at(me), large.waiting.iter().map(|&w| need_at(w))) && large_may_start(large.running);
         if go {
             break;
         }
@@ -717,6 +795,66 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
     Some(Admitted { large: true, id: running.start() })
 }
 
+/// [`admit`] without waiting: `None` while the compile may not start, so the caller can take other work meanwhile and
+/// come back to it. A large one also gives way to one waiting at the gate that is needed more ([`first`]).
+pub fn try_admit(dxil: usize) -> Option<Admitted> {
+    if PRE_ADMITTED.get() || dxil < LARGE_DXIL {
+        let go = PRE_ADMITTED.get() || small_may_start(dxil);
+        return go.then(|| Admitted { large: false, id: running().start() });
+    }
+    let mut large = LARGE.lock().unwrap_or_else(|e| e.into_inner());
+    if !(first(need_at(NEED.get()), large.waiting.iter().map(|&w| need_at(w))) && large_may_start(large.running)) {
+        HELD.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    large.running += 1;
+    drop(large);
+    Some(Admitted { large: true, id: running().start() })
+}
+
+/// The host heap a driver compile peaks at for each byte of its DXIL: the most measured for an ordinary compile, 370 to
+/// 540 bytes a DXIL byte in runs 568 to 570.
+const PEAK_PER_DXIL_BYTE: u64 = 540;
+/// The least host heap a compile is taken to peak at.
+const PEAK_LEAST: u64 = 16 << 20;
+
+/// The host heap a driver compile of `dxil` bytes is taken to peak at.
+fn peak_of(dxil: usize) -> u64 {
+    (dxil as u64).saturating_mul(PEAK_PER_DXIL_BYTE).max(PEAK_LEAST)
+}
+
+/// Whether a small compile of `dxil` bytes may start: none compiles, the PC's available memory isn't known yet, or,
+/// less [`MEMORY_FLOOR`], it holds the compile's peak ([`peak_of`]). Small ones take the cores large ones leave while
+/// their own peaks fit, whatever large ones wait.
+fn small_may_start(dxil: usize) -> bool {
+    running().started.is_empty()
+        || xsemu_telemetry::sampler::try_latest()
+            .is_none_or(|s| s.system.available == 0 || s.system.available.saturating_sub(MEMORY_FLOOR) >= peak_of(dxil))
+}
+
+/// How many large compiles may run at once: half the compile threads, at least one, so the rest always take ordinary
+/// pipelines, however many large ones are waiting.
+fn large_cap() -> usize {
+    (threads() / 2).max(1)
+}
+
+/// Whether one more large compile may start beside `running` ones: under [`large_cap`], and while the PC's available
+/// memory, as the sampler last saw it, holds it ([`room`]).
+fn large_may_start(running: usize) -> bool {
+    running < large_cap()
+        && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, running))
+}
+
+/// Whether the PC's available memory, read now, holds [`MEMORY_FLOOR`] and one more [`LARGE_PEAK`]: a driver that gives
+/// up on a compile with that much free ran out of its own room, not the PC's.
+#[cfg(windows)]
+pub fn memory_ample() -> bool {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: dwLength is set.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() && m.ullAvailPhys >= MEMORY_FLOOR + LARGE_PEAK
+}
+
 /// Whether `available` bytes, less [`MEMORY_FLOOR`], hold the peak of each of `running` large compiles and one more.
 /// Part of what the running ones hold is already gone from `available`, so this errs low; one always runs.
 fn room(available: u64, running: usize) -> bool {
@@ -735,8 +873,7 @@ impl LargeSlot {
     /// A place for one more large compile, if memory holds it ([`room`]); none waits for one.
     fn take() -> Option<LargeSlot> {
         let mut large = LARGE.lock().unwrap_or_else(|e| e.into_inner());
-        let go = large.waiting.iter().all(|&w| need_at(w) < Need::Blocking as u8)
-            && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, large.running));
+        let go = large.waiting.iter().all(|&w| need_at(w) < Need::Blocking as u8) && large_may_start(large.running);
         if !go {
             HELD.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -777,6 +914,26 @@ fn below_normal() {
 }
 
 static CONFIGURED: AtomicUsize = AtomicUsize::new(0);
+static STACK_MB: AtomicUsize = AtomicUsize::new(64);
+
+/// Sets `gpu.compile_stack_mb`: the stack each compile thread started from now on reserves.
+pub fn set_stack_mb(mb: usize) {
+    STACK_MB.store(mb.max(2), Ordering::Relaxed);
+}
+
+/// The bytes of stack a compile thread reserves (`gpu.compile_stack_mb`), committed only as a compile touches them.
+pub fn stack_bytes() -> usize {
+    STACK_MB.load(Ordering::Relaxed) << 20
+}
+
+/// The bytes of stack the calling thread reserved.
+#[cfg(windows)]
+pub fn this_thread_stack() -> usize {
+    let (mut low, mut high) = (0usize, 0usize);
+    // SAFETY: two out pointers of ours.
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
+    high - low
+}
 static POOL: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS_CONFIGURED: AtomicUsize = AtomicUsize::new(0);
@@ -908,6 +1065,7 @@ fn gate() -> String {
     let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
     let why = match (held, available) {
         (0, _) => String::new(),
+        _ if large >= large_cap() => format!(": {large} large running, as many as half the compile threads take"),
         (_, 0) => ": free RAM not known yet".to_string(),
         (_, a) if !room(a, large) => format!(
             ": {:.1} GB free RAM, below the {:.0} GB left to the PC and {:.1} GB for each of {} large and one more",
@@ -932,6 +1090,17 @@ mod tests {
 
     fn gate_state() -> std::sync::MutexGuard<'static, ()> {
         GATE_STATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compile_threads_reserve_the_stack_the_setting_asks_for() {
+        assert_eq!(
+            *Pending::make_with(true, Need::Ahead, this_thread_stack).get(),
+            stack_bytes(),
+            "the stack the queue looks refusals up under"
+        );
+        assert_eq!(stack_bytes(), 64 << 20, "64 MB unless gpu.compile_stack_mb says otherwise");
     }
 
     #[test]
@@ -1090,6 +1259,31 @@ mod tests {
         assert!(large);
         job();
         assert_eq!(ran.lock().unwrap().last(), Some(&"large bound"), "the most needed large one first");
+    }
+
+    #[test]
+    fn a_compile_is_taken_to_peak_at_its_dxil_times_the_most_measured_and_small_ones_start_without_waiting() {
+        assert_eq!(peak_of(0), PEAK_LEAST);
+        assert_eq!(peak_of(100 << 10), 540 * (100 << 10));
+        let _gate = gate_state();
+        assert!(try_admit(LARGE_DXIL - 1).is_some_and(|a| !a.large), "no sampler in tests, so its peak fits");
+    }
+
+    #[test]
+    fn large_compiles_take_at_most_half_the_compile_threads() {
+        let _gate = gate_state();
+        let was = CONFIGURED.swap(4, Ordering::Relaxed);
+        let two = [LargeSlot::take(), LargeSlot::take()];
+        assert!(two.iter().all(Option::is_some), "no sampler in tests, so memory holds them");
+        assert!(LargeSlot::take().is_none(), "a third would leave fewer than half the threads to ordinary pipelines");
+        drop(two);
+        CONFIGURED.store(1, Ordering::Relaxed);
+        let one = LargeSlot::take();
+        assert!(one.is_some(), "one always runs");
+        assert!(LargeSlot::take().is_none());
+        drop(one);
+        CONFIGURED.store(was, Ordering::Relaxed);
+        assert_eq!(LARGE.lock().unwrap().running, 0);
     }
 
     #[test]
@@ -1337,5 +1531,88 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(made.try_get(), Some(&5));
+    }
+
+    #[test]
+    fn a_key_held_is_made_once_and_made_again_once_nothing_holds_it() {
+        let shared = Shared::default();
+        let makes = AtomicUsize::new(0);
+        let make = |v: u32| {
+            makes.fetch_add(1, Ordering::Relaxed);
+            Pending::ready(v)
+        };
+        let first = shared.share([1; 16], || make(1));
+        let again = shared.share([1; 16], || make(2));
+        let other = shared.share([2; 16], || make(3));
+        assert_eq!((first.get(), again.get(), other.get()), (&1, &1, &3));
+        assert!(Arc::ptr_eq(&first.0, &again.0), "one value for one key");
+        assert_eq!(makes.load(Ordering::Relaxed), 2);
+        drop((first, again));
+        assert_eq!(shared.share([1; 16], || make(4)).get(), &4, "nothing held it, so it is made again");
+        assert_eq!(makes.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_value_being_made_answers_the_asks_that_come_meanwhile() {
+        let shared = Shared::default();
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let made = shared.share([7; 16], || {
+            Pending::make_with(true, Need::Bound, move || {
+                gate.lock().unwrap().recv().unwrap();
+                9
+            })
+        });
+        let again = shared.share([7; 16], || unreachable!("held while it is made"));
+        assert_eq!(again.try_get(), None);
+        go.send(()).unwrap();
+        assert_eq!((made.get(), again.get()), (&9, &9));
+    }
+
+    #[test]
+    fn an_ask_that_comes_while_the_first_is_still_making_its_value_waits_for_it() {
+        let shared = Arc::new(Shared::default());
+        let (entered, in_make) = mpsc::channel::<()>();
+        let (go, gate) = mpsc::channel::<()>();
+        let first = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                shared.share([5; 16], move || {
+                    entered.send(()).unwrap();
+                    gate.recv().unwrap();
+                    Pending::ready(11)
+                })
+            })
+        };
+        in_make.recv().unwrap();
+        let second = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.share([5; 16], || unreachable!("the first ask claimed the key")))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        go.send(()).unwrap();
+        let (first, second) = (first.join().unwrap(), second.join().unwrap());
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert_eq!(second.get(), &11);
+    }
+
+    #[test]
+    fn a_make_that_never_returns_leaves_the_key_to_the_next_ask() {
+        let shared = Shared::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.share([6; 16], || panic!("no value"))));
+        assert!(unwound.is_err());
+        assert_eq!(shared.share([6; 16], || Pending::ready(3)).get(), &3);
+    }
+
+    #[test]
+    fn keys_nothing_holds_are_let_go_as_the_map_grows() {
+        let shared = Shared::default();
+        let kept: Vec<_> = (0..4u8).map(|k| shared.share([k; 16], || Pending::ready(k))).collect();
+        for k in 4..=200u8 {
+            drop(shared.share([k; 16], || Pending::ready(k)));
+        }
+        let held = shared.held.lock().unwrap().len();
+        assert!(held < 100, "{held} keys kept for 4 values held");
+        assert!(kept.iter().all(|p| shared.share([*p.get(); 16], || unreachable!()).get() == p.get()));
     }
 }

@@ -40,7 +40,7 @@ use super::rootsig::TableSpan;
 use xsemu_shader::binding::{Bindings, CODE_ADDRESS_DWORD, ConstantTable, MAX_USER_SGPRS, UNRESOLVED};
 use xsemu_shader::binding::{KNOWN_RUNS, KnownRun};
 use xsemu_shader::container::native::{HwStage, RootParam};
-use xsemu_shader::translate::Known;
+use xsemu_shader::translate::{BufferPlace, Known};
 use xsemu_telemetry::Owner;
 use xsemu_telemetry::alloc::owner_scope;
 
@@ -65,7 +65,7 @@ struct Recording {
     /// Transitions of textures filled from title memory, applied to their states at each submit.
     transitions: Vec<Transition>,
     /// The predicate set (`SetPredication`), carried to each segment after the first.
-    predication: Option<(ID3D12Resource, u64, D3D12_PREDICATION_OP)>,
+    predication: Option<Predicate>,
     /// The shading rate set (`RSSetShadingRate`), carried the same way.
     shading: Option<ShadingRate>,
     /// The segment's gather buffer for indirect arguments: its own, since states decay between segments.
@@ -97,6 +97,24 @@ pub struct Gathered {
 
 /// Where each gathered range starts in a gather buffer.
 const GATHER_ALIGNMENT: u64 = 256;
+
+/// A predicate (`SetPredication`): the buffer, the offset of its 64-bit value and the op.
+pub type Predicate = (ID3D12Resource, u64, D3D12_PREDICATION_OP);
+
+/// Records `f` on `list` with `predicate`, the title's predicate set on it, lifted, and sets it back after: the
+/// Core's own work that must run whatever the title's predicate says (the indirect guard's copies and pass).
+pub fn lifted<R>(list: &ID3D12GraphicsCommandList, predicate: Option<&Predicate>, f: impl FnOnce() -> R) -> R {
+    if predicate.is_some() {
+        // SAFETY: a recording host list.
+        unsafe { list.SetPredication(None, 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
+    }
+    let out = f();
+    if let Some((buffer, offset, op)) = predicate {
+        // SAFETY: a recording host list and the title's live predicate buffer.
+        unsafe { list.SetPredication(buffer, *offset, *op) };
+    }
+    out
+}
 
 /// A base shading rate and its two combiners.
 pub type ShadingRate = (D3D12_SHADING_RATE, [D3D12_SHADING_RATE_COMBINER; 2]);
@@ -138,6 +156,7 @@ impl Recorder {
         super::frame_diag::reset(self as *const _ as usize);
         match Segment::open(&self.device, self.kind, &allocator.inner.host) {
             Ok(s) => {
+                allocator.inner.clamps.lock().unwrap_or_else(|e| e.into_inner()).begin();
                 if super::probe::target().is_some() {
                     let gpu = &self.device.inner.gpu.device;
                     allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, s.list(), super::probe::What::Start);
@@ -290,7 +309,7 @@ impl Recorder {
 
     /// `SetPredication` on a list that's recording: on the segment being recorded and every one
     /// after it.
-    pub fn set_predication(&self, predicate: Option<(ID3D12Resource, u64, D3D12_PREDICATION_OP)>) {
+    pub fn set_predication(&self, predicate: Option<Predicate>) {
         let _scope = owner_scope(Owner::GpuObjects);
         let mut r = self.lock();
         let Some(segment) = r.current.as_ref() else { return };
@@ -378,6 +397,12 @@ impl Recorder {
     /// command on a closed list is on the console).
     pub fn record<R>(&self, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
         self.lock().current.as_ref().map(|s| f(s.list()))
+    }
+
+    /// [`Recorder::record`], with the title's predicate, if one is set, lifted around `f` ([`lifted`]).
+    pub fn record_lifted<R>(&self, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
+        let r = self.lock();
+        r.current.as_ref().map(|s| lifted(s.list(), r.predication.as_ref(), || f(s.list())))
     }
 
     /// Under `gpu.probe`, records a read of the watched dword after `op`, which the list just recorded.
@@ -519,13 +544,14 @@ impl Recorder {
     ) -> Known {
         let static_tables = pso.static_tables();
         let volatile = super::compile::specializes_volatile() && !pso.volatile_changed.load(Ordering::Relaxed);
+        let bindless = &self.device.inner.bindless;
+        let images_common = found.report_tag.is_some_and(|tag| !bindless.reported(tag));
         let (places, pairs) = (&found.places[..], &found.pairs[..]);
         if places.is_empty() && pairs.is_empty() && found.images.is_empty() && found.tables.is_empty() {
-            return Known::default();
+            return Known { images_common, ..Known::default() };
         }
         let r = self.lock();
         let args = if compute { &r.roots.compute } else { &r.roots.graphics };
-        let bindless = &self.device.inner.bindless;
         let run = |base: u64, bytes: u64, guard: Option<binder::Guarded>| {
             let mut runs = runs.borrow_mut();
             if runs.len() >= KNOWN_RUNS as usize {
@@ -558,7 +584,44 @@ impl Recorder {
             }
         }
         known.images_apart = !pairs.is_empty() && binder::images_apart(layout, args, &r.roots, pairs);
+        known.images_common = images_common;
         known
+    }
+
+    /// Under `gpu.frame_diag_buffers_of`: the buffers a program of layout `layout` binds as the root arguments stand,
+    /// its V#s at `places` read from a shader-visible heap or else title memory (a loose table).
+    fn diag_ranges(&self, compute: bool, layout: &[RootParam], places: &[BufferPlace]) -> Vec<(u64, u64)> {
+        let _scope = owner_scope(Owner::Telemetry);
+        let r = self.lock();
+        let args = if compute { &r.roots.compute } else { &r.roots.graphics };
+        let bindless = &self.device.inner.bindless;
+        binder::buffer_ranges(layout, args, places, |at| bindless.heap_word(at).or_else(|| super::frame_diag::title_word(at)))
+    }
+
+    /// Under `gpu.frame_diag_buffers_of`: the title address of each texture a program of layout `layout` reads through a
+    /// T# at `images`, as the root arguments stand.
+    fn diag_images(&self, compute: bool, layout: &[RootParam], images: &[(u32, i64)]) -> Vec<u64> {
+        let _scope = owner_scope(Owner::Telemetry);
+        let r = self.lock();
+        let args = if compute { &r.roots.compute } else { &r.roots.graphics };
+        let bindless = &self.device.inner.bindless;
+        binder::image_words(layout, args, &r.roots, images, |at| bindless.heap_word(at).or_else(|| super::frame_diag::title_word(at)))
+            .iter()
+            .filter_map(|w| crate::formats::descriptors::TextureDescriptor::plausible(w).map(|t| t.address))
+            .collect()
+    }
+
+    /// Copies the first bytes of each of `ranges` right after the call just recorded on `l`.
+    fn diag_buffers(&self, gpu: &ID3D12Device, l: &ID3D12GraphicsCommandList, ranges: Vec<(u64, u64)>) {
+        let _scope = owner_scope(Owner::Telemetry);
+        let bound = ranges
+            .into_iter()
+            .map(|(a, n)| {
+                let left = super::resource::buffer_at(a).map_or(n, |b| b.inner.desc.Width.saturating_sub(a - b.inner.address));
+                (a, n, super::commands::host_spans(self, a, super::frame_diag::buffer_bytes(n.min(left)), false))
+            })
+            .collect();
+        super::frame_diag::buffers(gpu, l, self as *const _ as usize, bound);
     }
 
     /// `SetPipelineState` on a list that's recording.
@@ -578,7 +641,18 @@ impl Recorder {
         &self,
         issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
     ) -> Result<(), (Hresult, String)> {
-        let r = self.dispatch_bound(issue);
+        self.dispatch_prepared(|_, _, _, _, _| {}, issue)
+    }
+
+    /// [`Recorder::dispatch`], with `prepare` recording the Core's own work for it (the indirect guard's pass) once
+    /// the dispatch is sure to issue, before its pipeline is set: given the host list, the list's allocator, the call,
+    /// the program's thread-group size and the predicate set, if any.
+    pub fn dispatch_prepared(
+        &self,
+        prepare: impl FnOnce(&ID3D12GraphicsCommandList, &Allocator, super::call_times::Call, [u32; 3], Option<&Predicate>),
+        issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
+    ) -> Result<(), (Hresult, String)> {
+        let r = self.dispatch_bound(prepare, issue);
         self.note_dropped(super::call_times::Kind::Dispatch, &r);
         self.diag("dispatch", &r);
         r
@@ -611,6 +685,7 @@ impl Recorder {
 
     fn dispatch_bound(
         &self,
+        prepare: impl FnOnce(&ID3D12GraphicsCommandList, &Allocator, super::call_times::Call, [u32; 3], Option<&Predicate>),
         issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
     ) -> Result<(), (Hresult, String)> {
         let pipeline = {
@@ -624,10 +699,21 @@ impl Recorder {
         let pso = &pipeline.inner;
         let _scope = owner_scope(Owner::GpuObjects);
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let (programs, host) = pso.bind(&|layout, found| self.known(true, pso, layout, found, &runs, &words))?;
+        let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
+        let diag_images = RefCell::new(Vec::new());
+        let (programs, host) = pso.bind(&|layout, found| {
+            if diag {
+                diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
+                diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
+            }
+            self.known(true, pso, layout, found, &runs, &words)
+        })?;
         let Programs::Compute { program, threads } = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a graphics pipeline".into()));
         };
+        if diag {
+            diag_buffers.borrow_mut().extend(self.diag_ranges(true, &program.layout, &[]));
+        }
         let (user, mut bindings) = self
             .bind(true, &program.layout, HwStage::Cs, &program.heap_slots, &program.constant_tables, pso.table_spans())
             .map_err(|why| (E_NOTIMPL, why))?;
@@ -642,7 +728,9 @@ impl Recorder {
         let root = host_root(&self.device.inner).map_err(|hr| (hr, "the host has no binding contract root signature".to_string()))?;
         let _scope = owner_scope(Owner::GpuObjects);
         let mut r = self.lock();
-        let Recording { current: Some(segment), allocator: Some(allocator), known, words: checked, .. } = &mut *r else { return Ok(()) };
+        let Recording { current: Some(segment), allocator: Some(allocator), known, words: checked, predication, .. } = &mut *r else {
+            return Ok(());
+        };
         hold_words(checked, words.into_inner(), &pipeline);
         let b0 = user_data(&user, program.code.address());
         let no_room = |e: windows::core::Error| (e.code().0, "no upload memory for the root constants".to_string());
@@ -651,6 +739,8 @@ impl Recorder {
         known.extend(checks(cpu, runs, &pipeline));
         let bindless = &self.device.inner.bindless;
         let l = segment.list();
+        let call = super::call_times::Call::new(super::call_times::Kind::Dispatch, [program.code.program]);
+        prepare(l, &allocator.inner, call, *threads, predication.as_ref());
         // SAFETY: a recording host list; every object it is given lives until the GPU is done with it (the device's,
         // the pipeline the title keeps, the constants until the allocator's reset).
         unsafe {
@@ -660,10 +750,16 @@ impl Recorder {
             l.SetComputeRootConstantBufferView(USER_DATA_PARAM, b0);
             l.SetComputeRootConstantBufferView(BINDINGS_PARAM, b1);
         }
-        let call = super::call_times::Call::new(super::call_times::Kind::Dispatch, [program.code.program]);
         let gpu = &self.device.inner.gpu.device;
         allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || issue(l, *threads));
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
+        if diag {
+            let mut ranges = diag_buffers.into_inner();
+            ranges.sort_unstable();
+            ranges.dedup();
+            self.diag_buffers(gpu, l, ranges);
+            super::frame_diag::inputs(gpu, l, self as *const _ as usize, diag_images.into_inner());
+        }
         Ok(())
     }
 
@@ -701,7 +797,16 @@ impl Recorder {
         let Some(pipeline) = pipeline else { return Err((E_INVALIDARG, "no pipeline is set".into())) };
         let _scope = owner_scope(Owner::GpuObjects);
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let (programs, host) = pipeline.inner.bind(&|layout, found| self.known(false, &pipeline.inner, layout, found, &runs, &words))?;
+        let diag = super::frame_diag::wants_buffers(pipeline.inner.programs_named().iter().map(|p| p.id));
+        let diag_buffers = RefCell::new(Vec::new());
+        let diag_images = RefCell::new(Vec::new());
+        let (programs, host) = pipeline.inner.bind(&|layout, found| {
+            if diag {
+                diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
+                diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
+            }
+            self.known(false, &pipeline.inner, layout, found, &runs, &words)
+        })?;
         let Programs::Graphics(stages) = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a compute pipeline".into()));
         };
@@ -711,6 +816,9 @@ impl Recorder {
         }
         let mut b0s = Vec::with_capacity(stages.len());
         let mut shared: Option<Bindings> = None;
+        for (_, program) in stages.iter().filter(|_| diag) {
+            diag_buffers.borrow_mut().extend(self.diag_ranges(false, &program.layout, &[]));
+        }
         for (stage, program) in stages.iter() {
             let (user, bindings) = self
                 .bind(false, &program.layout, hardware(*stage), &program.heap_slots, &program.constant_tables, pipeline.inner.table_spans())
@@ -787,6 +895,13 @@ impl Recorder {
             super::call_times::Shape::Draw
         });
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
+        if diag {
+            let mut ranges = diag_buffers.into_inner();
+            ranges.sort_unstable();
+            ranges.dedup();
+            self.diag_buffers(gpu, l, ranges);
+            super::frame_diag::inputs(gpu, l, self as *const _ as usize, diag_images.into_inner());
+        }
         Ok(())
     }
 }

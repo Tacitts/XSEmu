@@ -6,6 +6,12 @@ use crate::dxil::tests::dxv;
 use crate::isa::{Valu, ValuEnc};
 
 /// A wave32 compute program with `user` user SGPRs, the group's x id after them and three thread-id VGPRs.
+/// `native` translated for the common case of its image accesses, as a bind asks for until a run reports otherwise
+/// ([`Known::images_common`]).
+fn translate_common(native: &NativeProgram) -> std::result::Result<Translated, Refusals> {
+    translate_with(native, &[], false, None, &[], None, &Known { images_common: true, ..Known::default() })
+}
+
 fn cs(code: Vec<u32>, user: u8) -> NativeProgram {
     NativeProgram {
         stage: HwStage::Cs,
@@ -858,18 +864,21 @@ fn images_through_a_table_and_a_heap_translate_to_valid_dxil() {
         d.image("image_load", 4, 0, 16, 0, 0xF, 1);
         d.image("image_load", 8, 0, 24, 0, 0x3, 1);
         let cases = [
-            ("loads", a, &[1, 2][..], false),
-            ("stores", b, &[1][..], false),
-            ("loads-of-stored", c, &[1][..], true),
-            ("loads-beside-stores", d, &[1, 2][..], true),
+            ("loads", a, &[1, 2][..], false, false),
+            ("stores", b, &[1][..], false, false),
+            ("loads-of-stored", c, &[1][..], true, true),
+            ("loads-beside-stores", d, &[1, 2][..], true, false),
         ];
-        for (name, a, slots, uav_loads) in cases {
+        for (name, a, slots, uav_loads, common_uav_loads) in cases {
             let mut p = with_images(a.finish());
             p.wave = wave;
             let t = translate(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(t.heap_slots, slots);
             assert_eq!(t.uav_loads, uav_loads, "{name}");
             check(&format!("images-{name}-{wave:?}"), &t);
+            let c = translate_common(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(c.uav_loads, common_uav_loads, "{name}, common case");
+            check(&format!("images-{name}-common-{wave:?}"), &c);
         }
     }
 }
@@ -1363,6 +1372,96 @@ fn samples_beside_stores_filter_the_write_view_in_valid_dxil() {
             check(&name, &t);
         }
     }
+}
+
+/// Reads whose T# the program chooses as it runs (from the heap at an SGPR offset) beside a store, which no bind can
+/// pair or give a number class: built for the common case, they read their own view through the float view alone and
+/// report a store's slot or another class (a store of 1 into the program's report word), with no switch over the
+/// classes or copy that filters the write view; built for every case, they have both.
+#[test]
+fn reads_chosen_as_the_program_runs_beside_a_store_are_built_for_the_common_case_until_a_run_reports_otherwise() {
+    let program = |images: bool| {
+        let mut a = crate::testing::Asm::new();
+        image_descriptors(&mut a);
+        a.sop1("s_mov_b32", Operand::Sgpr(1), Operand::Int(0));
+        a.smem("s_load_dwordx4", 44, 0, 16, None);
+        if images {
+            a.image("image_store", 4, 0, 24, 0, 0x1, 1);
+            a.image("image_sample_l", 40, 0, 16, 44, 0xF, 1);
+            a.image("image_load", 48, 0, 16, 0, 0xF, 1);
+        }
+        a.global("global_store_dwordx4", 0, 40, 20, None, 0);
+        a.global("global_store_dwordx4", 0, 48, 20, None, 16);
+        with_images(a.finish())
+    };
+    let p = program(true);
+    assert!(report_tag(&p).is_some(), "reads that report");
+    assert_eq!(report_tag(&program(false)), None, "no image access to report");
+    let common = translate_common(&p).unwrap_or_else(|e| panic!("{e}"));
+    let every = translate(&p).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!common.uav_loads && every.uav_loads);
+    let (c, e) = (common.container.len(), every.container.len());
+    assert!(c + c / 2 < e, "{c} bytes for the common case, {e} for every case");
+    check("reads-chosen-as-it-runs-beside-a-store-common", &common);
+    check("reads-chosen-as-it-runs-beside-a-store", &every);
+}
+
+/// Reads whose T# no bind gave a number class (chosen from the heap as the program runs), with no store beside them:
+/// built for the common case, each is one op through the float view, with no switch over the classes and no check
+/// that reports; built for every case, each branches over the three classes. A D16 read, which narrows by class,
+/// keeps the switch in both.
+#[test]
+fn reads_with_no_class_from_a_bind_are_one_op_through_the_float_view_in_the_common_case() {
+    let program = |images: bool| {
+        let mut a = crate::testing::Asm::new();
+        image_descriptors(&mut a);
+        a.sop1("s_mov_b32", Operand::Sgpr(1), Operand::Int(0));
+        a.smem("s_load_dwordx4", 44, 0, 16, None);
+        if images {
+            a.image("image_sample_l", 40, 0, 16, 44, 0xF, 1);
+            a.image("image_load", 48, 0, 16, 0, 0xF, 1);
+        }
+        a.global("global_store_dwordx4", 0, 40, 20, None, 0);
+        a.global("global_store_dwordx4", 0, 48, 20, None, 16);
+        with_images(a.finish())
+    };
+    let p = program(true);
+    assert!(report_tag(&p).is_some(), "reads whose common case differs");
+    let common = translate_common(&p).unwrap_or_else(|e| panic!("{e}"));
+    let every = translate(&p).unwrap_or_else(|e| panic!("{e}"));
+    let none = translate(&program(false)).unwrap_or_else(|e| panic!("{e}")).container.len();
+    let (c, e) = (common.container.len() - none, every.container.len() - none);
+    assert!(c + c / 2 < e, "{c} bytes of reads for the common case, {e} for every case");
+    check("reads-with-no-class-common", &common);
+    check("reads-with-no-class", &every);
+    let mut a = crate::testing::Asm::new();
+    image_descriptors(&mut a);
+    a.sop1("s_mov_b32", Operand::Sgpr(1), Operand::Int(0));
+    a.smem("s_load_dwordx4", 44, 0, 16, None);
+    let m = crate::isa::Mimg {
+        dmask: 0xF,
+        dim: 1,
+        unorm: false,
+        glc: false,
+        dlc: false,
+        slc: false,
+        r128: false,
+        tfe: false,
+        lwe: false,
+        a16: false,
+        d16: true,
+        vaddr: vec![0],
+        nsa: false,
+        vdata: 48,
+        srsrc: 16,
+        ssamp: 0,
+    };
+    a.inst(crate::isa::Op::ImageLoad, crate::isa::Fields::Mimg(m));
+    a.global("global_store_dwordx2", 0, 48, 20, None, 0);
+    let p = with_images(a.finish());
+    let common = translate_common(&p).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(common.container, translate(&p).unwrap_or_else(|e| panic!("{e}")).container, "a D16 read keeps every class");
+    check("reads-with-no-class-d16-common", &common);
 }
 
 /// Cube samples whose T# a store may reach through another descriptor (the store through the cube's T# as a 2D array,

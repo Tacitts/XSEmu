@@ -17,6 +17,7 @@ pub mod binder;
 pub mod bindless;
 pub mod call_times;
 pub mod capture;
+pub mod clamp;
 #[cfg(windows)]
 mod code;
 pub mod com;
