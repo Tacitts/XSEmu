@@ -318,6 +318,28 @@ fn main() {
         let translations: usize = prog.values().map(|s| s.len()).sum();
         println!("B with {name}: {builds} builds for {} pipelines, {translations} translations for {} programs", per.len(), prog.len());
     }
+    for cap in [2usize, 4, 8] {
+        let mut seen: HashMap<Digest, Vec<Known>> = HashMap::new();
+        let mut per: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut prog: HashMap<Digest, BTreeSet<String>> = HashMap::new();
+        for p in &b.pipelines {
+            let mut shape = p.shape.clone();
+            for (k, d) in shape.iter_mut().zip(p.programs()) {
+                let s = seen.entry(d).or_default();
+                if *k == Known::default() || s.contains(k) {
+                } else if s.len() < cap {
+                    s.push(k.clone());
+                } else {
+                    *k = Known::default();
+                }
+                prog.entry(d).or_default().insert(format!("{k:?}"));
+            }
+            per.entry(format!("{:?}", p.of)).or_default().insert(format!("{shape:?}"));
+        }
+        let builds: usize = per.values().map(|s| s.len()).sum();
+        let translations: usize = prog.values().map(|s| s.len()).sum();
+        println!("B with at most {cap} shapes a program: {builds} builds for {} pipelines, {translations} translations", per.len());
+    }
     let empty = b.pipelines.iter().filter(|p| p.shape.is_empty()).count();
     println!("B pipelines recorded with no shape: {empty}");
 }
