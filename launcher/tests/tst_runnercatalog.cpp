@@ -1012,6 +1012,43 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
     QCOMPARE(withTitle.runArguments({}, {{QStringLiteral("skipIntro"), false}}, chosen), (QStringList{QStringLiteral("run"), QStringLiteral("--budget"), QStringLiteral("4096")}));
     QCOMPARE(withTitle.runArguments({}, {}, {}), (QStringList{QStringLiteral("run"), QStringLiteral("--"), QStringLiteral("-skip")}));
 
+    // the curated larp family: larp checks with its own nvprofile before every Play and runs it as
+    // administrator once it says so; GIMZZY's script checks with -Status and only works as administrator
+    const RunnerCatalog built = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    const auto find = [&built](const QString& id) -> const RunnerSpec* {
+        for (const RunnerSpec& s : built.runners) {
+            if (s.id == id)
+                return &s;
+        }
+        return nullptr;
+    };
+    const RunnerSpec* larp = find(QStringLiteral("larp"));
+    const RunnerSpec* gimzzy = find(QStringLiteral("larp-gimzzy"));
+    QVERIFY(larp && gimzzy);
+    QCOMPARE(larp->setup.size(), 1);
+    QCOMPARE(larp->setup.first().apply.args, QStringList{QStringLiteral("nvprofile")});
+    QCOMPARE(larp->setup.first().elevate, RunnerSpec::SetupStep::Elevate::NeedsAdmin);
+    QVERIFY(!larp->setup.first().check && !larp->setup.first().undo && larp->setup.first().checkEveryPlay);
+    QCOMPARE(larp->setup.first().apply.outcome(2), O::NeedsAdmin);
+    QCOMPARE(larp->setup.first().apply.outcome(3), O::NotApplicable);
+    QCOMPARE(gimzzy->setup.size(), 1);
+    QCOMPARE(gimzzy->setup.first().program, QStringLiteral("Gimzzy-Larp1/bin/nvidia-profile.ps1"));
+    QCOMPARE(gimzzy->setup.first().elevate, RunnerSpec::SetupStep::Elevate::Always);
+    QVERIFY(gimzzy->setup.first().check && gimzzy->setup.first().undo);
+    QCOMPARE(gimzzy->setup.first().undo->args, QStringList{QStringLiteral("-Remove")});
+    for (const RunnerSpec* spec : {larp, gimzzy}) {
+        QVERIFY(!spec->keys.isEmpty());
+        const auto budget = std::find_if(spec->settings.cbegin(), spec->settings.cend(), [](const RunnerSpec::Setting& s) { return s.key == QLatin1String("cardBudget"); });
+        QVERIFY(budget != spec->settings.cend());
+        QCOMPARE(budget->runnerArguments, (QStringList{QStringLiteral("--card-budget"), QStringLiteral("{value}")}));
+        QVERIFY(budget->arguments.isEmpty()); // an older launcher passes nothing for it
+        // it reaches larp before the game's own arguments
+        const QStringList args = spec->runArguments({{QStringLiteral("gameExe"), QStringLiteral("g.exe")}, {QStringLiteral("console"), QStringLiteral("series-s")}}, {},
+                                                    {{QStringLiteral("cardBudget"), QStringLiteral("6144")}});
+        QVERIFY2(args.indexOf(QStringLiteral("--card-budget")) >= 0 && args.indexOf(QStringLiteral("--card-budget")) < args.indexOf(QStringLiteral("--")), qPrintable(args.join(QLatin1Char(' '))));
+        QCOMPARE(args.at(args.indexOf(QStringLiteral("--card-budget")) + 1), QStringLiteral("6144"));
+        QCOMPARE(args.last(), QStringLiteral("-skipToIIS"));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestRunnerCatalog)

@@ -609,6 +609,7 @@ QStringList DevLever::states()
         QStringLiteral("in-game-boot-error"), QStringLiteral("in-game-back-to-library"),
         QStringLiteral("runners"), QStringLiteral("runners-install-confirm"), QStringLiteral("runners-building"),
         QStringLiteral("runners-options"), QStringLiteral("runners-whiplash-amd"), QStringLiteral("runners-whiplash-nvidia"), QStringLiteral("runners-sandbar"),
+        QStringLiteral("runners-larp-setup"), QStringLiteral("runners-larp-gimzzy-setup"),
         QStringLiteral("runners-install-confirm-sandbar"), QStringLiteral("runners-mirror"),
         QStringLiteral("details-runs-with-whiplash-amd"), QStringLiteral("details-runs-with-whiplash-nvidia"),
         QStringLiteral("runners-mandy-victory-lite"), QStringLiteral("details-runs-with-victory-lite"),
@@ -739,6 +740,16 @@ bool DevLever::prepare(const Options& o, QString* error)
     // a switch away from its default on the Whiplash NVIDIA card: borderless fullscreen on
     if (o.state == QLatin1String("runners-whiplash-nvidia"))
         AppSettings(Paths::settingsFile()).setRunnerOption(QStringLiteral("whiplash-nvidia"), QStringLiteral("fullscreen"), true);
+    // larp's NVIDIA driver profile as its own check left it: not set, and writing it needs administrator
+    // rights; GIMZZY's set by its script
+    if (o.state == QLatin1String("runners-larp-setup"))
+        AppSettings(Paths::settingsFile()).setRunnerSetup(QStringLiteral("larp"), QStringLiteral("nvidiaProfile"),
+                                                          {{QStringLiteral("outcome"), QStringLiteral("needsAdmin")},
+                                                           {QStringLiteral("at"), QStringLiteral("2026-12-06T18:20:00Z")},
+                                                           {QStringLiteral("line"), QStringLiteral("NVIDIA driver profile: writing the shader heap setting needs administrator rights (NvAPI_DRS_SetSetting: status -137)")}});
+    if (o.state == QLatin1String("runners-larp-gimzzy-setup"))
+        AppSettings(Paths::settingsFile()).setRunnerSetup(QStringLiteral("larp-gimzzy"), QStringLiteral("nvidiaProfile"),
+                                                          {{QStringLiteral("outcome"), QStringLiteral("done")}, {QStringLiteral("at"), QStringLiteral("2026-12-06T18:20:00Z")}});
     // a user-added runner stranded by a deleted or moved folder, and one still installed whose Remove
     // asks first; they share the custom runner's id shape and take part in every runner surface
     if (o.state == QLatin1String("runners-custom-not-found"))
@@ -1197,6 +1208,25 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                         continue;
                     if (QScrollBar* bar = area->verticalScrollBar())
                         bar->setValue(card->mapTo(area->widget(), QPoint(0, 0)).y() - 24);
+                    break;
+                }
+            });
+        }
+        if (st == QLatin1String("runners-larp-setup") || st == QLatin1String("runners-larp-gimzzy-setup")) {
+            // the card installed, scrolled to its setup step and the keys under it
+            const QString id = st.mid(QStringLiteral("runners-").size()).chopped(QStringLiteral("-setup").size());
+            RunnerManager::Status m;
+            m.state = RunnerManager::State::Installed;
+            m.pinnedVersion = m.installedVersion = Runners::find(id)->pinnedVersion();
+            m.executable = QCoreApplication::applicationFilePath(); // a file that is there, so its buttons are live
+            s.runners.simulateForScreenshot(id, m);
+            QTimer::singleShot(350, &w, [&w, id] {
+                QWidget* row = w.findChild<QWidget*>(QStringLiteral("setupRow-%1-nvidiaProfile").arg(id));
+                for (QScrollArea* area : row ? w.findChildren<QScrollArea*>() : QList<QScrollArea*>()) {
+                    if (!area->isAncestorOf(row))
+                        continue;
+                    if (QScrollBar* bar = area->verticalScrollBar())
+                        bar->setValue(row->mapTo(area->widget(), QPoint(0, 0)).y() - 120);
                     break;
                 }
             });
