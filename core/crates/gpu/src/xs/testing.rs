@@ -900,8 +900,17 @@ mod resources {
         // SAFETY: the device is ours.
         let device = unsafe { crate::xs::com::downcast::<Device>(d.as_raw()) }.unwrap();
         let size = 0x20000;
-        let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
-        region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+        let commit = || {
+            let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
+            region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
+            region
+        };
+        let probe = commit();
+        if device.inner.chunks.open(&device.inner.gpu.device, &device.inner.bindless, probe.base(), size as u64).is_err() {
+            skip("this host's D3D12 cannot open title memory as a heap");
+            return;
+        }
+        let region = commit();
         xsemu_memory::watch::arm(region.base(), 0x1000);
         let opened = device.inner.chunks.open(&device.inner.gpu.device, &device.inner.bindless, region.base(), size as u64);
         xsemu_memory::watch::disarm(region.base(), 0x1000);
