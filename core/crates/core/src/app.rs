@@ -281,8 +281,7 @@ fn main_loop(
                                 args.push("--warp".into());
                             }
                             let stack = store.get(store.key::<i64>("gpu.compile_stack_mb").map_err(invalid)?).max(0);
-                            let budget = store.get(store.key::<i64>("gpu.compile_worker_mb").map_err(invalid)?).max(0);
-                            args.extend(["--stack-mb".into(), stack.to_string().into(), "--budget-mb".into(), budget.to_string().into()]);
+                            args.extend(["--stack-mb".into(), stack.to_string().into()]);
                             xsemu_gpu::xs::compile_worker::enable(exe, args);
                         }
                         Err(e) => eprintln!("xsemu-core: gpu.compile_workers: {e}"),

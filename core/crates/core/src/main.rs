@@ -207,7 +207,7 @@ fn compile_worker(opts: &cli::WorkerOptions) -> ExitCode {
     if opts.stack_mb > 0 {
         xsemu_gpu::xs::compile::set_stack_mb(opts.stack_mb);
     }
-    match xsemu_gpu::xs::compile_worker::serve(gpu, opts.budget_mb) {
+    match xsemu_gpu::xs::compile_worker::serve(gpu) {
         0 => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }

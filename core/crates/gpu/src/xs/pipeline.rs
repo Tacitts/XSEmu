@@ -1336,7 +1336,12 @@ fn with_kept(
                 here = false;
                 Ok(made)
             }
-            _ => create(None),
+            Some(Err(e)) => {
+                pipeline_cache::STATS.turned_down.fetch_add(1, Relaxed);
+                pipeline_cache::STATS.turned_down_with.store(e.code().0 as u32, Relaxed);
+                create(None)
+            }
+            None => create(None),
         },
         Some(Err(hr)) => Err(windows::core::Error::from_hresult(windows::core::HRESULT(hr))),
         None => create(None),
