@@ -1,0 +1,102 @@
+//! Scratch (never merge): how the recorded shapes of each program differ between two pipeline records, by Known field.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use xsemu_gpu::xs::record::{Digest, Record};
+use xsemu_shader::translate::Known;
+
+type Shapes = HashMap<Digest, BTreeSet<String>>;
+
+fn shapes(r: &Record, part: &dyn Fn(&Known) -> String) -> Shapes {
+    let mut out: Shapes = HashMap::new();
+    for p in &r.pipelines {
+        for (k, d) in p.shape.iter().zip(p.programs()) {
+            out.entry(d).or_default().insert(part(k));
+        }
+        if p.shape.is_empty() {
+            for d in p.programs() {
+                out.entry(d).or_default().insert(part(&Known::default()));
+            }
+        }
+    }
+    out
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let a = Record::read(args[1].as_ref()).unwrap();
+    let b = Record::read(args[2].as_ref()).unwrap();
+    let mask: u32 = args.get(3).and_then(|m| u32::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(!0);
+    println!("A: {} pipelines, {} programs; B: {} pipelines, {} programs", a.pipelines.len(), a.programs.len(), b.pipelines.len(), b.programs.len());
+    let parts: Vec<(&str, Box<dyn Fn(&Known) -> String>)> = vec![
+        ("whole", Box::new(|k: &Known| format!("{k:?}"))),
+        ("word3", Box::new(|k: &Known| format!("{:?}", k.buffer_word3))),
+        ("word3 masked", Box::new(move |k: &Known| format!("{:?}", k.buffer_word3.iter().map(|(p, w)| (p, w & mask)).collect::<Vec<_>>()))),
+        ("word3 places", Box::new(|k: &Known| format!("{:?}", k.buffer_word3.iter().map(|(p, _)| p).collect::<Vec<_>>()))),
+        ("runs (place, k)", Box::new(|k: &Known| format!("{:?}", k.buffer_runs))),
+        ("runs places", Box::new(|k: &Known| format!("{:?}", k.buffer_runs.iter().map(|(p, _)| p).collect::<Vec<_>>()))),
+        ("guarded", Box::new(|k: &Known| format!("{:?}", k.buffer_guarded))),
+        ("image classes", Box::new(|k: &Known| format!("{:?} {:?}", k.image_classes, k.image_guarded))),
+        ("table runs", Box::new(|k: &Known| format!("{:?}", k.table_runs))),
+        ("images apart/common", Box::new(|k: &Known| format!("{} {}", k.images_apart, k.images_common))),
+        ("all but runs", Box::new(|k: &Known| format!("{:?} {:?} {:?} {:?} {}", k.buffer_word3, k.buffer_guarded, k.image_classes, k.image_guarded, k.images_apart))),
+        ("all but runs, word3 masked", Box::new(move |k: &Known| format!("{:?} {:?} {:?} {:?} {}", k.buffer_word3.iter().map(|(p, w)| (p, w & mask)).collect::<Vec<_>>(), k.buffer_guarded, k.image_classes, k.image_guarded, k.images_apart))),
+    ];
+    for (name, part) in &parts {
+        let (sa, sb) = (shapes(&a, part), shapes(&b, part));
+        let both: Vec<_> = sa.keys().filter(|d| sb.contains_key(*d)).collect();
+        let same = both.iter().filter(|d| sa[**d] == sb[**d]).count();
+        let b_new: usize = both.iter().map(|d| sb[*d].difference(&sa[*d]).count()).sum();
+        let b_all: usize = both.iter().map(|d| sb[*d].len()).sum();
+        let va: usize = sa.values().map(|s| s.len()).sum();
+        let vb: usize = sb.values().map(|s| s.len()).sum();
+        println!(
+            "{name:28}: programs in both {:5}, same set {:5}; B's shapes of those {:5}, not in A {:5}; variants per program A {:.2} B {:.2}",
+            both.len(), same, b_all, b_new, va as f64 / sa.len().max(1) as f64, vb as f64 / sb.len().max(1) as f64
+        );
+    }
+    let mut bits: BTreeMap<String, usize> = BTreeMap::new();
+    let field = |x: u32| {
+        let mut f = Vec::new();
+        for (n, lo, hi) in [("dst_sel", 0, 11), ("format", 12, 18), ("rsvd19_20", 19, 20), ("index_stride", 21, 22), ("add_tid", 23, 23), ("resource_level", 24, 24), ("rsvd25_27", 25, 27), ("oob_select", 28, 29), ("type", 30, 31)] {
+            if x >> lo & ((1u64 << (hi - lo + 1)) - 1) as u32 != 0 {
+                f.push(n);
+            }
+        }
+        f.join("+")
+    };
+    let words = |r: &Record| {
+        let mut m: HashMap<(Digest, u32, u32), BTreeSet<u32>> = HashMap::new();
+        for p in &r.pipelines {
+            for (k, d) in p.shape.iter().zip(p.programs()) {
+                for (pl, w) in &k.buffer_word3 {
+                    m.entry((d, pl.param, pl.offset)).or_default().insert(*w);
+                }
+            }
+        }
+        m
+    };
+    let (wa, wb) = (words(&a), words(&b));
+    for (key, vb) in &wb {
+        let Some(va) = wa.get(key) else { continue };
+        for x in vb.difference(va) {
+            let nearest = va.iter().map(|y| x ^ y).min_by_key(|d| d.count_ones()).unwrap();
+            *bits.entry(field(nearest)).or_default() += 1;
+        }
+    }
+    println!("word3 values in B not in A at a place both have, by the fields that differ from A's nearest: {bits:?}");
+    let mut within: BTreeMap<String, usize> = BTreeMap::new();
+    for vs in wb.values() {
+        let vs: Vec<_> = vs.iter().collect();
+        for i in 1..vs.len() {
+            *within.entry(field(vs[0] ^ vs[i])).or_default() += 1;
+        }
+    }
+    println!("word3 values at one place within B, fields differing from the first: {within:?}");
+    let pairs = |r: &Record| r.pipelines.iter().map(|p| (p.programs(), p.shape.clone())).collect::<Vec<_>>();
+    let (pa, pb) = (pairs(&a), pairs(&b));
+    let set_a: BTreeSet<String> = pa.iter().map(|x| format!("{x:?}")).collect();
+    let new = pb.iter().filter(|x| !set_a.contains(&format!("{x:?}"))).count();
+    let progs_a: BTreeSet<_> = pa.iter().map(|(d, _)| d.clone()).collect();
+    let new_programs = pb.iter().filter(|(d, _)| !progs_a.contains(d)).count();
+    println!("B pipelines not in A: {new} of {}; of them with programs A never bound together: {new_programs}", pb.len());
+}
