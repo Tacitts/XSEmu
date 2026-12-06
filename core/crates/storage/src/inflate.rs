@@ -56,6 +56,61 @@ pub fn zlib(src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
     })
 }
 
+/// How the bytes a destination held differed from a stream's whole output, before that was copied over them: for
+/// telling what wrote them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Differed {
+    /// Bytes that differed, the first and last of them (offsets), and how many of them the destination held as zero.
+    pub bytes: usize,
+    pub first: usize,
+    pub last: usize,
+    pub zeros: usize,
+}
+
+impl Differed {
+    fn of(held: &[u8], whole: &[u8]) -> Differed {
+        let mut d = Differed::default();
+        for (i, (&h, &w)) in held.iter().zip(whole).enumerate() {
+            if h != w {
+                if d.bytes == 0 {
+                    d.first = i;
+                }
+                d.bytes += 1;
+                d.last = i;
+                d.zeros += usize::from(h == 0);
+            }
+        }
+        d
+    }
+}
+
+impl std::fmt::Display for Differed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.bytes {
+            0 => write!(f, "it held the whole output by then"),
+            n => write!(f, "{n} bytes differed, from {:#x} to {:#x}, {} of them zero", self.first, self.last, self.zeros),
+        }
+    }
+}
+
+/// As [`zlib`], but inflated into memory of its own and copied to `dst` only once its checksum matches: what the
+/// inflater reads back of what it wrote is then its own, whatever else writes `dst` meanwhile. `dst` is untouched on a
+/// failure. With the bytes written, how what `dst` held differed from them.
+pub fn zlib_apart(src: &[u8], dst: &mut [u8]) -> Result<(usize, Differed), i32> {
+    let mut own = Vec::new();
+    {
+        let _scope = owner_scope(Owner::Storage);
+        if own.try_reserve_exact(dst.len()).is_err() {
+            return Err(error::ZLIB_PARITY_FAIL);
+        }
+        own.resize(dst.len(), 0);
+    }
+    let n = zlib(src, &mut own)?;
+    let differed = Differed::of(&dst[..n], &own[..n]);
+    dst[..n].copy_from_slice(&own[..n]);
+    Ok((n, differed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +139,31 @@ mod tests {
         assert_eq!(out[..5_000], other[..]);
         assert_eq!(zlib(&a, &mut out), Ok(20_000));
         assert_eq!(out, data());
+    }
+
+    #[test]
+    fn a_stream_inflated_apart_lands_whole_and_a_failed_one_leaves_the_destination() {
+        let packed = compress_to_vec_zlib(&data(), 6);
+        let mut out = data();
+        out[100..110].fill(0);
+        out[5000] ^= 0xFF;
+        let differed = zlib_apart(&packed, &mut out).map(|(n, d)| (n, d, d.to_string()));
+        let zeros = data()[100..110].iter().filter(|&&b| b != 0).count();
+        assert_eq!(
+            differed,
+            Ok((
+                20_000,
+                Differed { bytes: zeros + 1, first: 100, last: 5000, zeros },
+                format!("{} bytes differed, from 0x64 to 0x1388, {zeros} of them zero", zeros + 1)
+            ))
+        );
+        assert_eq!(out, data());
+        let mut sum = packed.clone();
+        let last = sum.len() - 1;
+        sum[last] ^= 1;
+        let mut out = vec![0xA5; 20_000];
+        assert_eq!(zlib_apart(&sum, &mut out), Err(error::ZLIB_PARITY_FAIL));
+        assert!(out.iter().all(|&b| b == 0xA5), "untouched");
     }
 
     #[test]

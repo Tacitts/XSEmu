@@ -36,7 +36,7 @@ use xsemu_memory::tracking::Class;
 use xsemu_memory::watch;
 use xsemu_telemetry::alloc::owner_scope;
 use xsemu_telemetry::ledger::LEDGER;
-use xsemu_telemetry::ranges::{Span, span};
+use xsemu_telemetry::ranges::{Span, span_of};
 use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use crate::Export;
@@ -385,7 +385,7 @@ fn virtual_alloc(base: u64, size: u64, allocation_type: u32, xmem_flags: u64, pr
         remappable,
         class: split.class,
         committed: Some(charge(owner, Domain::Ram, 0)),
-        _span: span(at, len),
+        _span: span_of(at, len, owner),
     };
     reservations().insert(at, reservation);
     if kind & MEM_COMMIT.0 != 0 {
@@ -731,7 +731,7 @@ fn pool(a: &Attributes) -> Option<HANDLE> {
             remappable: false,
             class: split.class,
             committed: None,
-            _span: span(base, extent(base)),
+            _span: span_of(base, extent(base), owner(a.memory_type)),
         };
         reservations().insert(base, pooled);
         base as usize

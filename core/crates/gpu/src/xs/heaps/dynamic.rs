@@ -15,7 +15,8 @@ use xsemu_shader::binding::dynamic::{
     BYTES, HEADER, MAX_REQUESTS, PROBES, RECORD, REQUESTED, REQUESTED_BITS, REQUESTS, RESOURCE_BUCKET, RESOURCE_BUCKETS, RESOURCES,
     SAMPLER_BUCKET, SAMPLER_BUCKETS, SAMPLERS, hash, report,
 };
-use xsemu_telemetry::ranges::{Span, span};
+use xsemu_telemetry::Owner;
+use xsemu_telemetry::ranges::{Span, span_of};
 
 use super::{Bindless, buffer_desc};
 
@@ -73,7 +74,14 @@ impl Dynamic {
         let at = at.cast::<u8>();
         // SAFETY: the mapping holds BYTES bytes.
         unsafe { std::ptr::write_bytes(at, 0, BYTES as usize) };
-        Ok(Dynamic { buffer, _span: span(at as u64, BYTES.into()), at, resources, samplers, held: Mutex::new(Held::default()) })
+        Ok(Dynamic {
+            buffer,
+            _span: span_of(at as u64, BYTES.into(), Owner::GpuDescriptors),
+            at,
+            resources,
+            samplers,
+            held: Mutex::new(Held::default()),
+        })
     }
 
     pub(super) fn view_desc() -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
