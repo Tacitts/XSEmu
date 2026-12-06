@@ -211,7 +211,7 @@ pub fn compile_kinds() -> String {
 /// The stop notes' lines.
 pub fn status() -> Vec<String> {
     let s = &STATS;
-    vec![
+    let lines = vec![
         format!(
             "pipelines: {} made, {} bound, {} refused; creation calls {}",
             s.made.load(Ordering::Relaxed),
@@ -246,7 +246,14 @@ pub fn status() -> Vec<String> {
         format!("pipelines: translation cache {}", xsemu_shader::cache::describe()),
         format!("pipelines: compiled-pipeline cache {}", super::pipeline_cache::describe()),
         format!("pipelines: record {}", super::record::describe()),
-    ]
+    ];
+    #[cfg(windows)]
+    let lines = {
+        let mut lines = lines;
+        lines.extend(super::compile_worker::describe().map(|w| format!("pipelines: compile workers {w}")));
+        lines
+    };
+    lines
 }
 
 /// Where driver compiles run, how long draws and dispatches waited for them, and how many the host refused late.

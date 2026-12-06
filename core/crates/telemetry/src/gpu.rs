@@ -55,6 +55,17 @@ pub fn compiles() -> Compiles {
     *COMPILES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+static COMPILE_WORKERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Sets the private bytes the run's compile worker processes hold, as they last said (`gpu.compile_workers`).
+pub fn set_compile_workers(bytes: u64) {
+    COMPILE_WORKERS.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn compile_workers() -> u64 {
+    COMPILE_WORKERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub trait GpuProbe: Send + Sync {
     fn adapter(&self) -> AdapterInfo;
     fn memory(&self) -> GpuMemory;

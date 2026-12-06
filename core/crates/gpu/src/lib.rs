@@ -364,6 +364,22 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.compile_workers",
+        group: "GPU",
+        label: "Compile in worker processes",
+        help: "Hand each pipeline the caches don't hold to a compile worker, xsemu-core.exe in a process of its own, which compiles it into xsemu-pipeline-cache; the run then reads the compiled form back. The host's driver keeps what a compile allocated for the life of its process, so compiling in the run grows it until the PC pages. Needs gpu.shader_cache; off compiles in the run's process.",
+        kind: Kind::Bool { default: true },
+        apply: Apply::Restart,
+    },
+    Def {
+        id: "gpu.compile_worker_mb",
+        group: "GPU",
+        label: "Compile worker budget",
+        help: "The private memory past which a compile worker takes no more pipelines and exits once its last one is done, so the driver keeps what it compiled; the next pipeline starts a new worker. 0 keeps one worker for the whole run.",
+        kind: Kind::Int { min: 0, max: 65536, default: 3072, unit: "MB" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.dred",
         group: "GPU",
         label: "Device removal details",
