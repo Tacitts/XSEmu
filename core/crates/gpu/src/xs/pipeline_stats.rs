@@ -67,6 +67,8 @@ pub struct Stats {
     /// Each draw or dispatch that waited for its pipeline's compile, and pipelines refused after they were handed out
     /// (a compile the host refused, or a build at the first bind).
     pub waits: Timed,
+    /// Pipelines a draw or dispatch gave up waiting for (`gpu.wait_limit_ms`): skipped while they are made from then on.
+    pub gave_up: AtomicU64,
     pub late_refused: AtomicU64,
     /// Draws and dispatches skipped because their pipeline was still compiling (`gpu.skip_compiling`).
     pub skipped: AtomicU64,
@@ -96,6 +98,7 @@ pub static STATS: Stats = Stats {
     driver_refused: Timed::new(),
     shared: AtomicU64::new(0),
     waits: Timed::new(),
+    gave_up: AtomicU64::new(0),
     late_refused: AtomicU64::new(0),
     skipped: AtomicU64::new(0),
     asked: AtomicU64::new(0),
@@ -246,9 +249,10 @@ fn compiles() -> String {
     }
     let s = &STATS;
     format!(
-        "on {}; waited for {}; refused after creation {}",
+        "on {}; waited for {}, giving up on {}; refused after creation {}",
         super::compile::describe(),
         s.waits.describe(),
+        s.gave_up.load(Ordering::Relaxed),
         s.late_refused.load(Ordering::Relaxed)
     )
 }

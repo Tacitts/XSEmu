@@ -612,11 +612,15 @@ enum Waits {
 }
 
 /// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made,
-/// saying what it `waits` for and whether that job is still queued; else, or when the bind `must` have it (a small
-/// dispatch, [`compile::waits_for_dispatch`]), once it is made, its job going first.
+/// saying what it `waits` for and whether that job is still queued; else once it is made. When the bind `must` have it (a
+/// small dispatch, [`compile::waits_for_dispatch`], or a draw into a presented plane), it waits for it, its job going
+/// first, up to [`compile::wait_limit`], and is skipped as any other once a wait for it ran out.
 fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: bool) -> Result<&T, Refusal> {
-    if !compile::skips() || must {
+    if !compile::skips() {
         return Ok(pending.get());
+    }
+    if must && let Some(v) = pending.get_within(compile::wait_limit()) {
+        return Ok(v);
     }
     pending.try_get().ok_or_else(|| {
         STATS.skipped.fetch_add(1, Ordering::Relaxed);
@@ -630,7 +634,8 @@ fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: boo
             (_, Progress::MemoryGate) => "compiling: driver compile held by the memory gate",
             (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
         };
-        (compile::COMPILING, why.to_string())
+        let why = if must { format!("{why}, a wait for it given up") } else { why.to_string() };
+        (compile::COMPILING, why)
     })
 }
 

@@ -268,6 +268,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.wait_limit_ms",
+        group: "GPU",
+        label: "Longest wait for a pipeline",
+        help: "With gpu.skip_compiling on, how long a draw or dispatch that waits for its pipeline (gpu.wait_small_dispatches, or a draw into a presented plane) waits for each step of it before it is skipped like the rest. A pipeline a wait gave up on is skipped while it compiles, its compile still first, so a driver compile stuck behind large ones can't hold the title's thread. 0 waits as long as it takes.",
+        kind: Kind::Int { min: 0, max: 60_000, default: 100, unit: "ms" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.skip_compiling",
         group: "GPU",
         label: "Skip draws while pipelines compile",

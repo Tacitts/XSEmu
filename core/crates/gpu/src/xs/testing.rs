@@ -619,7 +619,7 @@ mod resources {
         });
         let pso = PipelineState::pending_for_tests(device, host, true);
         let release = xsemu_telemetry::thread::spawn("test.release", xsemu_telemetry::thread::Role::Title, move || {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(20));
             go.send(()).unwrap();
         })
         .unwrap();
@@ -648,7 +648,7 @@ mod resources {
         });
         let pso = PipelineState::pending_for_tests(device, host, false);
         let release = xsemu_telemetry::thread::spawn("test.release", xsemu_telemetry::thread::Role::Title, move || {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(20));
             go.send(()).unwrap();
         })
         .unwrap();
