@@ -361,7 +361,7 @@ fn bind_with(
         }
     }
     let stores: Vec<Bound> = found.iter().filter(|(_, op, _)| writes(*op)).map(|(_, _, b)| b.clone()).collect();
-    for (_, op, at) in &mut found {
+    for (bi, op, at) in &mut found {
         if writes(*op) {
             continue;
         }
@@ -380,7 +380,14 @@ fn bind_with(
         } else if maybe.is_empty() {
             View::Read
         } else if let Some(stores) = maybe.iter().map(|s| s.place.candidates()).collect::<Option<Vec<_>>>() {
-            if apart && mine.is_some() { View::Read } else { View::WriteIfStoredAt(stores.concat()) }
+            if (apart && mine.is_some()) || std::env::var_os("XSEMU_NO_WRITTEN").is_some() {
+                View::Read
+            } else {
+                if std::env::var_os("XSEMU_ABLATE_LOG").is_some() {
+                    eprintln!("written-path: {op:?} at {bi:?} mine {mine:?} apart {apart}");
+                }
+                View::WriteIfStoredAt(stores.concat())
+            }
         } else if maybe.iter().any(|s| matches!(s.place, Place::Followed { .. })) {
             return Err(Refusal::Form(*op, "a load beside a store through a T# chosen as the program runs at an SGPR offset"));
         } else {
