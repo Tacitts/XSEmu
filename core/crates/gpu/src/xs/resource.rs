@@ -561,34 +561,42 @@ impl Chunk {
     }
 }
 
-/// The title's allocation at `base` opened as a heap. The host opens only an allocation whose pages all have one
-/// protection, and write tracking keeps the pages under watched textures read-only while the rest stay writable: when
-/// the host turns it down, it is opened again with the allocation's watched pages written and writable for the call
-/// (their textures are filled again), which leaves only an allocation the title protected unevenly itself refused.
+/// The title's allocation at `base` opened as a heap. The host opens only an allocation whose pages are all committed
+/// and writable with one protection, and write tracking keeps the pages under watched textures read-only while the rest
+/// stay writable: a committed allocation with mixed protection is opened with its watched pages written and writable
+/// for the call (their textures are filled again). It is checked first, as the host reports a refused open as a runtime
+/// error.
 fn open_allocation(d3: &ID3D12Device3, base: u64) -> windows::core::Result<ID3D12Heap> {
+    let _writable = match allocation(base) {
+        Allocation { len, committed: true, writable: false } if len != 0 => Some(xsemu_memory::watch::writing(base, len)),
+        _ => None,
+    };
     // SAFETY: the start of a committed allocation in this process.
-    let first = unsafe { d3.OpenExistingHeapFromAddress(base as *const c_void) };
-    let Err(e) = first else { return first };
-    let len = allocation_len(base);
-    if len == 0 {
-        return Err(e);
-    }
-    let _writable = xsemu_memory::watch::writing(base, len);
-    // SAFETY: as above.
     unsafe { d3.OpenExistingHeapFromAddress(base as *const c_void) }
 }
 
-/// The bytes of the allocation at `base`, its regions walked; 0 when there is none.
-fn allocation_len(base: u64) -> u64 {
-    let mut at = base;
+/// What the host's regions say of the allocation at `base`.
+struct Allocation {
+    /// Its bytes, 0 when there is none.
+    len: u64,
+    /// Every region of it committed.
+    committed: bool,
+    /// Every region of it read-write.
+    writable: bool,
+}
+
+fn allocation(base: u64) -> Allocation {
+    let mut a = Allocation { len: 0, committed: true, writable: true };
     loop {
         let mut info = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: a query of our own address space.
-        let n = unsafe { VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        let n = unsafe { VirtualQuery(Some((base + a.len) as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
         if n == 0 || info.AllocationBase as u64 != base || info.RegionSize == 0 {
-            return at - base;
+            return a;
         }
-        at += info.RegionSize as u64;
+        a.committed &= info.State == MEM_COMMIT;
+        a.writable &= info.Protect == PAGE_READWRITE;
+        a.len += info.RegionSize as u64;
     }
 }
 
