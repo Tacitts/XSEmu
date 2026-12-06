@@ -419,18 +419,19 @@ fn slot(device: &ID3D12Device, c: &mut Capture, len: u64) -> Result<(usize, u64)
         c.pool_used = 0;
     }
     let (pool, offset) = (c.pools.len() - 1, c.pool_used);
-    c.pool_used += len;
     let buffer = &c.pools[pool].0;
     let mut p = std::ptr::null_mut();
     // SAFETY: a readback buffer of POOL_BYTES, mapped and written at the slot's ends, which no recorded copy writes yet.
     unsafe {
-        if buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut p)).is_ok() && !p.is_null() {
-            let base = p.cast::<u8>().add(offset as usize);
-            base.cast::<u32>().write_unaligned(SENTINEL);
-            base.add(len as usize - 4).cast::<u32>().write_unaligned(SENTINEL);
-            buffer.Unmap(0, Some(&D3D12_RANGE { Begin: offset as usize, End: (offset + len) as usize }));
+        if buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut p)).is_err() || p.is_null() {
+            return Err("the readback buffer couldn't be mapped".into());
         }
+        let base = p.cast::<u8>().add(offset as usize);
+        base.cast::<u32>().write_unaligned(SENTINEL);
+        base.add(len as usize - 4).cast::<u32>().write_unaligned(SENTINEL);
+        buffer.Unmap(0, Some(&D3D12_RANGE { Begin: offset as usize, End: (offset + len) as usize }));
     }
+    c.pool_used += len;
     Ok((pool, offset))
 }
 
@@ -1091,7 +1092,11 @@ fn read_buffers(c: &Capture, deadline: Instant) -> (Vec<Result<Vec<u32>, &'stati
             };
             loop {
                 if pools[b.pool].is_none() {
-                    pools[b.pool] = Some(mapped(&c.pools[b.pool].0).ok_or("map failed")?);
+                    let Some(bytes) = mapped(&c.pools[b.pool].0) else {
+                        all = false;
+                        return Err("map failed");
+                    };
+                    pools[b.pool] = Some(bytes);
                 }
                 if let Some(w) = pools[b.pool].as_deref().and_then(read) {
                     return Ok(w);
