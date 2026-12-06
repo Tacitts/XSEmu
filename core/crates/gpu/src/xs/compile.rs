@@ -675,8 +675,9 @@ impl Drop for Admitted {
 }
 
 /// Waits until a driver compile of `dxil` bytes may start: a small one at once, a large one ([`LARGE_DXIL`]) while the
-/// PC's available memory, as the sampler last saw it, holds its peak beside the running ones' ([`room`]) and no large
-/// one waiting is needed more ([`first`]), so a draw that comes to wait on a compile held back gets it next.
+/// running ones are under [`large_cap`], the PC's available memory, as the sampler last saw it, holds its peak beside
+/// theirs ([`room`]) and no large one waiting is needed more ([`first`]), so a draw that comes to wait on a compile held
+/// back gets it next.
 pub fn admit(dxil: usize) -> Admitted {
     admit_unless(dxil, || false).expect("never gives up")
 }
@@ -691,8 +692,7 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
     large.waiting.push(me);
     running().hold(1);
     loop {
-        let go = first(need_at(me), large.waiting.iter().map(|&w| need_at(w)))
-            && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, large.running));
+        let go = first(need_at(me), large.waiting.iter().map(|&w| need_at(w))) && large_may_start(large.running);
         if go {
             break;
         }
@@ -717,6 +717,19 @@ pub fn admit_unless(dxil: usize, give_up: impl Fn() -> bool) -> Option<Admitted>
     Some(Admitted { large: true, id: running.start() })
 }
 
+/// How many large compiles may run at once: half the compile threads, at least one, so the rest always take ordinary
+/// pipelines, however many large ones are waiting.
+fn large_cap() -> usize {
+    (threads() / 2).max(1)
+}
+
+/// Whether one more large compile may start beside `running` ones: under [`large_cap`], and while the PC's available
+/// memory, as the sampler last saw it, holds it ([`room`]).
+fn large_may_start(running: usize) -> bool {
+    running < large_cap()
+        && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, running))
+}
+
 /// Whether `available` bytes, less [`MEMORY_FLOOR`], hold the peak of each of `running` large compiles and one more.
 /// Part of what the running ones hold is already gone from `available`, so this errs low; one always runs.
 fn room(available: u64, running: usize) -> bool {
@@ -735,8 +748,7 @@ impl LargeSlot {
     /// A place for one more large compile, if memory holds it ([`room`]); none waits for one.
     fn take() -> Option<LargeSlot> {
         let mut large = LARGE.lock().unwrap_or_else(|e| e.into_inner());
-        let go = large.waiting.iter().all(|&w| need_at(w) < Need::Blocking as u8)
-            && xsemu_telemetry::sampler::try_latest().is_none_or(|s| s.system.available == 0 || room(s.system.available, large.running));
+        let go = large.waiting.iter().all(|&w| need_at(w) < Need::Blocking as u8) && large_may_start(large.running);
         if !go {
             HELD.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -908,6 +920,7 @@ fn gate() -> String {
     let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
     let why = match (held, available) {
         (0, _) => String::new(),
+        _ if large >= large_cap() => format!(": {large} large running, as many as half the compile threads take"),
         (_, 0) => ": free RAM not known yet".to_string(),
         (_, a) if !room(a, large) => format!(
             ": {:.1} GB free RAM, below the {:.0} GB left to the PC and {:.1} GB for each of {} large and one more",
@@ -1090,6 +1103,23 @@ mod tests {
         assert!(large);
         job();
         assert_eq!(ran.lock().unwrap().last(), Some(&"large bound"), "the most needed large one first");
+    }
+
+    #[test]
+    fn large_compiles_take_at_most_half_the_compile_threads() {
+        let _gate = gate_state();
+        let was = CONFIGURED.swap(4, Ordering::Relaxed);
+        let two = [LargeSlot::take(), LargeSlot::take()];
+        assert!(two.iter().all(Option::is_some), "no sampler in tests, so memory holds them");
+        assert!(LargeSlot::take().is_none(), "a third would leave fewer than half the threads to ordinary pipelines");
+        drop(two);
+        CONFIGURED.store(1, Ordering::Relaxed);
+        let one = LargeSlot::take();
+        assert!(one.is_some(), "one always runs");
+        assert!(LargeSlot::take().is_none());
+        drop(one);
+        CONFIGURED.store(was, Ordering::Relaxed);
+        assert_eq!(LARGE.lock().unwrap().running, 0);
     }
 
     #[test]

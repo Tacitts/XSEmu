@@ -918,7 +918,7 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             let site = "ID3D12Device::CreateComputePipelineState (its compile)";
             let programs = format!("compute {}, built for {}", compiled_program(program_recipe, dxil.len()), built_for(shape));
             let key = Some(compute_key(&dxil));
-            let refusal = compute_refusal_key(program_recipe, shape.first().unwrap_or(&Known::default()));
+            let refusal = compute_refusal_key(program_recipe);
             let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, Some(refusal), move |d| {
                 compute_pipeline(d, &root, &dxil, &refusal).map_err(|e| (e.code().0, refused))
             })?;
@@ -1006,10 +1006,12 @@ fn compute_key(dxil: &[u8]) -> [u8; 16] {
     pipeline_cache::key(&[b"compute", dxil])
 }
 
-/// The pipeline cache's key of a refusal of the compute pipeline translated from `s` for `known`: the translation's
-/// key, as the DXIL holds the static samplers' slots, which depend on the order a run placed them in.
-fn compute_refusal_key(s: &StageRecipe, known: &Known) -> [u8; 16] {
-    pipeline_cache::key(&[b"compute refusal", &xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, known)])
+/// The pipeline cache's key of a refusal of the compute pipeline translated from `s`, for any V# words it is built for:
+/// the key of its translation without them. Not the DXIL's, which holds the static samplers' slots, placed in the order
+/// a run came to them, and the words a build is for, which change how the program reads its buffers, not how large it is.
+fn compute_refusal_key(s: &StageRecipe) -> [u8; 16] {
+    let program = xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, &Known::default());
+    pipeline_cache::key(&[b"compute refusal", &program])
 }
 
 /// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one;

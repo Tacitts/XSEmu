@@ -100,7 +100,7 @@ impl Warmer {
             record::Of::Compute { .. } => {
                 let dxil = translated(device, &programs[0], &known(0)).map_err(why)?.dxil;
                 let key = compute_key(&dxil);
-                let refusal = compute_refusal_key(&programs[0], &known(0));
+                let refusal = compute_refusal_key(&programs[0]);
                 let dxil_bytes = dxil.len();
                 let compile = Box::new(move |device: &Device| {
                     let root = host_root(device).map_err(|hr| (hr, "the host refused the compute root signature".to_string()))?;
