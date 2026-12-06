@@ -598,6 +598,19 @@ impl Recorder {
         binder::buffer_ranges(layout, args, places, |at| bindless.heap_word(at).or_else(|| super::frame_diag::title_word(at)))
     }
 
+    /// Under `gpu.frame_diag_buffers_of`: the title address of each texture a program of layout `layout` reads through a
+    /// T# at `images`, as the root arguments stand.
+    fn diag_images(&self, compute: bool, layout: &[RootParam], images: &[(u32, i64)]) -> Vec<u64> {
+        let _scope = owner_scope(Owner::Telemetry);
+        let r = self.lock();
+        let args = if compute { &r.roots.compute } else { &r.roots.graphics };
+        let bindless = &self.device.inner.bindless;
+        binder::image_words(layout, args, &r.roots, images, |at| bindless.heap_word(at).or_else(|| super::frame_diag::title_word(at)))
+            .iter()
+            .filter_map(|w| crate::formats::descriptors::TextureDescriptor::plausible(w).map(|t| t.address))
+            .collect()
+    }
+
     /// Copies the first bytes of each of `ranges` right after the call just recorded on `l`.
     fn diag_buffers(&self, gpu: &ID3D12Device, l: &ID3D12GraphicsCommandList, ranges: Vec<(u64, u64)>) {
         let _scope = owner_scope(Owner::Telemetry);
@@ -687,9 +700,11 @@ impl Recorder {
         let _scope = owner_scope(Owner::GpuObjects);
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
+        let diag_images = RefCell::new(Vec::new());
         let (programs, host) = pso.bind(&|layout, found| {
             if diag {
                 diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
+                diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
             }
             self.known(true, pso, layout, found, &runs, &words)
         })?;
@@ -743,6 +758,7 @@ impl Recorder {
             ranges.sort_unstable();
             ranges.dedup();
             self.diag_buffers(gpu, l, ranges);
+            super::frame_diag::inputs(gpu, l, self as *const _ as usize, diag_images.into_inner());
         }
         Ok(())
     }
@@ -783,9 +799,11 @@ impl Recorder {
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let diag = super::frame_diag::wants_buffers(pipeline.inner.programs_named().iter().map(|p| p.id));
         let diag_buffers = RefCell::new(Vec::new());
+        let diag_images = RefCell::new(Vec::new());
         let (programs, host) = pipeline.inner.bind(&|layout, found| {
             if diag {
                 diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
+                diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
             }
             self.known(false, &pipeline.inner, layout, found, &runs, &words)
         })?;
@@ -882,6 +900,7 @@ impl Recorder {
             ranges.sort_unstable();
             ranges.dedup();
             self.diag_buffers(gpu, l, ranges);
+            super::frame_diag::inputs(gpu, l, self as *const _ as usize, diag_images.into_inner());
         }
         Ok(())
     }
