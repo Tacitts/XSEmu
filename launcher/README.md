@@ -230,6 +230,7 @@ variables come from `LaunchConfig::runEnvironment`.
 | Console | Device type | `device_type` (`lockhart` or `anaconda`), from `defaultDeviceType` |
 | Network | Offline mode | `XCL_NETWORK=0` when on |
 | Network | Store behaviour | `XCL_STORE=offline-error` (Offline error), unset (Not available) |
+| Shaders | Offer a warm-up at Play | `xsemuWarmup` (`warmup/xsemu`), on by default: Play asks to warm up while XSEmu Core's `warm-up --check` finds pipelines no warm-up has tried; off, it never asks, and the Warm-up page and Game details offer no XSEmu Core warm-up |
 | Shaders | Warm up when the translator changes | Disabled: XSEmu Core doesn't report its translator version yet |
 | Shaders | RAM floor | Read only, 1 GB (`EmulatorController::kRamFloorMb`), with the admission rule |
 | Shaders | Cache folder | `XCL_DXIL_CACHE`; a value already in the environment wins |

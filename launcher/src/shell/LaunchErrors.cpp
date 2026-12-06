@@ -386,6 +386,8 @@ bool LaunchErrors::shadersCold(Services& s, const Game& game)
     const RunnerSpec* runner = s.emulator.runnerFor(game);
     if (!runner || !runner->speaksCoreProtocol())
         return false; // a runner keeps its own cache; its pre-cache is optional
+    if (!s.settings.xsemuWarmup())
+        return false;
     // XSEmu Core builds what the game's runs recorded: cold while its last check found some no warm-up built
     if (const std::optional<qint64> unwarmed = s.warmup.unwarmed(game.titleId()))
         return *unwarmed > 0;
@@ -402,9 +404,46 @@ bool LaunchErrors::shadersCold(Services& s, const Game& game)
     return false;
 }
 
+namespace {
+
+void offerWarmup(QWidget* window, Services& s, const Game& game, std::function<void()> play, std::function<void()> warmUp);
+
+}
+
 void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, std::function<void()> play, std::function<void()> warmUp)
 {
-    if (!s.gate.isFree() || !shadersCold(s, game)) {
+    // XSEmu Core with no count yet (the warm-up switch just turned on, or a check was stopped): ask it
+    // first, which takes under a second, and decide on its answer
+    const RunnerSpec* runner = s.emulator.runnerFor(game);
+    if (s.gate.isFree() && runner && runner->speaksCoreProtocol() && s.settings.xsemuWarmup() && !s.warmup.unwarmed(game.titleId())) {
+        s.warmup.check(game);
+        if (s.warmup.checking(game.titleId())) {
+            auto* waiting = new QObject(&s.warmup);
+            const auto decide = [waiting, window = QPointer<QWidget>(window), &s, game, play, warmUp](bool act) {
+                if (waiting->property("decided").toBool())
+                    return;
+                waiting->setProperty("decided", true);
+                waiting->deleteLater();
+                if (act)
+                    offerWarmup(window, s, game, play, warmUp);
+            };
+            // a check stopped for another game or a warm-up leaves this Play to that action
+            QObject::connect(&s.warmup, &WarmupController::checkEnded, waiting, [decide, id = game.titleId()](const QString& titleId, bool stopped) {
+                if (titleId == id)
+                    decide(!stopped);
+            });
+            QTimer::singleShot(5000, waiting, [decide] { decide(true); });
+            return;
+        }
+    }
+    offerWarmup(window, s, game, std::move(play), std::move(warmUp));
+}
+
+namespace {
+
+void offerWarmup(QWidget* window, Services& s, const Game& game, std::function<void()> play, std::function<void()> warmUp)
+{
+    if (!s.gate.isFree() || !LaunchErrors::shadersCold(s, game)) {
         play();
         return;
     }
@@ -471,6 +510,8 @@ void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, s
         warmUp();
     }, Button::Variant::Primary, QStringLiteral("bolt")));
     d->open();
+}
+
 }
 
 bool LaunchErrors::chooseEmulator(QWidget* parent, AppSettings& settings)
