@@ -1014,6 +1014,17 @@ fn compute_refusal_key(s: &StageRecipe, known: &Known) -> [u8; 16] {
     refusal_key(&xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, known))
 }
 
+/// `refusal` on the calling thread's stack: the key a refusal is kept and looked up under, as the host's compiler gives
+/// up with E_OUTOFMEMORY when it runs out of stack.
+pub(super) fn on_this_stack(refusal: &[u8; 16]) -> [u8; 16] {
+    on_stack(refusal, compile::this_thread_stack())
+}
+
+/// `refusal` on a thread of `stack` bytes ([`on_this_stack`]).
+fn on_stack(refusal: &[u8; 16], stack: usize) -> [u8; 16] {
+    pipeline_cache::key(&[b"refused on a stack of", refusal, &stack.to_le_bytes()])
+}
+
 /// The refusal key of the compute build whose translation key is `program`.
 fn refusal_key(program: &[u8; 16]) -> [u8; 16] {
     pipeline_cache::key(&[b"compute refusal", program])
@@ -1106,7 +1117,7 @@ fn with_kept(
             }
         }
     }
-    let refusal = &pipeline_cache::key(&[b"refused on a stack of", refusal, &compile::this_thread_stack().to_le_bytes()]);
+    let refusal = &on_this_stack(refusal);
     if pipeline_cache::refused(refusal) {
         pipeline_cache::STATS.refusals_taken.fetch_add(1, Relaxed);
         return Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)));
@@ -1340,7 +1351,8 @@ fn compiled(
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
-    let compiles = move || !key.is_some_and(|k| pipeline_cache::has(&k)) && !refusal.is_some_and(|k| pipeline_cache::refused(&k));
+    let compiles =
+        move || !key.is_some_and(|k| pipeline_cache::has(&k)) && !refusal.is_some_and(|k| pipeline_cache::refused(&on_this_stack(&k)));
     let admit = move || compiles().then(|| Gate::admit(dxil));
     if !on_pool {
         compile::job_at(Progress::MemoryGate);
@@ -1348,7 +1360,8 @@ fn compiled(
         compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    let gated = if compiles() { dxil } else { 0 };
+    let pool_refused = refusal.is_some_and(|k| pipeline_cache::refused(&on_stack(&k, compile::stack_bytes())));
+    let gated = if pool_refused || key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
     Ok(Pending::make_gated_next(gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
         compile::job_at(Progress::MemoryGate);
