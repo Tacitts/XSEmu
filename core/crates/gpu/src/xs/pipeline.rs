@@ -594,6 +594,7 @@ fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits) -> Result
             (Waits::Translation, Progress::Queued) => "compiling: translation queued",
             (Waits::Translation, Progress::Running) => "compiling: translation running",
             (Waits::Compile, Progress::Queued) => "compiling: driver compile queued",
+            (_, Progress::MemoryGate) => "compiling: driver compile held by the memory gate",
             (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
         };
         (compile::COMPILING, why.to_string())
@@ -1306,14 +1307,17 @@ fn compiled(
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
     let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
     if !on_pool {
-        compile::driver_compile_starts();
+        compile::job_at(Progress::MemoryGate);
         let _admitted = admit();
+        compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
     let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
     Ok(Pending::make_gated(Need::Ahead, gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
+        compile::job_at(Progress::MemoryGate);
         let _admitted = admit();
+        compile::job_at(Progress::DriverCompile);
         let made = timed(&host);
         if let Err((hr, why)) = &made {
             STATS.late_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

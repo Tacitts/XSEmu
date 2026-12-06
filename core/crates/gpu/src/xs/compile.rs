@@ -136,7 +136,7 @@ struct Slot<T> {
     need: AtomicU8,
     /// When a draw or dispatch was last skipped for it, as [`now_s`]; 0 before any was. The pool's queue reads it.
     wanted: Arc<AtomicU32>,
-    /// Where its job is, as a [`Progress`]: the job reports its driver compile through [`driver_compile_starts`].
+    /// Where its job is, as a [`Progress`]: the job reports its memory gate and driver compile through [`job_at`].
     progress: Arc<AtomicU8>,
 }
 
@@ -214,11 +214,12 @@ impl<T: Send + Sync + 'static> Pending<T> {
         Pending(slot)
     }
 
-    /// Where its job is: still in the pool's queue, running, or in a driver compile.
+    /// Where its job is: still in the pool's queue, running, at the memory gate, or in a driver compile.
     pub fn progress(&self) -> Progress {
         match self.0.progress.load(Ordering::Relaxed) {
             0 if self.0.value.get().is_none() => Progress::Queued,
-            2 => Progress::DriverCompile,
+            2 => Progress::MemoryGate,
+            3 => Progress::DriverCompile,
             _ => Progress::Running,
         }
     }
@@ -279,6 +280,8 @@ type Job = Box<dyn FnOnce() + Send>;
 pub enum Progress {
     Queued,
     Running,
+    /// Running, waiting for the compile memory gate to let its driver compile start ([`admit`]).
+    MemoryGate,
     /// Running, in a driver compile.
     DriverCompile,
 }
@@ -288,7 +291,7 @@ thread_local! {
     static PROGRESS: std::cell::RefCell<Option<Arc<AtomicU8>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The job a thread runs, for [`driver_compile_starts`], from when it starts until it ends.
+/// The job a thread runs, for [`job_at`], from when it starts until it ends.
 struct InJob(Option<Arc<AtomicU8>>);
 
 impl InJob {
@@ -304,11 +307,11 @@ impl Drop for InJob {
     }
 }
 
-/// Tells the job this thread runs, if any, that its driver compile starts now.
-pub fn driver_compile_starts() {
+/// Tells the job this thread runs, if any, that it is at `now`: its memory gate or its driver compile.
+pub fn job_at(now: Progress) {
     PROGRESS.with(|s| {
         if let Some(progress) = &*s.borrow() {
-            progress.store(Progress::DriverCompile as u8, Ordering::Relaxed);
+            progress.store(now as u8, Ordering::Relaxed);
         }
     });
 }
@@ -1164,7 +1167,7 @@ mod tests {
         let made = Pending::make_with(true, Need::Ahead, move || {
             step.send(()).unwrap();
             gate.lock().unwrap().recv().unwrap();
-            driver_compile_starts();
+            job_at(Progress::DriverCompile);
             step.send(()).unwrap();
             gate.lock().unwrap().recv().unwrap();
             7
@@ -1178,7 +1181,7 @@ mod tests {
         while made.try_get().is_none() {
             std::thread::yield_now();
         }
-        driver_compile_starts();
+        job_at(Progress::MemoryGate);
         assert_eq!(made.progress(), Progress::DriverCompile, "a thread outside a job tells no job");
         assert_eq!(Pending::ready(1).progress(), Progress::Running, "made already");
     }
