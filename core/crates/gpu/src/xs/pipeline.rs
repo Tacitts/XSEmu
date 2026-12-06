@@ -918,8 +918,9 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             let site = "ID3D12Device::CreateComputePipelineState (its compile)";
             let programs = format!("compute {}, built for {}", compiled_program(program_recipe, dxil.len()), built_for(shape));
             let key = Some(compute_key(&dxil));
-            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, move |d| {
-                compute_pipeline(d, &root, &dxil).map_err(|e| (e.code().0, refused))
+            let refusal = compute_refusal_key(program_recipe, shape.first().unwrap_or(&Known::default()));
+            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, Some(refusal), move |d| {
+                compute_pipeline(d, &root, &dxil, &refusal).map_err(|e| (e.code().0, refused))
             })?;
             Ok(Built { programs: Programs::Compute { program: bound(&device.inner, program)?, threads: *threads }, host })
         }
@@ -963,7 +964,7 @@ fn stream_pipeline(
     let words = graphics::host_stream(g, root.as_raw() as u64, &at, gs);
     let host: ID3D12Device2 = device.cast().map_err(|e| (e.code().0, "the host has no pipeline-state streams".to_string()))?;
     let dxil: usize = shaders.iter().map(|(_, d)| d.len()).sum();
-    with_kept(&key, dxil, |kept| {
+    with_kept(&key, &key, dxil, |kept| {
         let mut words = words.clone();
         if let Some(blob) = kept {
             words.extend([CACHED_PSO, blob.as_ptr() as u64, blob.len() as u64]);
@@ -1005,10 +1006,22 @@ fn compute_key(dxil: &[u8]) -> [u8; 16] {
     pipeline_cache::key(&[b"compute", dxil])
 }
 
-/// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one.
-fn compute_pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, dxil: &[u8]) -> windows::core::Result<ID3D12PipelineState> {
+/// The pipeline cache's key of a refusal of the compute pipeline translated from `s` for `known`: the translation's
+/// key, as the DXIL holds the static samplers' slots, which depend on the order a run placed them in.
+fn compute_refusal_key(s: &StageRecipe, known: &Known) -> [u8; 16] {
+    pipeline_cache::key(&[b"compute refusal", &xsemu_shader::cache::key(&s.native, s.params.as_deref(), &s.attributes, known)])
+}
+
+/// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one;
+/// `refusal` is the key a refusal of it is kept under.
+fn compute_pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    dxil: &[u8],
+    refusal: &[u8; 16],
+) -> windows::core::Result<ID3D12PipelineState> {
     let key = compute_key(dxil);
-    with_kept(&key, dxil.len(), |kept| {
+    with_kept(&key, refusal, dxil.len(), |kept| {
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             // SAFETY: a bitwise copy of the interface pointer without AddRef, used while `root` is alive and never dropped.
             pRootSignature: unsafe { std::mem::transmute_copy(root) },
@@ -1060,15 +1073,16 @@ impl Drop for Gate {
 
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
 /// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
-/// a kept one). A pipeline compiled here is kept under `key`; one the driver gave up compiling is kept as a refusal,
-/// which answers the next compile of `key` without asking the driver.
+/// a kept one). A pipeline compiled here is kept under `key`; one the driver gave up compiling is kept as a refusal
+/// under `refusal`, which answers the next compile with that key without asking the driver.
 fn with_kept(
     key: &[u8; 16],
+    refusal: &[u8; 16],
     dxil: usize,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use std::sync::atomic::Ordering::Relaxed;
-    if pipeline_cache::refused(key) {
+    if pipeline_cache::refused(refusal) {
         pipeline_cache::STATS.refusals_taken.fetch_add(1, Relaxed);
         return Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)));
     }
@@ -1090,7 +1104,7 @@ fn with_kept(
     let _admitted = turned_down.then(|| Gate::admit(dxil));
     let made = create(None).inspect_err(|e| {
         if e.code().0 == E_OUTOFMEMORY {
-            pipeline_cache::store_refusal(key);
+            pipeline_cache::store_refusal(refusal);
         }
     })?;
     if pipeline_cache::enabled() {
@@ -1205,7 +1219,7 @@ fn compile_graphics(
         let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
         graphics_key(&g, &shaders).ok().map(|(_, key)| key)
     };
-    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, key, move |d| {
+    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, key, key, move |d| {
         let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
         stream_pipeline(d, &root, &g, &shaders)
     })
@@ -1310,11 +1324,12 @@ fn compiled(
     programs: String,
     dxil: usize,
     key: Option<[u8; 16]>,
+    refusal: Option<[u8; 16]>,
     compile: impl FnOnce(&ID3D12Device) -> Result<ID3D12PipelineState, Refusal> + Send + 'static,
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
-    let compiles = move || !key.is_some_and(|k| pipeline_cache::has(&k) || pipeline_cache::refused(&k));
+    let compiles = move || !key.is_some_and(|k| pipeline_cache::has(&k)) && !refusal.is_some_and(|k| pipeline_cache::refused(&k));
     let admit = move || compiles().then(|| Gate::admit(dxil));
     if !on_pool {
         compile::job_at(Progress::MemoryGate);
@@ -1895,17 +1910,17 @@ mod tests {
             calls.set(calls.get() + 1);
             Err(windows::core::Error::from_hresult(windows::core::HRESULT(hr)))
         };
-        for _ in 0..2 {
-            let e = with_kept(&gave_up, 1, |_| refuse(E_OUTOFMEMORY)).unwrap_err();
+        for placed in [&b"samplers placed one way"[..], b"samplers placed another way"] {
+            let e = with_kept(&pipeline_cache::key(&[placed]), &gave_up, 1, |_| refuse(E_OUTOFMEMORY)).unwrap_err();
             assert_eq!(e.code().0, E_OUTOFMEMORY);
         }
-        assert_eq!(calls.get(), 1, "the second compile is answered by the kept refusal");
+        assert_eq!(calls.get(), 1, "the second compile, its DXIL another run's, is answered by the kept refusal");
         for _ in 0..2 {
-            assert!(with_kept(&refused_otherwise, 1, |_| refuse(E_INVALIDARG)).is_err());
+            assert!(with_kept(&refused_otherwise, &refused_otherwise, 1, |_| refuse(E_INVALIDARG)).is_err());
         }
         assert_eq!(calls.get(), 3, "only a compile the driver gave up on is kept as a refusal");
         pipeline_cache::set_folder(None, &[]).unwrap();
-        assert!(with_kept(&gave_up, 1, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert!(with_kept(&gave_up, &gave_up, 1, |_| refuse(E_OUTOFMEMORY)).is_err());
         assert_eq!(calls.get(), 4, "with nothing kept, the driver is asked");
         std::fs::remove_dir_all(dir).unwrap();
     }
