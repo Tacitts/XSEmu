@@ -1,6 +1,8 @@
 //! Platform samplers. Windows is the target; Linux exists so the logic runs in CI.
 
 #[cfg(windows)]
+mod heap_callers;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub(crate) use self::windows::{Probe, close_thread, current_thread, current_tid, duplicate_thread, heap_census, module_at};

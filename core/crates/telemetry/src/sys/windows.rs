@@ -461,18 +461,22 @@ pub(crate) fn heap_census() -> Option<String> {
     let plain: u64 = by_size.iter().map(|b| b.1).sum();
     let sizes: Vec<String> =
         SIZES.iter().zip(by_size).map(|((_, name), (count, bytes))| format!("{name} {:.0} MB in {count}", bytes as f64 / MB)).collect();
-    Some(format!(
-        "heap census: {} heaps, {:.0} MB committed, {:.0} MB allocated; the process heap {:.0} MB committed, {:.0} MB allocated, the Core's blocks {:.0} MB; the other heaps' largest (committed/allocated MB) {}; plain private outside the Core's ranges {:.0} MB: {}",
-        others.len() + 1,
-        committed as f64 / MB,
-        allocated as f64 / MB,
-        own.0 as f64 / MB,
-        own.1 as f64 / MB,
-        crate::alloc::heap_bytes() as f64 / MB,
-        if largest.is_empty() { "none".into() } else { largest.join(", ") },
-        plain as f64 / MB,
-        sizes.join(", ")
-    ))
+    let callers = super::heap_callers::line();
+    Some(
+        format!(
+            "heap census: {} heaps, {:.0} MB committed, {:.0} MB allocated; the process heap {:.0} MB committed, {:.0} MB allocated, the Core's blocks {:.0} MB; the other heaps' largest (committed/allocated MB) {}; plain private outside the Core's ranges {:.0} MB: {}",
+            others.len() + 1,
+            committed as f64 / MB,
+            allocated as f64 / MB,
+            own.0 as f64 / MB,
+            own.1 as f64 / MB,
+            crate::alloc::heap_bytes() as f64 / MB,
+            if largest.is_empty() { "none".into() } else { largest.join(", ") },
+            plain as f64 / MB,
+            sizes.join(", ")
+        ) + "; "
+            + &callers,
+    )
 }
 
 /// One allocation as the walk goes over it: where it starts and ends, and its private bytes, all and plain.
