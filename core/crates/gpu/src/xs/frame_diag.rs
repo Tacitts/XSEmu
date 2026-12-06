@@ -84,8 +84,9 @@ struct Diag {
     /// Title memory read at each `ExecuteCommandLists`: its address and bytes (`gpu.frame_diag_watch_at`).
     watch: Option<(u64, u32)>,
     /// Host textures a named call read whose state its list didn't know: later frames copy them at each of their
-    /// transitions out of a write state, whatever their size and past the snapshots' count.
-    wanted: std::collections::HashSet<usize>,
+    /// transitions out of a write state, whatever their size and past the snapshots' count; by host texture, with the
+    /// title address it was read at, so a host texture made later at a released one's pointer isn't taken for it.
+    wanted: std::collections::HashMap<usize, u64>,
     capture: Option<Capture>,
     queue: Option<(ID3D12CommandQueue, ID3D12Fence, u64)>,
 }
@@ -254,7 +255,7 @@ pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32, reads: Read
         buffers_of: [reads.buffers_of, reads.buffers_also],
         buffer_bytes: u64::from(reads.buffer_bytes.clamp(16, MOST_BUFFER_BYTES) & !3),
         watch: (reads.watch_at != 0).then_some((reads.watch_at, reads.watch_bytes.clamp(4, 4096) & !3)),
-        wanted: std::collections::HashSet::new(),
+        wanted: std::collections::HashMap::new(),
         capture: None,
         queue: None,
     });
@@ -611,7 +612,7 @@ pub fn inputs(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize,
         let id = windows::core::Interface::as_raw(r.inner.host()) as usize;
         let copy = input(device, l, list, c, r);
         if copy.as_ref().is_err_and(|why| why.starts_with(UNKNOWN_STATE)) {
-            d.wanted.insert(id);
+            d.wanted.insert(id, address);
         }
         push(c, Event::Input { list, address, resource: Some(id), copy });
     }
@@ -680,7 +681,9 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
     let Some(d) = s.as_mut() else { return };
     let min_size = d.min_size;
     let id = windows::core::Interface::as_raw(r) as usize;
-    let wanted = d.wanted.contains(&id);
+    let wanted = d.wanted.get(&id).is_some_and(|&address| {
+        super::resource::texture_at(address).is_some_and(|t| windows::core::Interface::as_raw(t.inner.host()) as usize == id)
+    });
     let Some(c) = d.capture.as_mut() else { return };
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { r.GetDesc() };
