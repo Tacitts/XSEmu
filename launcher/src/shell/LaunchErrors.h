@@ -16,7 +16,8 @@ namespace LaunchErrors {
 
 // The Play path of every Play button: when the gate is free and the title's shaders are cold, the
 // cold-cache prompt (Warm up first / Play anyway); otherwise play() at once. A busy gate goes
-// straight to play(), whose launch check shows the stop-first dialog.
+// straight to play(), whose launch check shows the stop-first dialog. A game that runs with XSEmu
+// Core and has no count yet is checked first, and decided on the answer (or after 5 s without one).
 void confirmPlay(QWidget* window, Services& services, const Game& game, std::function<void()> play,
                  std::function<void()> warmUp);
 // True when Play would ask about the shader cache first: never warmed up on this PC, the last

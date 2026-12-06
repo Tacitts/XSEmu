@@ -404,9 +404,44 @@ bool LaunchErrors::shadersCold(Services& s, const Game& game)
     return false;
 }
 
+namespace {
+
+void offerWarmup(QWidget* window, Services& s, const Game& game, std::function<void()> play, std::function<void()> warmUp);
+
+}
+
 void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, std::function<void()> play, std::function<void()> warmUp)
 {
-    if (!s.gate.isFree() || !shadersCold(s, game)) {
+    // XSEmu Core with no count yet (the warm-up switch just turned on, or a check was stopped): ask it
+    // first, which takes under a second, and decide on its answer
+    const RunnerSpec* runner = s.emulator.runnerFor(game);
+    if (s.gate.isFree() && runner && runner->speaksCoreProtocol() && s.settings.xsemuWarmup() && !s.warmup.unwarmed(game.titleId())) {
+        s.warmup.check(game);
+        if (s.warmup.checking(game.titleId())) {
+            auto* waiting = new QObject(&s.warmup);
+            const auto decide = [waiting, window = QPointer<QWidget>(window), &s, game, play, warmUp] {
+                if (waiting->property("decided").toBool())
+                    return;
+                waiting->setProperty("decided", true);
+                waiting->deleteLater();
+                offerWarmup(window, s, game, play, warmUp);
+            };
+            QObject::connect(&s.warmup, &WarmupController::checkEnded, waiting, [decide, id = game.titleId()](const QString& titleId) {
+                if (titleId == id)
+                    decide();
+            });
+            QTimer::singleShot(5000, waiting, decide);
+            return;
+        }
+    }
+    offerWarmup(window, s, game, std::move(play), std::move(warmUp));
+}
+
+namespace {
+
+void offerWarmup(QWidget* window, Services& s, const Game& game, std::function<void()> play, std::function<void()> warmUp)
+{
+    if (!s.gate.isFree() || !LaunchErrors::shadersCold(s, game)) {
         play();
         return;
     }
@@ -473,6 +508,8 @@ void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, s
         warmUp();
     }, Button::Variant::Primary, QStringLiteral("bolt")));
     d->open();
+}
+
 }
 
 bool LaunchErrors::chooseEmulator(QWidget* parent, AppSettings& settings)

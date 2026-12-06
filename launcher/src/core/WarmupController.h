@@ -106,6 +106,8 @@ public:
     // Whether a check of the game started since the warm-up switch last changed, answered or not: Game
     // details asks once, while each run and warm-up asks again.
     bool asked(const QString& titleId) const;
+    // Whether a check of the game runs now.
+    bool checking(const QString& titleId) const;
     // Ends a check still running and waits for it, before a game or a warm-up starts.
     void stopCheck();
 
@@ -137,6 +139,8 @@ signals:
     void progressChanged();
     void finished(const WarmupRun& run);
     void checked(const QString& titleId, qint64 unwarmed);
+    // A check of the game ended, answered or not.
+    void checkEnded(const QString& titleId);
 
 private:
     void setState(State s);

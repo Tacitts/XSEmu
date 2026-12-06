@@ -203,6 +203,11 @@ bool WarmupController::asked(const QString& titleId) const
     return m_asked.contains(titleId);
 }
 
+bool WarmupController::checking(const QString& titleId) const
+{
+    return m_check && m_check->state() != QProcess::NotRunning && m_check->property("titleId").toString() == titleId;
+}
+
 std::optional<qint64> WarmupController::unwarmed(const QString& titleId) const
 {
     const auto it = m_unwarmed.constFind(titleId);
@@ -216,6 +221,7 @@ void WarmupController::check(const Game& game)
         return;
     auto* p = new ProcessTree(this);
     m_check = p;
+    p->setProperty("titleId", game.titleId());
     p->setProcessEnvironment(LaunchConfig::runEnvironment(QProcessEnvironment::systemEnvironment(), m_settings, game.titleId()));
     p->setWorkingDirectory(QFileInfo(m_settings.emulatorPath()).absolutePath());
     const QString titleId = game.titleId();
@@ -229,10 +235,13 @@ void WarmupController::check(const Game& game)
             }
         }
         p->deleteLater();
+        emit checkEnded(titleId);
     });
-    connect(p, &QProcess::errorOccurred, this, [p](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart)
+    connect(p, &QProcess::errorOccurred, this, [this, p, titleId](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
             p->deleteLater();
+            emit checkEnded(titleId);
+        }
     });
     const QString coreSettings = Paths::coreSettingsToml(titleId);
     p->startTree(m_settings.emulatorPath(), checkArguments(game.folder, QFileInfo(coreSettings).isFile() ? coreSettings : QString()));
@@ -241,6 +250,7 @@ void WarmupController::check(const Game& game)
 void WarmupController::stopCheck()
 {
     if (m_check && m_check->state() != QProcess::NotRunning) {
+        m_asked.remove(m_check->property("titleId").toString()); // stopped before it answered: the next look asks again
         m_check->killTree();
         m_check->waitForFinished(3000); // gone before a warm-up starts: the Core refuses one beside another Core
     }

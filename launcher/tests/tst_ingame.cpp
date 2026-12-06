@@ -62,6 +62,8 @@ private slots:
     void xsemuWarmupIsOnByDefault();
     void xsemuWarmupTurnedOffOffersNothing();
     void theSettingsSwitchTurnsThePlayOfferOff();
+    void playChecksFirstWithoutACount();
+    void aStoppedCheckIsAskedAgain();
     void warmupFailureOffersContinueAndPlay();
     void playOffersAWarmUpWhileTheRecordHoldsUnwarmedPipelines();
     void consolePresetPinnedForDexNom();
@@ -328,6 +330,51 @@ void TestInGame::theSettingsSwitchTurnsThePlayOfferOff()
 
     m_s->settings.setXsemuWarmup(false);
     QVERIFY(!offer->isChecked());
+}
+
+// Play on a game with no count yet (the switch just turned on, or a check was stopped) asks XSEmu Core
+// first and decides on its answer.
+void TestInGame::playChecksFirstWithoutACount()
+{
+    const Game garden = fixtureGame(QStringLiteral("Signal Garden"));
+    QTRY_VERIFY_WITH_TIMEOUT(m_s->library.game(garden.titleId()).isValid(), 10000);
+    m_s->settings.setGameOverride(garden.titleId(), QStringLiteral("alwaysWarmUp"), true);
+    QVERIFY(!m_s->warmup.unwarmed(garden.titleId()));
+    qputenv("FAKE_XSEMU_UNWARMED", "5");
+    bool played = false;
+    bool warmedUp = false;
+    LaunchErrors::confirmPlay(m_w.get(), *m_s, garden, [&] { played = true; }, [&] { warmedUp = true; });
+    QVERIFY(!played && !warmedUp);
+    QTRY_VERIFY_WITH_TIMEOUT(warmedUp, 10000);
+    QVERIFY(!played);
+    QCOMPARE(m_s->warmup.unwarmed(garden.titleId()).value_or(-1), qint64(5));
+
+    m_s->settings.setXsemuWarmup(false);
+    m_s->settings.setXsemuWarmup(true);
+    qputenv("FAKE_XSEMU_UNWARMED", "0");
+    played = warmedUp = false;
+    LaunchErrors::confirmPlay(m_w.get(), *m_s, garden, [&] { played = true; }, [&] { warmedUp = true; });
+    QTRY_VERIFY_WITH_TIMEOUT(played, 10000);
+    QVERIFY(!warmedUp);
+    qunsetenv("FAKE_XSEMU_UNWARMED");
+}
+
+// A check stopped before it answered (a game or a warm-up started) leaves the game unasked, so Game
+// details asks again the next time.
+void TestInGame::aStoppedCheckIsAskedAgain()
+{
+    const Game garden = fixtureGame(QStringLiteral("Signal Garden"));
+    QTRY_VERIFY_WITH_TIMEOUT(m_s->library.game(garden.titleId()).isValid(), 10000);
+    qputenv("FAKE_XSEMU_UNWARMED", "5");
+    qputenv("FAKE_XSEMU_CHECK_DELAY_MS", "5000");
+    m_s->warmup.check(garden);
+    QVERIFY(m_s->warmup.checking(garden.titleId()));
+    QVERIFY(m_s->warmup.asked(garden.titleId()));
+    m_s->warmup.stopCheck();
+    qunsetenv("FAKE_XSEMU_CHECK_DELAY_MS");
+    qunsetenv("FAKE_XSEMU_UNWARMED");
+    QTRY_VERIFY_WITH_TIMEOUT(!m_s->warmup.asked(garden.titleId()), 5000);
+    QVERIFY(!m_s->warmup.unwarmed(garden.titleId()));
 }
 
 // The XSEmu warm-up turned off: it can't start, Play never asks for it, and the Warm-up page and Game
