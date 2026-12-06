@@ -164,7 +164,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     use xsemu_telemetry::Owner;
     use xsemu_telemetry::alloc::owner_scope;
     use xsemu_telemetry::sampler::{self, Sampler};
-    use xsemu_telemetry::thread::{Role, spawn};
+    use xsemu_telemetry::thread::{Role, spawn, spawn_with_stack};
 
     let json_out = opts.progress_json;
     let started = Instant::now();
@@ -233,6 +233,9 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         return fail(1, format!("the caches: {e}"));
     }
     xsemu_gpu::xs::compile::set_ray_misses(on("gpu.ray_misses"));
+    if let Ok(k) = store.key::<i64>("gpu.compile_stack_mb") {
+        xsemu_gpu::xs::compile::set_stack_mb(store.get(k).max(0) as usize);
+    }
     let warmer = match Warmer::new(gpu, on("gpu.raytracing"), &record) {
         Ok(w) => Arc::new(w),
         Err(hr) => return fail(NO_DEVICE, format!("the console device: {hr:#010x}")),
@@ -267,7 +270,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         .filter_map(|k| {
             let (warmer, pipelines, counts, next, keys, cancel, said) =
                 (warmer.clone(), pipelines.clone(), counts.clone(), next.clone(), keys.clone(), cancel.clone(), said.clone());
-            spawn(&format!("warm-up-{k}"), Role::ShaderCompile, move || {
+            spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
                 while !cancel.load(Ordering::Relaxed) {
                     let n = next.fetch_add(1, Ordering::Relaxed) as usize;

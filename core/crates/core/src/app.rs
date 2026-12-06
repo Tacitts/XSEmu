@@ -165,6 +165,7 @@ fn main_loop(
         untile_pool_windows: store.key("gpu.untile_pool_windows").map_err(invalid)?,
         untile_verify: store.key("gpu.untile_verify").map_err(invalid)?,
     };
+    xsemu_gpu::xs::compile::set_stack_mb(store.get(store.key::<i64>("gpu.compile_stack_mb").map_err(invalid)?).max(0) as usize);
     xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
     xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
     xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
