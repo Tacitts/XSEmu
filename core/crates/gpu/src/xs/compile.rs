@@ -136,11 +136,20 @@ struct Slot<T> {
     need: AtomicU8,
     /// When a draw or dispatch was last skipped for it, as [`now_s`]; 0 before any was. The pool's queue reads it.
     wanted: Arc<AtomicU32>,
+    /// Whether its job has started on a thread.
+    started: AtomicBool,
 }
 
 impl<T> Slot<T> {
     fn new(value: OnceLock<T>, lane: Lane, need: Need) -> Self {
-        Slot { value, lane, then: Mutex::new(Vec::new()), need: AtomicU8::new(need as u8), wanted: Arc::default() }
+        Slot {
+            value,
+            lane,
+            then: Mutex::new(Vec::new()),
+            need: AtomicU8::new(need as u8),
+            wanted: Arc::default(),
+            started: AtomicBool::new(false),
+        }
     }
 
     /// The job's name in the pool's queue.
@@ -189,6 +198,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
         let job: Job = {
             let slot = slot.clone();
             Box::new(move || {
+                slot.started.store(true, Ordering::Relaxed);
                 let _need = Needed::enter(&slot.need);
                 let _ = slot.value.set(make());
                 let value = slot.value.get().expect("just set");
@@ -202,6 +212,11 @@ impl<T: Send + Sync + 'static> Pending<T> {
             None => job(),
         }
         Pending(slot)
+    }
+
+    /// Whether its job has started on a thread: false while it waits in the pool's queue.
+    pub fn started(&self) -> bool {
+        self.0.value.get().is_some() || self.0.started.load(Ordering::Relaxed)
     }
 
     /// The value, waiting for it while it's being made, its job first in the pool's queue; a wait is timed.

@@ -429,8 +429,9 @@ impl PipelineState {
             Some(shape) => self.variant(shape),
             None => self.generic(),
         };
-        let built = ready(built)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
-        let host = ready(&built.host)?.as_ref().map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
+        let built = ready(built, Waits::Translation)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
+        let host =
+            ready(&built.host, Waits::Compile)?.as_ref().map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
         Ok((&built.programs, host))
     }
 
@@ -441,7 +442,7 @@ impl PipelineState {
         let Some(recipe) = self.recipe.as_ref().filter(|_| self.specialize) else { return Ok(None) };
         let mut shape = Vec::new();
         for s in recipe.programs() {
-            let found = ready(s.places())?;
+            let found = ready(s.places(), Waits::Analysis)?;
             if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
@@ -567,16 +568,35 @@ fn rays_off() {
     });
 }
 
-/// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made;
-/// else once it is made.
-fn ready<T: Send + Sync + 'static>(pending: &Pending<T>) -> Result<&T, Refusal> {
+/// What a bind's [`ready`] waits for.
+#[derive(Clone, Copy)]
+enum Waits {
+    /// Where a program reads its V#s, found before its build is asked for.
+    Analysis,
+    /// The build: the programs translated.
+    Translation,
+    /// The host pipeline's driver compile.
+    Compile,
+}
+
+/// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made,
+/// saying what it `waits` for and whether that job is still queued; else once it is made.
+fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits) -> Result<&T, Refusal> {
     if !compile::skips() {
         return Ok(pending.get());
     }
     pending.try_get().ok_or_else(|| {
         STATS.skipped.fetch_add(1, Ordering::Relaxed);
         super::activity::add(super::activity::Count::SkippedCompiling, 1);
-        (compile::COMPILING, "its pipeline is still compiling".to_string())
+        let why = match (waits, pending.started()) {
+            (Waits::Analysis, false) => "compiling: analysis queued",
+            (Waits::Analysis, true) => "compiling: analysis running",
+            (Waits::Translation, false) => "compiling: translation queued",
+            (Waits::Translation, true) => "compiling: translation running",
+            (Waits::Compile, false) => "compiling: driver compile queued",
+            (Waits::Compile, true) => "compiling: driver compile running",
+        };
+        (compile::COMPILING, why.to_string())
     })
 }
 

@@ -57,7 +57,8 @@ struct Diag {
 
 enum Outcome {
     Ran,
-    Compiling,
+    /// What its pipeline waited for (`pipeline::ready`).
+    Compiling(String),
     RaysOff,
     Dropped(String),
 }
@@ -189,7 +190,7 @@ pub fn call(
 ) {
     let outcome = match result {
         Ok(()) => Outcome::Ran,
-        Err((super::compile::COMPILING, _)) => Outcome::Compiling,
+        Err((super::compile::COMPILING, why)) => Outcome::Compiling(why.clone()),
         Err((super::compile::RAYS_OFF, _)) => Outcome::RaysOff,
         Err((hr, why)) => Outcome::Dropped(format!("{hr:#010x} {}", why.chars().take(160).collect::<String>())),
     };
@@ -611,12 +612,12 @@ fn describe(c: &Copy, folder: &std::path::Path, name: &str, deadline: Instant) -
     line
 }
 
-fn outcome_label(o: &Outcome) -> &str {
+fn outcome_label(o: &Outcome) -> String {
     match o {
-        Outcome::Ran => "ran",
-        Outcome::Compiling => "skipped (compiling)",
-        Outcome::RaysOff => "skipped (rays off)",
-        Outcome::Dropped(why) => why,
+        Outcome::Ran => "ran".to_string(),
+        Outcome::Compiling(why) => format!("skipped ({why})"),
+        Outcome::RaysOff => "skipped (rays off)".to_string(),
+        Outcome::Dropped(why) => why.clone(),
     }
 }
 
@@ -749,7 +750,7 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String]) {
             Event::Call { list: l, kind, outcome, programs, targets, depth } if *l == list => {
                 let tally = |t: &mut Tally| match outcome {
                     Outcome::Ran => t.ran += 1,
-                    Outcome::Compiling => t.compiling += 1,
+                    Outcome::Compiling(_) => t.compiling += 1,
                     Outcome::RaysOff => t.rays += 1,
                     Outcome::Dropped(_) => t.dropped += 1,
                 };
