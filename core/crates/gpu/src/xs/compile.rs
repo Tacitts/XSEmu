@@ -312,6 +312,11 @@ impl<T: Send + Sync + 'static> Pending<T> {
         v
     }
 
+    /// The value once it's made, without waiting or saying it is wanted.
+    pub fn peek(&self) -> Option<&T> {
+        self.0.value.get()
+    }
+
     /// The value, waiting up to `limit` for it as [`Pending::get`] does, or without a limit for `None`. `None` once a
     /// wait for it ran out, this one or an earlier one, its job still first in the pool's queue: from then on it answers
     /// as [`Pending::try_get`], at once.

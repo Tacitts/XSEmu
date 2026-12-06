@@ -877,7 +877,8 @@ pub(super) fn buffer(cx: &mut Ctx<'_, '_>, op: Op, b: &Buf) -> Result<()> {
         if let Access::Format(..) = access {
             format_load(cx, &at, format, active, n, place, b.vdata);
         } else {
-            format_store(cx, &at, format, b.format, active, n, place, b.vdata);
+            let known = cx.known.filter(|&(slot, _)| slot == Slot::from(b.srsrc) + 3).map(|(_, w)| (w >> 12 & 0x7F) as u8);
+            format_store(cx, &at, format, b.format.or(known), active, n, place, b.vdata);
         }
         return Ok(());
     }
@@ -1027,8 +1028,8 @@ fn format_load(cx: &mut Ctx<'_, '_>, at: &BufferAt, format: Value, active: Value
 /// element is in the V#'s range, all or nothing. A D16 channel is an f16 widened for a float format, the 16 bits zero-
 /// or sign-extended for an integer one. The element sits at its components' alignment, so it spans at most four dwords;
 /// a dword it fills is stored whole, one it covers part of has its bytes cleared with an atomic AND and set with an
-/// atomic OR, since other lanes may write the rest of the dword. With the format fixed, the dwords and the ways of
-/// writing them the element can't take are left out.
+/// atomic OR, since other lanes may write the rest of the dword. With the format fixed (by the instruction, or by the
+/// V#'s word 3 the build knows), the dwords and the ways of writing them the element can't take are left out.
 #[allow(clippy::too_many_arguments)]
 fn format_store(cx: &mut Ctx<'_, '_>, at: &BufferAt, format: Value, fixed: Option<u8>, active: Value, n: u32, place: Place, vdata: u8) {
     use super::formats::{self, SINT, UINT};

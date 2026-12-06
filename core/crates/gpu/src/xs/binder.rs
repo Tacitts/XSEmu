@@ -545,8 +545,8 @@ mod tests {
         let places = [0, 16, 32].map(|offset| BufferPlace { param: 0, offset });
         let known = known(&layout, &args, &[true], &places, read, run, None);
         assert_eq!(known.buffer_word3.len(), 3);
-        assert_eq!(known.buffer_runs, [(places[0], 0)], "the raw V# in one run; the unchecked one asks for none");
-        assert_eq!(ranges, [(0x1_0010_0000, 256), (0x1_0030_0000, 512)]);
+        assert_eq!(known.buffer_runs, [(places[0], 0), (places[1], 1)], "the raw V# in one run, the unchecked one for its scalar loads");
+        assert_eq!(ranges, [(0x1_0010_0000, 256), (0x1_0020_0000, 128), (0x1_0030_0000, 512)]);
     }
 
     #[test]
@@ -569,8 +569,14 @@ mod tests {
         let mut checks = Vec::new();
         let known = known(&layout, &args, &[false], &places, read, run, Some(&mut checks));
         assert_eq!(known.buffer_guarded, places);
-        assert_eq!(known.buffer_runs, [(places[0], 0)], "the raw V# in its run; the unchecked one asks for none");
-        assert_eq!(asked, [(0x1_0010_0000, 256, Some(Guarded { at: 0x2000_0000, words: vsharps[0] }))]);
+        assert_eq!(known.buffer_runs, [(places[0], 0), (places[1], 0)], "the raw V# in its run, the unchecked one for its scalar loads");
+        assert_eq!(
+            asked,
+            [
+                (0x1_0010_0000, 256, Some(Guarded { at: 0x2000_0000, words: vsharps[0] })),
+                (0x1_0020_0000, 128, Some(Guarded { at: 0x2000_0010, words: vsharps[1] }))
+            ]
+        );
         assert_eq!(checks.len(), 2, "each word 3 still checked at submit");
     }
 
