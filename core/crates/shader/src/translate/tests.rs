@@ -1408,7 +1408,8 @@ fn reads_chosen_as_the_program_runs_beside_a_store_are_built_for_the_common_case
 
 /// Reads whose T# no bind gave a number class (chosen from the heap as the program runs), with no store beside them:
 /// built for the common case, each is one op through the float view, with no switch over the classes and no check
-/// that reports; built for every case, each branches over the three classes.
+/// that reports; built for every case, each branches over the three classes. A D16 read, which narrows by class,
+/// keeps the switch in both.
 #[test]
 fn reads_with_no_class_from_a_bind_are_one_op_through_the_float_view_in_the_common_case() {
     let program = |images: bool| {
@@ -1433,6 +1434,34 @@ fn reads_with_no_class_from_a_bind_are_one_op_through_the_float_view_in_the_comm
     assert!(c + c / 2 < e, "{c} bytes of reads for the common case, {e} for every case");
     check("reads-with-no-class-common", &common);
     check("reads-with-no-class", &every);
+    let mut a = crate::testing::Asm::new();
+    image_descriptors(&mut a);
+    a.sop1("s_mov_b32", Operand::Sgpr(1), Operand::Int(0));
+    a.smem("s_load_dwordx4", 44, 0, 16, None);
+    let m = crate::isa::Mimg {
+        dmask: 0xF,
+        dim: 1,
+        unorm: false,
+        glc: false,
+        dlc: false,
+        slc: false,
+        r128: false,
+        tfe: false,
+        lwe: false,
+        a16: false,
+        d16: true,
+        vaddr: vec![0],
+        nsa: false,
+        vdata: 48,
+        srsrc: 16,
+        ssamp: 0,
+    };
+    a.inst(crate::isa::Op::ImageLoad, crate::isa::Fields::Mimg(m));
+    a.global("global_store_dwordx2", 0, 48, 20, None, 0);
+    let p = with_images(a.finish());
+    let common = translate_common(&p).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(common.container, translate(&p).unwrap_or_else(|e| panic!("{e}")).container, "a D16 read keeps every class");
+    check("reads-with-no-class-d16-common", &common);
 }
 
 /// Cube samples whose T# a store may reach through another descriptor (the store through the cube's T# as a 2D array,
