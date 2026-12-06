@@ -162,8 +162,9 @@ struct Copy {
     after: i32,
     /// An R32 texture placed where an R9G9B9E5 one is: its texels are read as 9E5 too.
     alias_9e5: bool,
-    /// A texture a call `gpu.frame_diag_buffers_of` names reads, copied after it rather than at a transition.
-    input: bool,
+    /// A texture a call `gpu.frame_diag_buffers_of` names reads, copied after it rather than at a transition, with where
+    /// the state it was copied from came from when not its own list.
+    input: Option<&'static str>,
 }
 
 /// Part of a buffer copied into the readback buffer `pool` at `offset`, `len` bytes.
@@ -196,6 +197,9 @@ struct Capture {
     /// The state each host texture is in at the end of a list's recording so far, by list and texture, where a
     /// transition of the whole texture in that list says.
     states: std::collections::HashMap<(usize, usize), i32>,
+    /// The state the last whole-texture transition of each host texture recorded in any list this frame left it in,
+    /// for a texture the list reading it never transitioned.
+    last_states: std::collections::HashMap<usize, i32>,
     /// How many of `copies` are inputs of the calls `gpu.frame_diag_buffers_of` names, and whether the snapshots
     /// reached [`MOST_SNAPS`].
     inputs: usize,
@@ -577,8 +581,10 @@ pub fn after_barriers(
             let key = (list, windows::core::Interface::as_raw(m.r) as usize);
             if m.plain {
                 c.states.insert(key, m.after);
+                c.last_states.insert(key.1, m.after);
             } else {
                 c.states.remove(&key);
+                c.last_states.remove(&key.1);
             }
         }
     });
@@ -607,12 +613,13 @@ fn input(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, c: &
     let r = super::resource::texture_at(address).ok_or("no live texture starts there")?;
     let host = r.inner.host().clone();
     let id = windows::core::Interface::as_raw(&host) as usize;
-    let state = c
+    let (state, from) = c
         .states
         .get(&(list, id))
-        .copied()
-        .or_else(|| r.inner.fill.as_ref().and_then(|f| f.submitted(0)).map(|s| s.0))
-        .ok_or("its state here isn't known: no transition of the whole texture in this list, and not filled from title memory")?;
+        .map(|&s| (s, ""))
+        .or_else(|| r.inner.fill.as_ref().and_then(|f| f.submitted(0)).map(|s| (s.0, "")))
+        .or_else(|| c.last_states.get(&id).map(|&s| (s, ", as another list's last transition left it")))
+        .ok_or("its state here isn't known: no transition of the whole texture this frame, and not filled from title memory")?;
     if c.inputs >= MOST_INPUTS {
         return Err(format!("past the {MOST_INPUTS} input copies a frame takes"));
     }
@@ -646,7 +653,7 @@ fn input(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, c: &
         before: state,
         after: state,
         alias_9e5: false,
-        input: true,
+        input: Some(from),
     });
     c.held.push(host);
     c.kept.0.push(r);
@@ -673,7 +680,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
         }
         return;
     }
-    if c.copies.iter().filter(|k| k.resource == id && !k.input).count() >= MOST_PER_TEXTURE {
+    if c.copies.iter().filter(|k| k.resource == id && k.input.is_none()).count() >= MOST_PER_TEXTURE {
         if c.refused.len() < 64 {
             c.refused.push(format!("{id:#x}: past the {MOST_PER_TEXTURE} snapshots of one texture a frame takes"));
         }
@@ -707,7 +714,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
                 before,
                 after,
                 alias_9e5,
-                input: false,
+                input: None,
             });
             push(c, Event::Snap { list, index });
         }
@@ -771,6 +778,7 @@ fn open_or_close(
                 alias_hosts: alias_hosts(),
                 kept: Kept::default(),
                 states: std::collections::HashMap::new(),
+                last_states: std::collections::HashMap::new(),
                 inputs: 0,
                 snaps_full: false,
                 refused: Vec::new(),
@@ -885,7 +893,7 @@ fn copy_planes(
                     before: 0,
                     after: 0,
                     alias_9e5: false,
-                    input: false,
+                    input: None,
                 });
             }
             Err(why) => c.refused.push(format!("plane: {why}")),
@@ -931,7 +939,7 @@ fn copy_planes(
                             before,
                             after: before,
                             alias_9e5: false,
-                            input: false,
+                            input: None,
                         },
                     ));
                     c.held.push(host);
@@ -1353,9 +1361,10 @@ fn walk(out: &mut String, c: &Capture, list: usize, lines: &[String], buffers: &
                     Ok(k) => {
                         let cp = &c.copies[*k];
                         format!(
-                            "{} (state {:#x}); last drawn into by {}",
+                            "{} (state {:#x}{}); last drawn into by {}",
                             lines.get(*k).map_or("", String::as_str),
                             cp.before,
+                            cp.input.unwrap_or(""),
                             last_draw(c, at, cp.resource)
                         )
                     }
