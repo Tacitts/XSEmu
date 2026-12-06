@@ -1060,7 +1060,9 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     } else {
         std::mem::forget((c.held, c.chunks, c.kept));
     }
-    keep(c.pools.iter().map(|(b, _)| (b.clone(), POOL_BYTES)).collect());
+    if !buffers_run {
+        keep(c.pools.iter().map(|(b, _)| (b.clone(), POOL_BYTES)).collect());
+    }
     let black = c.copies.len() - lines.iter().filter(|l| !l.contains("BLACK")).count();
     eprintln!(
         "xsemu-core: gpu.frame_diag: frame {} written: {} planes ({} black), {} copies ({} black), {} calls",
