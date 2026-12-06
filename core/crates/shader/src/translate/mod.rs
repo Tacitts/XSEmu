@@ -817,6 +817,27 @@ fn flags(m: &Module, resources: &[Resource]) -> (u64, u64) {
     (flags, features)
 }
 
+/// Scratch lever (never merge): `XSEMU_ABLATE=a-b` (dwords from the program's start) leaves out the instructions in
+/// that window of `XSEMU_ABLATE_KIND` (salu, valu, smem, buf, mimg, ds, global; all by default), never a branch or wait.
+fn ablated(at: u32, inst: &Inst) -> bool {
+    let Ok(w) = std::env::var("XSEMU_ABLATE") else { return false };
+    let Some((a, b)) = w.split_once('-').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))) else { return false };
+    if at < a || at >= b || matches!(inst.fields, Fields::Sopp { .. }) {
+        return false;
+    }
+    let kind = match &inst.fields {
+        Fields::Sop2 { .. } | Fields::Sop1 { .. } | Fields::Sopk { .. } | Fields::Sopc { .. } => "salu",
+        Fields::Valu(_) => "valu",
+        Fields::Smem(_) => "smem",
+        Fields::Buf(_) => "buf",
+        Fields::Mimg(_) => "mimg",
+        Fields::Ds(_) => "ds",
+        Fields::Flat(_) => "global",
+        _ => "other",
+    };
+    std::env::var("XSEMU_ABLATE_KIND").map_or(true, |k| k.split(',').any(|k| k == kind))
+}
+
 /// Scratch lever (never merge): `XSEMU_NO_WAVE` lists the sites (`branch`, `desc`, `lds`) whose WaveReadLaneFirst is left out.
 pub(crate) fn no_wave(site: &str) -> bool {
     std::env::var("XSEMU_NO_WAVE").is_ok_and(|v| v.split(',').any(|s| s == site || s == "all"))
@@ -1344,7 +1365,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
             if let Some(l) = &mut self.lowered {
                 l.push(Lowered { at: (i, index), op: inst.op.name(), insts: first..first, parts: Vec::new() });
             }
-            let lowered = self.inst(inst);
+            let lowered = if ablated(next - u32::from(inst.words) - program.blocks[0].at, inst) { Ok(()) } else { self.inst(inst) };
             let end = self.b.made();
             if let Some(l) = self.lowered.as_mut().and_then(|l| l.last_mut()) {
                 l.insts.end = end;
