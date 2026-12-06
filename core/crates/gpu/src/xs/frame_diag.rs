@@ -162,6 +162,8 @@ struct Copy {
     after: i32,
     /// An R32 texture placed where an R9G9B9E5 one is: its texels are read as 9E5 too.
     alias_9e5: bool,
+    /// A texture a call `gpu.frame_diag_buffers_of` names reads, copied after it rather than at a transition.
+    input: bool,
 }
 
 /// Part of a buffer copied into the readback buffer `pool` at `offset`, `len` bytes.
@@ -644,6 +646,7 @@ fn input(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, c: &
         before: state,
         after: state,
         alias_9e5: false,
+        input: true,
     });
     c.held.push(host);
     c.kept.0.push(r);
@@ -670,7 +673,10 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
         }
         return;
     }
-    if c.copies.iter().filter(|k| k.resource == id).count() >= MOST_PER_TEXTURE {
+    if c.copies.iter().filter(|k| k.resource == id && !k.input).count() >= MOST_PER_TEXTURE {
+        if c.refused.len() < 64 {
+            c.refused.push(format!("{id:#x}: past the {MOST_PER_TEXTURE} snapshots of one texture a frame takes"));
+        }
         return;
     }
     match readback(device, r) {
@@ -701,6 +707,7 @@ fn snap(device: &ID3D12Device, l: &ID3D12GraphicsCommandList, list: usize, r: &I
                 before,
                 after,
                 alias_9e5,
+                input: false,
             });
             push(c, Event::Snap { list, index });
         }
@@ -878,6 +885,7 @@ fn copy_planes(
                     before: 0,
                     after: 0,
                     alias_9e5: false,
+                    input: false,
                 });
             }
             Err(why) => c.refused.push(format!("plane: {why}")),
@@ -923,6 +931,7 @@ fn copy_planes(
                             before,
                             after: before,
                             alias_9e5: false,
+                            input: false,
                         },
                     ));
                     c.held.push(host);
