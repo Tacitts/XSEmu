@@ -7,8 +7,9 @@
 //! arguments are and the groups (and count) they held when its allocator was reset. So a queue's
 //! busy time can be named down to its programs. The Core's own work on the lists is timed the same way, by kind
 //! (barriers, depth shadow copies, the title's copies and clears, indirect argument gathers), and the line sums every
-//! kind by the queue it ran on, so a queue's time splits into the title's calls and what the Core adds. Plain Rust but
-//! for the host's timestamps.
+//! kind by the queue it ran on, so a queue's time splits into the title's calls and what the Core adds, with the time
+//! between one timed piece of work and the next on the same host list given to the kind of the second: the GPU idle or
+//! draining before it. Plain Rust but for the host's timestamps.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -23,7 +24,8 @@ static FREQUENCY: AtomicU64 = AtomicU64::new(0);
 /// The calls' sums, and their calls and nanoseconds by the queue they ran on and their kind, taken together.
 static SUMS: Mutex<(BTreeMap<Call, Sum>, ByQueue)> = Mutex::new((BTreeMap::new(), BTreeMap::new()));
 
-type ByQueue = BTreeMap<(&'static str, Kind), (u64, u64)>;
+/// Calls, their nanoseconds and the nanoseconds before them on their list, by queue and kind.
+type ByQueue = BTreeMap<(&'static str, Kind), (u64, u64, u64)>;
 
 /// How many programs the line names.
 const SHOWN: usize = 12;
@@ -127,18 +129,29 @@ impl Sum {
     }
 }
 
-/// Adds timed calls that ran on `queue`, as `(call, its shape, begin tick, end tick)`; a pair never written (both 0)
-/// is a call whose list never ran, and isn't counted.
-pub fn add(queue: &'static str, timed: impl IntoIterator<Item = (Call, Shape, u64, u64)>) {
+/// Adds timed calls that ran on `queue`, in the order they were recorded, as `(call, its shape, begin tick, end tick,
+/// the host list it was recorded on)`; a pair never written (both 0) is a call whose list never ran, and isn't counted.
+/// The ticks from a call's end to the next one's begin on the same list count before the next.
+pub fn add(queue: &'static str, timed: impl IntoIterator<Item = (Call, Shape, u64, u64, usize)>) {
     let _scope = owner_scope(Owner::GpuObjects);
-    let freq = FREQUENCY.load(Ordering::Relaxed).max(1);
+    let freq = u128::from(FREQUENCY.load(Ordering::Relaxed).max(1));
+    let ns = |ticks: u64| (u128::from(ticks) * 1_000_000_000 / freq) as u64;
     let mut local: BTreeMap<Call, Sum> = BTreeMap::new();
-    for (call, groups, begin, end) in timed {
+    let mut before: BTreeMap<Kind, u64> = BTreeMap::new();
+    let mut last: Option<(usize, u64)> = None;
+    for (call, groups, begin, end, list) in timed {
         if begin == 0 && end == 0 {
             continue;
         }
-        let ns = (u128::from(end.saturating_sub(begin)) * 1_000_000_000 / u128::from(freq)) as u64;
-        local.entry(call).or_default().take(1, ns, ns, groups);
+        if let Some((on, ended)) = last
+            && on == list
+            && begin >= ended
+        {
+            *before.entry(call.kind).or_default() += ns(begin - ended);
+        }
+        last = Some((list, end));
+        let took = ns(end.saturating_sub(begin));
+        local.entry(call).or_default().take(1, took, took, groups);
     }
     if local.is_empty() {
         return;
@@ -149,6 +162,9 @@ pub fn add(queue: &'static str, timed: impl IntoIterator<Item = (Call, Shape, u6
         let q = queues.entry((queue, call.kind)).or_default();
         q.0 += s.calls;
         q.1 += s.ns;
+    }
+    for (kind, gap) in before {
+        queues.entry((queue, kind)).or_default().2 += gap;
     }
     for (call, s) in local {
         sums.entry(call).or_default().take(s.calls, s.ns, s.longest_ns, s.longest_shape);
@@ -216,21 +232,27 @@ pub fn take_line() -> Option<String> {
     line(sums, queues)
 }
 
-/// Each queue's time and, most first, its kinds': "direct 812.3 ms (dispatch 400.1 ms x123, ...)".
+/// Each queue's time and, most first, its kinds': "direct 812.3 ms, 40.0 ms between (dispatch 400.1 ms x123 +30.0 ms
+/// before, ...)".
 fn by_queue(queues: ByQueue) -> String {
-    let mut each: BTreeMap<&'static str, Vec<(Kind, u64, u64)>> = BTreeMap::new();
-    for ((queue, kind), (calls, ns)) in queues {
-        each.entry(queue).or_default().push((kind, calls, ns));
+    let mut each: BTreeMap<&'static str, Vec<(Kind, u64, u64, u64)>> = BTreeMap::new();
+    for ((queue, kind), (calls, ns, gap)) in queues {
+        each.entry(queue).or_default().push((kind, calls, ns, gap));
     }
     let mut each: Vec<_> = each.into_iter().collect();
     each.sort_by_cached_key(|(q, kinds)| (std::cmp::Reverse(kinds.iter().map(|k| k.2).sum::<u64>()), *q));
     each.into_iter()
         .map(|(queue, mut kinds)| {
             let ns: u64 = kinds.iter().map(|k| k.2).sum();
-            kinds.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
-            let kinds: Vec<String> =
-                kinds.iter().map(|(k, calls, ns)| format!("{} {:.1} ms x{calls}", kind_name(*k), *ns as f64 / 1e6)).collect();
-            format!("{queue} {:.1} ms ({})", ns as f64 / 1e6, kinds.join(", "))
+            let gaps: u64 = kinds.iter().map(|k| k.3).sum();
+            kinds.sort_by(|a, b| (b.2 + b.3).cmp(&(a.2 + a.3)).then(a.0.cmp(&b.0)));
+            let kinds: Vec<String> = kinds
+                .iter()
+                .map(|(k, calls, ns, gap)| {
+                    format!("{} {:.1} ms x{calls} +{:.1} ms before", kind_name(*k), *ns as f64 / 1e6, *gap as f64 / 1e6)
+                })
+                .collect();
+            format!("{queue} {:.1} ms, {:.1} ms between ({})", ns as f64 / 1e6, gaps as f64 / 1e6, kinds.join(", "))
         })
         .collect::<Vec<_>>()
         .join("; ")
@@ -291,6 +313,7 @@ mod host {
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::core::Interface;
     use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
     use super::{Call, Shape};
@@ -310,7 +333,7 @@ mod host {
     #[derive(Default)]
     pub struct Timed {
         heaps: Vec<Heap>,
-        calls: Vec<(Call, Shape)>,
+        calls: Vec<(Call, Shape, usize)>,
         /// A heap the host refused: this allocator times no more.
         refused: bool,
     }
@@ -348,7 +371,7 @@ mod host {
                 list.EndQuery(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2 + 1);
                 list.ResolveQueryData(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2, 2, &h._readback, u64::from(k) * 16);
             }
-            self.calls.push((call, groups));
+            self.calls.push((call, groups, list.as_raw() as usize));
         }
 
         fn heap(device: &ID3D12Device) -> windows::core::Result<Heap> {
@@ -376,7 +399,7 @@ mod host {
             let heaps = &self.heaps;
             super::add(
                 queue,
-                calls.into_iter().enumerate().map(|(n, (call, shape))| {
+                calls.into_iter().enumerate().map(|(n, (call, shape, list))| {
                     let (h, k) = (&heaps[n / PER_HEAP as usize], n % PER_HEAP as usize);
                     // SAFETY: the call's two resolved timestamps in the mapped buffer, which the GPU is done with
                     // at the reset; the CPU may write a readback heap's mapping.
@@ -385,7 +408,7 @@ mod host {
                         let (b, e) = (at.read_volatile(), at.add(1).read_volatile());
                         at.write_volatile(0);
                         at.add(1).write_volatile(0);
-                        (call, read(shape), b, e)
+                        (call, read(shape), b, e, list)
                     }
                 }),
             );
@@ -446,14 +469,28 @@ mod tests {
         sums.insert(title, Sum { calls: 3, ns: 30_000_000, longest_ns: 12_000_000, longest_shape: Shape::Groups([8, 8, 1]) });
         sums.insert(barriers, Sum { calls: 9, ns: 6_000_000, longest_ns: 1_000_000, longest_shape: Shape::Draw });
         let mut queues = BTreeMap::new();
-        queues.insert(("direct", Kind::Dispatch), (2, 20_000_000));
-        queues.insert(("direct", Kind::Barriers), (9, 6_000_000));
-        queues.insert(("compute", Kind::Dispatch), (1, 10_000_000));
+        queues.insert(("direct", Kind::Dispatch), (2, 20_000_000, 1_000_000));
+        queues.insert(("direct", Kind::Barriers), (9, 6_000_000, 0));
+        queues.insert(("compute", Kind::Dispatch), (1, 10_000_000, 0));
         assert_eq!(
             line(sums, queues).unwrap(),
-            "12 calls timed, 36.0 ms on the GPU; by queue: direct 26.0 ms (dispatch 20.0 ms x2, barriers 6.0 ms x9); \
-             compute 10.0 ms (dispatch 10.0 ms x1); most: dispatch 0000000000001000/64 x3 30.0 ms (longest 12.0 ms, 8x8x1 groups)"
+            "12 calls timed, 36.0 ms on the GPU; by queue: direct 26.0 ms, 1.0 ms between (dispatch 20.0 ms x2 +1.0 ms before, \
+             barriers 6.0 ms x9 +0.0 ms before); compute 10.0 ms, 0.0 ms between (dispatch 10.0 ms x1 +0.0 ms before); \
+             most: dispatch 0000000000001000/64 x3 30.0 ms (longest 12.0 ms, 8x8x1 groups)"
         );
+    }
+
+    #[test]
+    fn the_time_between_calls_on_one_list_counts_before_the_second() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        set_frequency(1_000_000_000);
+        let d = Call::new(Kind::Dispatch, [program(0x1000, 1)]);
+        let b = Call::new(Kind::Barriers, []);
+        let g = Shape::Groups([1, 1, 1]);
+        add("direct", [(d, g, 100, 200, 1), (b, Shape::Draw, 250, 260, 1), (d, g, 400, 500, 1), (d, g, 1000, 1100, 2), (d, g, 0, 0, 2)]);
+        let (_, queues) = std::mem::take(&mut *SUMS.lock().unwrap());
+        assert_eq!(queues.get(&("direct", Kind::Barriers)), Some(&(1, 10, 50)));
+        assert_eq!(queues.get(&("direct", Kind::Dispatch)), Some(&(3, 300, 140)), "the gap across lists isn't counted");
     }
 
     #[test]
@@ -465,9 +502,12 @@ mod tests {
         assert_eq!(s, Sum { calls: 3, ns: 17, longest_ns: 9, longest_shape: Shape::Groups([4, 2, 1]) });
     }
 
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_pair_never_written_is_not_counted() {
-        add("direct", [(Call::new(Kind::Dispatch, [program(0x1000, 1)]), Shape::Groups([1, 1, 1]), 0, 0)]);
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        add("direct", [(Call::new(Kind::Dispatch, [program(0x1000, 1)]), Shape::Groups([1, 1, 1]), 0, 0, 1)]);
         assert_eq!(take_line(), None);
     }
 
