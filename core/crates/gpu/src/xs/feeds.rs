@@ -7,7 +7,7 @@
 //! texture and each program that first waits for this reason is logged once. Plain Rust ([`super::list`] and
 //! [`super::draw`] give it the addresses).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 
@@ -20,7 +20,7 @@ use super::call_times::Program;
 pub const DEEPEST: u8 = 8;
 /// The most textures marked further back than the planes.
 pub const MOST: usize = 256;
-/// The most presented planes marked, apart from [`MOST`].
+/// The most presented planes marked, apart from [`MOST`]: a newer one takes the oldest one's place.
 pub const PLANES: usize = 64;
 
 static ON: AtomicBool = AtomicBool::new(true);
@@ -28,6 +28,8 @@ static ON: AtomicBool = AtomicBool::new(true);
 static ANY: AtomicBool = AtomicBool::new(false);
 /// Each marked texture's title address, with how many passes back from the present it is (0 a presented plane).
 static MARKED: RwLock<Option<HashMap<u64, u8>>> = RwLock::new(None);
+/// The presented planes marked, oldest first.
+static PLANES_MARKED: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 /// The first program of each pipeline logged as writing what feeds the present.
 static LOGGED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
 
@@ -48,11 +50,29 @@ pub fn backwards() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// The texture at `address` is presented as a plane.
+/// The texture at `address` is presented as a plane; past [`PLANES`], the oldest plane marked is let go for it.
 pub fn presented(address: u64) {
-    if address != 0 {
-        mark(&[address], None, &[]);
+    if address == 0 || depth_of(address) == Some(0) {
+        return;
     }
+    let _scope = owner_scope(Owner::GpuObjects);
+    let mut planes = PLANES_MARKED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut marked = MARKED.write().unwrap_or_else(|e| e.into_inner());
+    let marked = marked.get_or_insert_with(HashMap::new);
+    if planes.len() >= PLANES
+        && let Some(old) = planes.pop_front()
+    {
+        marked.remove(&old);
+    }
+    planes.push_back(address);
+    marked.insert(address, 0);
+    ANY.store(true, Ordering::Relaxed);
+    eprintln!("xsemu-core: gpu: texture {address:#x} is presented: the passes that make it wait for their pipelines");
+}
+
+/// How many passes back from the present `address` is, if marked.
+fn depth_of(address: u64) -> Option<u8> {
+    MARKED.read().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&address).copied()
 }
 
 /// How many passes back from the present the nearest of `addresses` is, if any is marked: a call writing it waits.
@@ -81,20 +101,19 @@ pub fn wrote(depth: u8, reads: &[u64], programs: &[Program]) {
             );
         }
     }
-    mark(reads, Some(depth), programs);
+    mark(reads, depth.saturating_add(1), programs);
 }
 
-/// Marks each of `addresses` one pass further back than `from` (`None` for a presented plane), unless it is marked
-/// already or too far back, or the marks of its kind (planes or the rest) are full.
-fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
-    let depth = from.map_or(0, |d| d.saturating_add(1));
+/// Marks each of `addresses` `depth` passes back from the present, unless it is marked already or too far back, or
+/// [`MOST`] are marked besides the planes.
+fn mark(addresses: &[u64], depth: u8, programs: &[Program]) {
     if depth > DEEPEST {
         return;
     }
     let new = {
         let marked = MARKED.read().unwrap_or_else(|e| e.into_inner());
-        let full = marked.as_ref().is_some_and(|m| full(m, from));
-        !full && addresses.iter().any(|a| *a != 0 && !marked.as_ref().is_some_and(|m| m.contains_key(a)))
+        let Some(marked) = marked.as_ref() else { return };
+        !full(marked) && addresses.iter().any(|a| *a != 0 && !marked.contains_key(a))
     };
     if !new {
         return;
@@ -103,25 +122,17 @@ fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
     let mut marked = MARKED.write().unwrap_or_else(|e| e.into_inner());
     let marked = marked.get_or_insert_with(HashMap::new);
     for &a in addresses {
-        if a == 0 || marked.contains_key(&a) || full(marked, from) {
+        if a == 0 || marked.contains_key(&a) || full(marked) {
             continue;
         }
         marked.insert(a, depth);
-        ANY.store(true, Ordering::Relaxed);
-        match from {
-            None => eprintln!("xsemu-core: gpu: texture {a:#x} is presented: the passes that make it wait for their pipelines"),
-            Some(_) => eprintln!("xsemu-core: gpu: texture {a:#x} feeds the present ({depth} passes back), read by {}", names(programs)),
-        }
+        eprintln!("xsemu-core: gpu: texture {a:#x} feeds the present ({depth} passes back), read by {}", names(programs));
     }
 }
 
-/// Whether `marked` holds as many textures of the kind `from` marks (planes for `None`) as it may.
-fn full(marked: &HashMap<u64, u8>, from: Option<u8>) -> bool {
-    let planes = marked.values().filter(|&&d| d == 0).count();
-    match from {
-        None => planes >= PLANES,
-        Some(_) => marked.len() - planes >= MOST,
-    }
+/// Whether `marked` holds [`MOST`] textures besides the planes.
+fn full(marked: &HashMap<u64, u8>) -> bool {
+    marked.values().filter(|&&d| d != 0).count() >= MOST
 }
 
 fn names(programs: &[Program]) -> String {
@@ -131,6 +142,7 @@ fn names(programs: &[Program]) -> String {
 #[cfg(test)]
 pub(super) fn reset() {
     *MARKED.write().unwrap() = None;
+    PLANES_MARKED.lock().unwrap().clear();
     *LOGGED.lock().unwrap() = None;
     ANY.store(false, Ordering::Relaxed);
 }
@@ -178,6 +190,8 @@ mod tests {
             PLANES,
             "and the planes have their own most"
         );
+        assert_eq!(nearest([0x10]), None, "the oldest plane let go for a newer one");
+        assert_eq!(nearest([0x9 + 4 * (PLANES as u64 - 1)]), Some(0), "the newest kept");
         reset();
     }
 }
