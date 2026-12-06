@@ -134,6 +134,8 @@ mod host {
     use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
     use windows::Win32::Graphics::Direct3D12::ID3D12RootSignature;
 
+    use xsemu_telemetry::Owner;
+    use xsemu_telemetry::alloc::owner_scope;
     use xsemu_telemetry::thread::{Role, spawn, spawn_with_stack};
 
     use super::{Answer, Job, answer_frame, job_frame, past_budget, read_answer, read_frame, read_job, write_frame};
@@ -316,6 +318,7 @@ mod host {
     impl Worker {
         /// Hands each answer to the job waiting on it until the worker's output ends, then ends the jobs left.
         fn read(&self, stdout: std::process::ChildStdout) {
+            let _scope = owner_scope(Owner::GpuObjects);
             let mut r = BufReader::new(stdout);
             while let Ok(Some(frame)) = read_frame(&mut r) {
                 let Some(a) = read_answer(&frame) else { break };
@@ -345,6 +348,7 @@ mod host {
     /// bytes pass `budget_mb` says so in every answer after. It returns when its input ends and its last job is
     /// answered: a clean exit, so the driver keeps what it made.
     pub fn serve(gpu: Arc<Gpu>, budget_mb: u64) -> i32 {
+        let _scope = owner_scope(Owner::GpuObjects);
         let roots = match crate::xs::pipeline::roots_on(&gpu.device) {
             Ok(r) => Arc::new(r),
             Err(e) => {
@@ -365,26 +369,30 @@ mod host {
                     break;
                 }
             };
-            let (gpu, roots, out, draining) = (gpu.clone(), roots.clone(), out.clone(), draining.clone());
-            let job = spawn_with_stack("compile-worker-job", Role::ShaderCompile, Some(compile::stack_bytes()), move || {
-                let (id, outcome) = match read_job(&frame) {
-                    Some((id, job)) => (id, build(&gpu, &roots, &job)),
-                    None => (
-                        u64::from_le_bytes(frame.get(..8).and_then(|b| b.try_into().ok()).unwrap_or_default()),
-                        Err((E_INVALIDARG.0, "a job that doesn't read".to_string())),
-                    ),
-                };
-                let private = private_bytes();
-                if past_budget(private, budget_mb) {
-                    draining.store(true, Ordering::Relaxed);
+            let id = u64::from_le_bytes(frame.get(..8).and_then(|b| b.try_into().ok()).unwrap_or_default());
+            let answer = {
+                let (out, draining) = (out.clone(), draining.clone());
+                move |outcome: Result<(), (i32, String)>| {
+                    let private = private_bytes();
+                    if past_budget(private, budget_mb) {
+                        draining.store(true, Ordering::Relaxed);
+                    }
+                    let (hr, why) = outcome.err().unwrap_or((0, String::new()));
+                    let a = Answer { id, hr, why, private, draining: draining.load(Ordering::Relaxed) };
+                    let _ = write_frame(&mut *out.lock().unwrap_or_else(|e| e.into_inner()), &answer_frame(&a));
                 }
-                let (hr, why) = outcome.err().unwrap_or((0, String::new()));
-                let a = Answer { id, hr, why, private, draining: draining.load(Ordering::Relaxed) };
-                let _ = write_frame(&mut *out.lock().unwrap_or_else(|e| e.into_inner()), &answer_frame(&a));
+            };
+            let (gpu, roots, answered) = (gpu.clone(), roots.clone(), answer.clone());
+            let job = spawn_with_stack("compile-worker-job", Role::ShaderCompile, Some(compile::stack_bytes()), move || {
+                let _scope = owner_scope(Owner::GpuObjects);
+                answered(match read_job(&frame) {
+                    Some((_, job)) => build(&gpu, &roots, &job),
+                    None => Err((E_INVALIDARG.0, "a job that doesn't read".to_string())),
+                });
             });
             match job {
                 Ok(j) => jobs.push(j),
-                Err(e) => eprintln!("xsemu-core: compile worker: a job's thread: {e}"),
+                Err(e) => answer(Err((E_FAIL.0, format!("a job's thread: {e}")))),
             }
             jobs.retain(|j| !j.is_finished());
         }

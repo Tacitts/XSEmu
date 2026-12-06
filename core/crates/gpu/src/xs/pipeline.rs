@@ -1266,11 +1266,14 @@ fn with_kept(
     let _admitted = turned_down.then(|| Gate::admit(dxil));
     let started = std::time::Instant::now();
     let in_worker = super::compile_worker::compile(remote);
-    let from_worker = matches!(in_worker, Some(Ok(())));
+    let mut here = true;
     let made = match in_worker {
-        Some(Ok(())) => match pipeline_cache::load(key) {
-            Some(blob) => create(Some(&blob)).or_else(|_| create(None)),
-            None => create(None),
+        Some(Ok(())) => match pipeline_cache::load(key).map(|blob| create(Some(&blob))) {
+            Some(Ok(made)) => {
+                here = false;
+                Ok(made)
+            }
+            _ => create(None),
         },
         Some(Err(hr)) => Err(windows::core::Error::from_hresult(windows::core::HRESULT(hr))),
         None => create(None),
@@ -1285,7 +1288,7 @@ fn with_kept(
             pipeline_cache::store_refusal(refusal);
         }
     })?;
-    if pipeline_cache::enabled() && !from_worker {
+    if pipeline_cache::enabled() && here {
         // SAFETY: a plain query on a live pipeline.
         if let Ok(blob) = unsafe { made.GetCachedBlob() } {
             // SAFETY: the blob's bytes, read while it is held.
