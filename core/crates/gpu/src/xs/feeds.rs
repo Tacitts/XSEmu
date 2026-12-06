@@ -3,7 +3,7 @@
 //! waits for its pipeline rather than being skipped while it compiles (up to `gpu.wait_limit_ms`, its jobs first), so
 //! the passes that make what's shown run as soon as they can. A draw writes its render targets; a dispatch, whose
 //! writes the bind can't tell from its reads, counts as writing each texture it binds. Each texture is marked with how
-//! many passes back from the present it is, up to [`DEEPEST`], and at most [`MOST`] are marked; each newly marked
+//! many passes back from the present it is, up to [`DEEPEST`]; at most [`PLANES`] planes and [`MOST`] other textures are marked; each newly marked
 //! texture and each program that first waits for this reason is logged once. Plain Rust ([`super::list`] and
 //! [`super::draw`] give it the addresses).
 
@@ -18,8 +18,10 @@ use super::call_times::Program;
 
 /// The most passes back from the present a texture is marked at.
 pub const DEEPEST: u8 = 8;
-/// The most textures marked.
+/// The most textures marked further back than the planes.
 pub const MOST: usize = 256;
+/// The most presented planes marked, apart from [`MOST`].
+pub const PLANES: usize = 64;
 
 static ON: AtomicBool = AtomicBool::new(true);
 /// Whether any texture is marked: the per-call checks read nothing before the first present.
@@ -83,7 +85,7 @@ pub fn wrote(depth: u8, reads: &[u64], programs: &[Program]) {
 }
 
 /// Marks each of `addresses` one pass further back than `from` (`None` for a presented plane), unless it is marked
-/// already or too far back, or, but for a presented plane, the marks are full.
+/// already or too far back, or the marks of its kind (planes or the rest) are full.
 fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
     let depth = from.map_or(0, |d| d.saturating_add(1));
     if depth > DEEPEST {
@@ -91,7 +93,7 @@ fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
     }
     let new = {
         let marked = MARKED.read().unwrap_or_else(|e| e.into_inner());
-        let full = from.is_some() && marked.as_ref().is_some_and(|m| m.len() >= MOST);
+        let full = marked.as_ref().is_some_and(|m| full(m, from));
         !full && addresses.iter().any(|a| *a != 0 && !marked.as_ref().is_some_and(|m| m.contains_key(a)))
     };
     if !new {
@@ -101,7 +103,7 @@ fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
     let mut marked = MARKED.write().unwrap_or_else(|e| e.into_inner());
     let marked = marked.get_or_insert_with(HashMap::new);
     for &a in addresses {
-        if a == 0 || marked.contains_key(&a) || (from.is_some() && marked.len() >= MOST) {
+        if a == 0 || marked.contains_key(&a) || full(marked, from) {
             continue;
         }
         marked.insert(a, depth);
@@ -110,6 +112,15 @@ fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
             None => eprintln!("xsemu-core: gpu: texture {a:#x} is presented: the passes that make it wait for their pipelines"),
             Some(_) => eprintln!("xsemu-core: gpu: texture {a:#x} feeds the present ({depth} passes back), read by {}", names(programs)),
         }
+    }
+}
+
+/// Whether `marked` holds as many textures of the kind `from` marks (planes for `None`) as it may.
+fn full(marked: &HashMap<u64, u8>, from: Option<u8>) -> bool {
+    let planes = marked.values().filter(|&&d| d == 0).count();
+    match from {
+        None => planes >= PLANES,
+        Some(_) => marked.len() - planes >= MOST,
     }
 }
 
@@ -157,10 +168,16 @@ mod tests {
         presented(0x10);
         let many: Vec<u64> = (1..=MOST as u64 + 10).map(|k| 0x10 + k * 0x100).collect();
         wrote(0, &many, &[]);
-        assert_eq!(MARKED.read().unwrap().as_ref().unwrap().len(), MOST);
+        assert_eq!(MARKED.read().unwrap().as_ref().unwrap().len(), MOST + 1, "the plane and the most others");
         assert_eq!(nearest([*many.last().unwrap()]), None);
         presented(0x7);
-        assert_eq!(nearest([0x7]), Some(0), "a presented plane is marked however full the marks are");
+        assert_eq!(nearest([0x7]), Some(0), "a presented plane is marked however full the others are");
+        (0..PLANES as u64).for_each(|k| presented(0x9 + 4 * k));
+        assert_eq!(
+            MARKED.read().unwrap().as_ref().unwrap().values().filter(|&&d| d == 0).count(),
+            PLANES,
+            "and the planes have their own most"
+        );
         reset();
     }
 }
