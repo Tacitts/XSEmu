@@ -576,6 +576,25 @@ impl Chunk {
     }
 }
 
+/// The bytes of the allocation at `base` when the host can open it as a heap: every page committed and read-write, as
+/// `OpenExistingHeapFromAddress` asks. Checked first, since the host reports a refused open as a runtime error. `None`
+/// for one partly reserved or protected otherwise, such as a reservation committed as it fills.
+fn openable(base: u64) -> Option<u64> {
+    let mut len = 0u64;
+    loop {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a query of our own address space.
+        let n = unsafe { VirtualQuery(Some((base + len) as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        if n == 0 || info.AllocationBase as u64 != base || info.RegionSize == 0 {
+            return (len > 0).then_some(len);
+        }
+        if info.State != MEM_COMMIT || info.Protect != PAGE_READWRITE {
+            return None;
+        }
+        len += info.RegionSize as u64;
+    }
+}
+
 impl Chunks {
     /// The chunk holding all of `[address, address + len)` as one run of its heap, and the heap
     /// offset of `address`: an open window of the section the range is mapped from, in order, that
@@ -715,7 +734,18 @@ impl Chunks {
                 })?;
                 (Some(view), at, Some((id, start)))
             }
-            Source::Allocation(base) => (None, base as *const c_void, None),
+            Source::Allocation(base) => {
+                openable(base).ok_or_else(|| {
+                    windows::core::Error::new(
+                        windows::core::HRESULT(E_INVALIDARG),
+                        format!(
+                            "the allocation at {base:#x} isn't committed and read-write throughout, so the host can't open it as a heap"
+                        )
+                        .as_str(),
+                    )
+                })?;
+                (None, base as *const c_void, None)
+            }
         };
         // SAFETY: the start of a committed allocation in this process: the section's view, or the title's allocation.
         let heap: ID3D12Heap = unsafe { d3.OpenExistingHeapFromAddress(at)? };

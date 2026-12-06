@@ -372,6 +372,11 @@ impl Ctx<'_, '_> {
         self.op_call("dx.op.annotateHandle", 216, self.t.handle, &[self.t.handle, props_ty], RN, &[h, props])
     }
 
+    /// The `ResourceDescriptorHeap` index of the null raw write view ([`Bindings::null_write_view`]).
+    pub(super) fn null_write_index(&self) -> Value {
+        self.memory.expect("the prologue binds b1 in a program with images").null_uav
+    }
+
     /// The `ResourceDescriptorHeap` index of the write view at remap position `at` (the entry's `.y`), read once per
     /// wave.
     pub(super) fn write_view(&mut self, at: Value) -> Value {
