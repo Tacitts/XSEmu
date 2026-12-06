@@ -45,8 +45,8 @@ pub struct DrawState {
     pub applied: bool,
     /// The expansion of the pipeline it was applied for, whose draws take the host topology it names.
     pub applied_expansion: Expanded,
-    /// How many passes back from the present the nearest render target that feeds it is ([`super::feeds`]): its draws
-    /// wait for their pipeline.
+    /// How many passes back from the present the nearest render or depth target that feeds it is ([`super::feeds`]): its
+    /// draws wait for their pipeline.
     pub feeds: Option<u8>,
     /// Under `gpu.frame_diag`, the host resources of the render targets and depth target.
     pub diag_targets: Vec<usize>,
@@ -242,13 +242,16 @@ unsafe extern "system" fn set_render_targets(
         _ => (Vec::new(), None),
     };
     let feeds = if super::feeds::any() {
-        super::feeds::nearest(handles.iter().filter_map(|&h| {
+        let written = |h: u64, kind: u32| {
             // SAFETY: a view descriptor in title memory, read once above.
-            unsafe { ViewRecord::read(h, RTV) }
+            unsafe { ViewRecord::read(h, kind) }
                 .filter(|r| !r.is_null())
                 .and_then(|r| super::commands::resource(r.resource as *mut c_void))
                 .map(|r| r.address)
-        }))
+        };
+        // SAFETY: the title's depth handle, or null.
+        let depth = unsafe { depth_handle.as_ref() }.copied().and_then(|h| written(h, DSV));
+        super::feeds::nearest(handles.iter().filter_map(|&h| written(h, RTV)).chain(depth))
     } else {
         None
     };
