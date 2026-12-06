@@ -59,6 +59,8 @@ pub struct Stats {
     /// compiles the driver finished and those it refused; a compile a kept refusal answered makes no driver call.
     pub compiles: Timed,
     pub read_back: Timed,
+    /// Compiled forms a compile worker kept, read back by the run once the worker had exited.
+    pub worker_read_back: Timed,
     pub compiled: Timed,
     pub driver_refused: Timed,
     /// Builds whose host pipeline the device already had, compiled or compiling, under the same key: identical
@@ -98,6 +100,7 @@ pub static STATS: Stats = Stats {
     translations: Timed::new(),
     compiles: Timed::new(),
     read_back: Timed::new(),
+    worker_read_back: Timed::new(),
     compiled: Timed::new(),
     driver_refused: Timed::new(),
     shared: AtomicU64::new(0),
@@ -250,7 +253,10 @@ pub fn status() -> Vec<String> {
     #[cfg(windows)]
     let lines = {
         let mut lines = lines;
-        lines.extend(super::compile_worker::describe().map(|w| format!("pipelines: compile workers {w}")));
+        lines.extend(
+            super::compile_worker::describe()
+                .map(|w| format!("pipelines: compile workers {w}; read back after them {}", STATS.worker_read_back.describe())),
+        );
         lines
     };
     lines

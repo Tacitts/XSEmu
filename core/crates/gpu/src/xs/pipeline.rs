@@ -1331,7 +1331,12 @@ fn with_kept(
     let in_worker = super::compile_worker::compile(remote);
     let mut here = true;
     let made = match in_worker {
-        Some(Ok(())) => match pipeline_cache::load(key).map(|blob| create(Some(&blob))) {
+        Some(Ok(())) => match pipeline_cache::load(key).map(|blob| {
+            let read = std::time::Instant::now();
+            let made = create(Some(&blob));
+            STATS.worker_read_back.add(read.elapsed());
+            made
+        }) {
             Some(Ok(made)) => {
                 here = false;
                 Ok(made)

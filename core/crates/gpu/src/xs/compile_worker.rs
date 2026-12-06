@@ -21,13 +21,15 @@ pub enum Job {
 }
 
 /// A worker's answer to job `id`: `hr` 0 once the compiled form is kept, else the driver's or the worker's failure and
-/// why, and the most private bytes the worker has held: the compile's peak, with one job a worker.
+/// why, the most private bytes the worker has held: the compile's peak, with one job a worker, and the milliseconds the
+/// job took in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub id: u64,
     pub hr: i32,
     pub why: String,
     pub peak: u64,
+    pub ms: u64,
 }
 
 pub fn job_frame(id: u64, job: &Job) -> Vec<u8> {
@@ -68,12 +70,13 @@ pub fn answer_frame(a: &Answer) -> Vec<u8> {
     w.u32(a.hr as u32);
     w.bytes(a.why.as_bytes());
     w.u64(a.peak);
+    w.u64(a.ms);
     w.0
 }
 
 pub fn read_answer(b: &[u8]) -> Option<Answer> {
     let mut r = Reader::new(b);
-    let a = Answer { id: r.u64()?, hr: r.u32()? as i32, why: String::from_utf8(r.bytes()?.to_vec()).ok()?, peak: r.u64()? };
+    let a = Answer { id: r.u64()?, hr: r.u32()? as i32, why: String::from_utf8(r.bytes()?.to_vec()).ok()?, peak: r.u64()?, ms: r.u64()? };
     r.done().then_some(a)
 }
 
@@ -141,6 +144,7 @@ mod host {
         unclean: AtomicU64,
         highest: AtomicU64,
         ms_in_workers: AtomicU64,
+        ms_in_jobs: AtomicU64,
     }
 
     static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -156,6 +160,7 @@ mod host {
             unclean: AtomicU64::new(0),
             highest: AtomicU64::new(0),
             ms_in_workers: AtomicU64::new(0),
+            ms_in_jobs: AtomicU64::new(0),
         };
         if CLIENT.set(client).is_ok() {
             xsemu_telemetry::gpu::set_compile_workers(running_private);
@@ -181,9 +186,12 @@ mod host {
     pub fn describe() -> Option<String> {
         let c = CLIENT.get()?;
         let started = c.started.load(Ordering::Relaxed);
+        let (workers, jobs) = (c.ms_in_workers.load(Ordering::Relaxed), c.ms_in_jobs.load(Ordering::Relaxed));
         Some(format!(
-            "{started} started, one job each, {} s in them, {} not exiting cleanly; the most one held {} MB",
-            c.ms_in_workers.load(Ordering::Relaxed) / 1000,
+            "{started} started, one job each, {:.1} s in them, {:.1} s of it in their jobs ({:.0} ms a worker besides its job), {} not exiting cleanly; the most one held {} MB",
+            workers as f64 / 1000.0,
+            jobs as f64 / 1000.0,
+            workers.saturating_sub(jobs) as f64 / started.max(1) as f64,
             c.unclean.load(Ordering::Relaxed),
             c.highest.load(Ordering::Relaxed) >> 20
         ))
@@ -211,6 +219,7 @@ mod host {
             match answer {
                 Some(a) => {
                     client.highest.fetch_max(a.peak, Ordering::Relaxed);
+                    client.ms_in_jobs.fetch_add(a.ms, Ordering::Relaxed);
                     if a.hr != 0 && !a.why.is_empty() {
                         eprintln!("xsemu-core: compile worker: {}", a.why);
                     }
@@ -275,6 +284,7 @@ mod host {
             };
             let id = u64::from_le_bytes(frame.get(..8).and_then(|b| b.try_into().ok()).unwrap_or_default());
             let (gpu, roots) = (gpu.clone(), roots.clone());
+            let started = Instant::now();
             let outcome = spawn_with_stack("compile-worker-job", Role::ShaderCompile, Some(compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
                 match read_job(&frame) {
@@ -286,8 +296,9 @@ mod host {
             .and_then(|j| j.join().unwrap_or_else(|_| Err((E_FAIL.0, "the job panicked".to_string()))));
             // SAFETY: this process's own pseudo-handle.
             let peak = memory(unsafe { GetCurrentProcess() }).1;
+            let ms = started.elapsed().as_millis() as u64;
             let (hr, why) = outcome.err().unwrap_or((0, String::new()));
-            if write_frame(&mut out, &answer_frame(&Answer { id, hr, why, peak })).is_err() {
+            if write_frame(&mut out, &answer_frame(&Answer { id, hr, why, peak, ms })).is_err() {
                 return 1;
             }
         }
@@ -311,7 +322,7 @@ mod tests {
         for (id, job) in jobs.iter().enumerate() {
             assert_eq!(read_job(&job_frame(id as u64, job)), Some((id as u64, job.clone())));
         }
-        let a = Answer { id: 3, hr: 0x8007_000Eu32 as i32, why: "refused".into(), peak: 5 << 30 };
+        let a = Answer { id: 3, hr: 0x8007_000Eu32 as i32, why: "refused".into(), peak: 5 << 30, ms: 41_000 };
         assert_eq!(read_answer(&answer_frame(&a)), Some(a.clone()));
         let mut torn = job_frame(1, &jobs[1]);
         torn.pop();
