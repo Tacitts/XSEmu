@@ -205,10 +205,9 @@ void seedRunner(const QString& id, const QString& version, qint64 agoS, const QS
 
 void seedRunners()
 {
-    seedRunner(QStringLiteral("kelvaroq"), Runners::find(QStringLiteral("kelvaroq"))->pinnedVersion(), 26 * 3600);
-    seedRunner(QStringLiteral("victory-dexnom"), QStringLiteral("2e01ab4"), 9 * 24 * 3600);
-    seedRunner(QStringLiteral("percyscarlett"), Runners::find(QStringLiteral("percyscarlett"))->pinnedVersion(), 2 * 3600);
-    seedRunner(QStringLiteral("victory-7900xtx"), Runners::find(QStringLiteral("victory-7900xtx"))->pinnedVersion(), 5 * 3600);
+    seedRunner(QStringLiteral("darner"), Runners::find(QStringLiteral("darner"))->pinnedVersion(), 26 * 3600);
+    seedRunner(QStringLiteral("larp-amd"), Runners::find(QStringLiteral("larp-amd"))->pinnedVersion(), 2 * 3600);
+    seedRunner(QStringLiteral("victory-lite"), Runners::find(QStringLiteral("victory-lite"))->pinnedVersion(), 5 * 3600);
 }
 
 // A user-added runner as the Runners page keeps it after the Add custom runner flow: its settings
@@ -609,21 +608,19 @@ QStringList DevLever::states()
         QStringLiteral("in-game-fullscreen"), QStringLiteral("in-game-crashed"), QStringLiteral("in-game-device-removed"),
         QStringLiteral("in-game-boot-error"), QStringLiteral("in-game-back-to-library"),
         QStringLiteral("runners"), QStringLiteral("runners-install-confirm"), QStringLiteral("runners-building"),
-        QStringLiteral("runners-options"), QStringLiteral("runners-whiplash-amd"), QStringLiteral("runners-whiplash-nvidia"), QStringLiteral("runners-sandbar"),
+        QStringLiteral("runners-options"), QStringLiteral("runners-sandbar"),
         QStringLiteral("runners-install-confirm-sandbar"), QStringLiteral("runners-mirror"),
-        QStringLiteral("details-runs-with-whiplash-amd"), QStringLiteral("details-runs-with-whiplash-nvidia"),
-        QStringLiteral("runners-mandy-victory-lite"), QStringLiteral("details-runs-with-victory-lite"),
+        QStringLiteral("runners-victory-lite"), QStringLiteral("details-runs-with-victory-lite"),
         QStringLiteral("runners-install-error"), QStringLiteral("runners-change-location"), QStringLiteral("runners-update-available"),
         QStringLiteral("runners-versions"), QStringLiteral("runners-rollback"), QStringLiteral("runners-catalog-skipped"),
         QStringLiteral("runners-custom-not-found"), QStringLiteral("runners-custom-remove-confirm"),
         QStringLiteral("runners-toolchains-ready"), QStringLiteral("runners-toolchains-rust-missing"),
         QStringLiteral("runners-toolchains-rust-no-default"), QStringLiteral("runners-toolchains-msvc-missing"),
         QStringLiteral("runners-toolchains-msvc-missing-card"), QStringLiteral("runners-toolchains-msvc-no-sdk"),
-        QStringLiteral("details-runs-with-kelvaroq"),
         QStringLiteral("details-runs-with-picker"), QStringLiteral("details-run-profile"), QStringLiteral("details-artwork"), QStringLiteral("details-artwork-match"),
-        QStringLiteral("details-runs-with-dexnom"),
+        QStringLiteral("details-runs-with-victory-lite-pin"),
         QStringLiteral("warmup-runner"), QStringLiteral("warmup-runner-behind-pin"), QStringLiteral("warmup-custom-runner"), QStringLiteral("warmup-unsupported"), QStringLiteral("details-precache-unsupported"), QStringLiteral("library-runner-own-window"), QStringLiteral("library-runner-floating-bar"),
-        QStringLiteral("warmup-runner-picker"), QStringLiteral("details-runs-with-victory"),
+        QStringLiteral("warmup-runner-picker"),
         QStringLiteral("details-overrides-runner"), QStringLiteral("details-overrides-core"), QStringLiteral("details-overrides-core-first"),
         QStringLiteral("share-settings"), QStringLiteral("share-defaults"), QStringLiteral("import-preview"), QStringLiteral("import-error"),
     };
@@ -697,9 +694,7 @@ bool DevLever::prepare(const Options& o, QString* error)
         qputenv("XSEMU_GPU", "10de:NVIDIA GPU (sample)");
     QFile feed(root(QStringLiteral("runner-feed.json")));
     if (feed.open(QIODevice::WriteOnly))
-        feed.write(R"({"victory-7900xtx": {"keep": true}, "victory-dexnom": {"keep": true}, "kelvaroq": {"keep": true}, "coolfox": {"keep": true}, )"
-                   R"("percyscarlett": {"keep": true}, "sandbar": {"keep": true}, "darner": {"keep": true}, "victory-nvidia": {"keep": true}, "xvalkyrie": {"keep": true}, "openscarlett": {"keep": true}, )"
-                   R"("mandy": {"keep": true}, "victory-lite": {"keep": true}, "whiplash-amd": {"keep": true}, "whiplash-nvidia": {"keep": true}})");
+        feed.write(R"({"larp-amd": {"keep": true}, "sandbar": {"keep": true}, "darner": {"keep": true}, "victory-lite": {"keep": true}})");
     feed.close();
     qputenv("XSEMU_RUNNER_FEED", feed.fileName().toUtf8());
     // the in-game states embed a protocol Core, which is a runner only while XSEMU_EMULATOR names it:
@@ -715,7 +710,7 @@ bool DevLever::prepare(const Options& o, QString* error)
     }
     // the state stands in for a Windows 10 PC without Microsoft's D3D12 runtime, so its cards show the
     // gate line they show there (the host here is Linux, where the line is never needed)
-    if (o.state == QLatin1String("runners-mandy-victory-lite"))
+    if (o.state == QLatin1String("runners-victory-lite"))
         qputenv("XSEMU_WINDOWS_BUILD", "19045");
     // a saved runner list with one entry the launcher leaves out (a download over plain http): the
     // Runners page names it under the list's line
@@ -737,15 +732,12 @@ bool DevLever::prepare(const Options& o, QString* error)
             saved.write(QJsonDocument(catalog).toJson());
     }
     seedRunners();
-    // a switch away from its default on the Whiplash NVIDIA card: borderless fullscreen on
-    if (o.state == QLatin1String("runners-whiplash-nvidia"))
-        AppSettings(Paths::settingsFile()).setRunnerOption(QStringLiteral("whiplash-nvidia"), QStringLiteral("fullscreen"), true);
     // a user-added runner stranded by a deleted or moved folder, and one still installed whose Remove
     // asks first; they share the custom runner's id shape and take part in every runner surface
     if (o.state == QLatin1String("runners-custom-not-found"))
-        seedCustomRunner(QStringLiteral("dexnom/victory"), false);
+        seedCustomRunner(QStringLiteral("fixture/victory"), false);
     else if (o.state == QLatin1String("runners-custom-remove-confirm"))
-        seedCustomRunner(QStringLiteral("dexnom/victory"), true);
+        seedCustomRunner(QStringLiteral("fixture/victory"), true);
     return true;
 }
 
@@ -801,7 +793,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         w.libraryPage()->searchBox()->setText(QStringLiteral("racing"));
     else if (st == QLatin1String("library-runner-own-window") || st == QLatin1String("library-runner-floating-bar")) {
         // a third-party runner in its own window (it is never embedded): the library banner and the floating bar
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("victory-dexnom"));
+        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("victory-lite"));
         s.emulator.simulateForScreenshot(EmulatorController::State::Running, coast, {});
     } else if (st == QLatin1String("library-paused") || st == QLatin1String("library-stop-first"))
         s.emulator.simulateForScreenshot(EmulatorController::State::Paused, coast, pausedStats());
@@ -810,32 +802,12 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
     else if (st == QLatin1String("details-no-art"))
         w.showGameDetails(signal);
     else if (st == QLatin1String("details-precache-unsupported")) {
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("percyscarlett"));
-        w.showGameDetails(coast);
-    } else if (st == QLatin1String("details-runs-with-kelvaroq")) {
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("kelvaroq"));
-        w.showGameDetails(coast);
-    } else if (st == QLatin1String("details-runs-with-victory")) {
-        // the fork's own switch for this game: its output size (VICTORY_OUTPUT), chosen for one title
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("victory-7900xtx"));
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("output"), QStringLiteral("2560x1440"));
+        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("larp-amd"));
         w.showGameDetails(coast);
     } else if (st == QLatin1String("details-runs-with-victory-lite")) {
         // the fork's four switches for this game: render scale, display size, texture cap, VRAM pressure
         s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("victory-lite"));
         s.settings.setGameOverride(coast.titleId(), QStringLiteral("renderScale"), QStringLiteral("0.75"));
-        w.showGameDetails(coast);
-    } else if (st == QLatin1String("details-runs-with-whiplash-amd")) {
-        // Whiplash's Resolution list for this game: 1080p native (output and render scale), info log
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("whiplash-amd"));
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("output"), QStringLiteral("1920x1080"));
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("renderScale"), QStringLiteral("1.0"));
-        w.showGameDetails(coast);
-    } else if (st == QLatin1String("details-runs-with-whiplash-nvidia")) {
-        // its F1 menu's switches for this game: a 60 fps cap and a dimmer ambient light
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("whiplash-nvidia"));
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("fps"), QStringLiteral("16667"));
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("ambient"), QStringLiteral("0.5"));
         w.showGameDetails(coast);
     } else if (st == QLatin1String("details-overrides-runner")) {
         // SandBar's switches and choices for one game: its fullscreen switch on, the Runners page's
@@ -870,10 +842,10 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         w.showGameDetails(coast);
     } else if (st == QLatin1String("details-runs-with-picker"))
         w.showGameDetails(coast);
-    else if (st == QLatin1String("details-runs-with-dexnom")) {
-        // a saved Series S that the runner's Series X pin overrides
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("device_type"), QStringLiteral("lockhart"));
-        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("victory-dexnom"));
+    else if (st == QLatin1String("details-runs-with-victory-lite-pin")) {
+        // a saved Series X that the runner's Series S pin overrides
+        s.settings.setGameOverride(coast.titleId(), QStringLiteral("device_type"), QStringLiteral("anaconda"));
+        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("victory-lite"));
         w.showGameDetails(coast);
     }
     else if (st.startsWith(QLatin1String("details-artwork"))) {
@@ -896,7 +868,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             s.settings.setGameOverride(coast.titleId(), QStringLiteral("display_mode"), QStringLiteral("1920x1080"));
             s.settings.setGameOverride(coast.titleId(), QStringLiteral("raytracing"), QStringLiteral("tier1_1"));
             s.settings.setGameOverride(coast.titleId(), QStringLiteral("overlay"), true);
-            s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("kelvaroq"));
+            s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("darner"));
         }
         w.showGameDetails(coast);
     }
@@ -920,11 +892,11 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             }
         };
         if (st == QLatin1String("warmup-runner"))
-            s.settings.setGameOverride(signal.titleId(), QStringLiteral("runner"), QStringLiteral("kelvaroq"));
+            s.settings.setGameOverride(signal.titleId(), QStringLiteral("runner"), QStringLiteral("victory-lite"));
         if (st == QLatin1String("warmup-runner-behind-pin")) {
             // a copy installed before the catalog's pin moved on: the page names the copy that runs
-            seedRunner(QStringLiteral("kelvaroq"), QStringLiteral("v0.1.9"), 6 * 24 * 3600);
-            s.settings.setGameOverride(signal.titleId(), QStringLiteral("runner"), QStringLiteral("kelvaroq"));
+            seedRunner(QStringLiteral("victory-lite"), QStringLiteral("2e01ab4"), 6 * 24 * 3600);
+            s.settings.setGameOverride(signal.titleId(), QStringLiteral("runner"), QStringLiteral("victory-lite"));
             pickSignal();
         }
         if (st == QLatin1String("warmup-custom-runner")) {
@@ -956,7 +928,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             pickSignal();
         }
         if (st == QLatin1String("warmup-unsupported")) {
-            s.settings.setGameOverride(signal.titleId(), QStringLiteral("runner"), QStringLiteral("percyscarlett"));
+            s.settings.setGameOverride(signal.titleId(), QStringLiteral("runner"), QStringLiteral("larp-amd"));
             pickSignal();
         }
         if (st == QLatin1String("warmup-running"))
@@ -1107,9 +1079,9 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                 SaveTransfer::install(target, seed(QStringLiteral("SARC0015"), QStringLiteral("Manual save"), 512 * 1024), Paths::launcherDataDir(), {}, &error);
             } else if (!customId.isEmpty() && target.runner == customId) {
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0042"), QStringLiteral("Custom runner save"), 300 * 1024), &error);
-            } else if (target.runner == QLatin1String("victory-nvidia")) {
+            } else if (target.runner == QLatin1String("darner")) {
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0000"), QStringLiteral("Autosave"), 384 * 1024), &error);
-            } else if (target.runner == QLatin1String("kelvaroq")) {
+            } else if (target.runner == QLatin1String("sandbar")) {
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0001"), QStringLiteral("Manual save"), 256 * 1024), &error);
             } else if (target.runner == QLatin1String("larp") && (st == QLatin1String("saves-synced") || st == QLatin1String("saves-sync-conflict"))) {
                 if (st == QLatin1String("saves-sync-conflict"))
@@ -1117,12 +1089,12 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0003"), QStringLiteral("Manual save"), 320 * 1024), &error);
             }
         }
-        // the automatic sync as Play runs it: larp's saves brought into VIctory-NVIDIA, or a conflict
+        // the automatic sync as Play runs it: larp's saves brought into Darner, or a conflict
         // where both changed (the first sync of two different copies)
         const auto library = s.library.games();
         const auto first = std::find_if(library.cbegin(), library.cend(), [](const Game& g) { return SaveTransfer::titleOf(g).has_value(); });
         if (first != library.cend() && (st == QLatin1String("saves-synced") || st == QLatin1String("saves-sync-conflict"))) {
-            s.settings.setGameOverride(first->titleId(), QStringLiteral("runner"), QStringLiteral("victory-nvidia"));
+            s.settings.setGameOverride(first->titleId(), QStringLiteral("runner"), QStringLiteral("darner"));
             LaunchErrors::syncSaves(&w, s, *first, {});
         }
         w.showPage(Page::Saves);
@@ -1173,7 +1145,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             if (st == QLatin1String("runners-toolchains-msvc-missing-card")) {
                 // the first card the notice blocks, so the picture shows its reason and its disabled Install
                 QTimer::singleShot(0, &w, [&w] {
-                    QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-victory-dexnom"));
+                    QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-victory-lite"));
                     if (!card)
                         return;
                     for (QScrollArea* area : w.findChildren<QScrollArea*>()) {
@@ -1186,11 +1158,11 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                 });
             }
         }
-        const QString xtx = QStringLiteral("victory-7900xtx");
-        if (st == QLatin1String("runners-mandy-victory-lite")) {
-            // the two newest cards sit at the end of the list: scroll so that both are in the picture
+        const QString lite = QStringLiteral("victory-lite");
+        if (st == QLatin1String("runners-victory-lite")) {
+            // the source build's card sits at the end of the list: scroll so that it is in the picture
             QTimer::singleShot(0, &w, [&w] {
-                QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-mandy"));
+                QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-victory-lite"));
                 if (!card)
                     return;
                 for (QScrollArea* area : w.findChildren<QScrollArea*>()) {
@@ -1202,8 +1174,8 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                 }
             });
         }
-        if (st == QLatin1String("runners-whiplash-amd") || st == QLatin1String("runners-whiplash-nvidia") || st == QLatin1String("runners-sandbar")) {
-            // a Whiplash card's own switches, scrolled to the top (prepare() turns one on)
+        if (st == QLatin1String("runners-sandbar")) {
+            // the card's own switches, scrolled to the top
             const QString id = st.mid(QStringLiteral("runners-").size());
             QTimer::singleShot(350, &w, [&w, id] {
                 QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-") + id);
@@ -1218,7 +1190,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         }
         if (st == QLatin1String("runners-mirror")) {
             // its own forge refused the download, so the copy came from its copy on the community mirror: the card names it
-            const QString id = QStringLiteral("kelvaroq");
+            const QString id = QStringLiteral("darner");
             const RunnerSpec* spec = Runners::find(id);
             RunnerManager::Status m;
             m.state = RunnerManager::State::Installed;
@@ -1237,9 +1209,9 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             });
         }
         if (st == QLatin1String("runners-options")) {
-            // its card's own switch, scrolled into view: the fork's light estimate, off as the fork has it
+            // its card's own switch, scrolled into view: the fork's 8 GB RAM profile, off as the fork has it
             QTimer::singleShot(350, &w, [&w] {
-                QWidget* toggle = w.findChild<QWidget*>(QStringLiteral("option-victory-7900xtx-ambient"));
+                QWidget* toggle = w.findChild<QWidget*>(QStringLiteral("option-victory-lite-ram8gb"));
                 for (QScrollArea* area : toggle ? w.findChildren<QScrollArea*>() : QList<QScrollArea*>()) {
                     if (area->isAncestorOf(toggle)) {
                         area->ensureWidgetVisible(toggle, 0, 180);
@@ -1251,7 +1223,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         if (st == QLatin1String("runners-building")) {
             RunnerManager::Status b;
             b.state = RunnerManager::State::Installing;
-            b.pinnedVersion = Runners::find(xtx)->pinnedVersion();
+            b.pinnedVersion = Runners::find(lite)->pinnedVersion();
             b.progress.step = QStringLiteral("Building");
             b.progress.stepIndex = 3;
             b.progress.stepCount = 4;
@@ -1260,58 +1232,58 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             b.progress.total = 389;
             b.progress.detail = QStringLiteral("Compiling naga v24.0.0");
             b.progress.startedAt = QDateTime::currentDateTime().addSecs(-252);
-            s.runners.simulateForScreenshot(xtx, b);
+            s.runners.simulateForScreenshot(lite, b);
         } else if (st == QLatin1String("runners-install-error")) {
             RunnerManager::Status f;
             f.state = RunnerManager::State::Failed;
-            f.pinnedVersion = Runners::find(xtx)->pinnedVersion();
+            f.pinnedVersion = Runners::find(lite)->pinnedVersion();
             f.error = QStringLiteral("The build stopped: cargo exited with code 101 (linker link.exe not found). Nothing was installed.");
-            s.runners.simulateForScreenshot(xtx, f);
+            s.runners.simulateForScreenshot(lite, f);
         } else if (st == QLatin1String("runners-update-available")) {
             // a newer release whose digest is published, and one that publishes none (unverified)
             RunnerUpdate::Entry verified;
             verified.kind = RunnerUpdate::Kind::Release;
-            verified.tag = QStringLiteral("v0.2.1");
-            verified.assetName = QStringLiteral("Kelvaroq-0.2.1-windows-x64.zip");
-            verified.assetUrl = QStringLiteral("https://github.com/stellarr-studio/kelvaroq/releases/download/v0.2.1/Kelvaroq-0.2.1-windows-x64.zip");
+            verified.tag = QStringLiteral("v2026.12.03.01");
+            verified.assetName = QStringLiteral("darner.exe");
+            verified.assetUrl = QStringLiteral("https://git.gtahub.st/TrustNo1/Darner/releases/download/v2026.12.03.01/darner.exe");
             verified.sha256 = QStringLiteral("b7d1f0a4c9e2775d3f6b8a0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6");
             verified.publishedAt = QDateTime::currentDateTime().addDays(-3);
             RunnerUpdate::Entry unverified;
             unverified.kind = RunnerUpdate::Kind::Release;
-            unverified.tag = QStringLiteral("v1.1.0");
-            unverified.assetName = QStringLiteral("PercyScarlett_v1.1.0_runtime_Win64.zip");
-            unverified.assetUrl = QStringLiteral("https://github.com/rpatty-dev/PercyScarlett/releases/download/v1.1.0/PercyScarlett_v1.1.0_runtime_Win64.zip");
+            unverified.tag = QStringLiteral("v2026.12.06-amd-4.3");
+            unverified.assetName = QStringLiteral("larp-amd-fix-4.3.zip");
+            unverified.assetUrl = QStringLiteral("https://github.com/iceboerg00/larp-amd/releases/download/v2026.12.06-amd-4.3/larp-amd-fix-4.3.zip");
             unverified.publishedAt = QDateTime::currentDateTime().addDays(-1);
             QHash<QString, RunnerUpdate::Entry> found;
-            found.insert(QStringLiteral("kelvaroq"), verified);
-            found.insert(QStringLiteral("percyscarlett"), unverified);
+            found.insert(QStringLiteral("darner"), verified);
+            found.insert(QStringLiteral("larp-amd"), unverified);
             s.runners.updates().simulateForScreenshot(found, QDateTime::currentDateTime().addSecs(-7 * 60));
         } else if (st == QLatin1String("runners-versions")) {
             // an installed copy with a kept one, and the repository's recent releases: the version picker
-            seedRunner(QStringLiteral("kelvaroq"), Runners::find(QStringLiteral("kelvaroq"))->pinnedVersion(), 26 * 3600, QStringLiteral("v0.2.1"));
+            seedRunner(QStringLiteral("darner"), Runners::find(QStringLiteral("darner"))->pinnedVersion(), 26 * 3600, QStringLiteral("v2026.12.03.01"));
             const auto release = [](const QString& tag, int daysAgo, const QString& digest, bool prerelease = false) {
                 RunnerUpdate::Entry e;
                 e.kind = RunnerUpdate::Kind::Release;
                 e.tag = tag;
-                e.assetName = QStringLiteral("Kelvaroq-%1-windows-x64.zip").arg(tag.mid(1));
-                e.assetUrl = QStringLiteral("https://github.com/stellarr-studio/kelvaroq/releases/download/%1/%2").arg(tag, e.assetName);
+                e.assetName = QStringLiteral("darner.exe");
+                e.assetUrl = QStringLiteral("https://git.gtahub.st/TrustNo1/Darner/releases/download/%1/%2").arg(tag, e.assetName);
                 e.sha256 = digest;
                 e.prerelease = prerelease;
                 e.publishedAt = QDateTime::currentDateTime().addDays(-daysAgo);
                 return e;
             };
             QHash<QString, QList<RunnerUpdate::Entry>> lists;
-            lists.insert(QStringLiteral("kelvaroq"),
-                         {release(QStringLiteral("v0.2.2"), 2, QString(64, QLatin1Char('4'))),
-                          release(QStringLiteral("v0.2.1"), 12, QString(64, QLatin1Char('2'))),
-                          release(QStringLiteral("v0.2.0"), 40, QString(64, QLatin1Char('2'))),
-                          release(QStringLiteral("v0.2.0-beta.3"), 46, QString(64, QLatin1Char('7')), true),
-                          release(QStringLiteral("v0.1.9"), 70, {})});
+            lists.insert(QStringLiteral("darner"),
+                         {release(QStringLiteral("v2026.12.05.01"), 1, QString(64, QLatin1Char('4'))),
+                          release(QStringLiteral("v2026.12.03.01"), 3, QString(64, QLatin1Char('2'))),
+                          release(QStringLiteral("v2026.12.01.02"), 5, QString(64, QLatin1Char('2'))),
+                          release(QStringLiteral("v2026.12.01.01-beta"), 6, QString(64, QLatin1Char('7')), true),
+                          release(QStringLiteral("v2026.11.28.01"), 8, {})});
             s.runners.updates().simulateForScreenshot({}, QDateTime::currentDateTime().addSecs(-7 * 60), {}, lists);
         } else if (st == QLatin1String("runners-rollback")) {
             // a copy that went back to the pinned release: the one it kept is one click away
-            seedRunner(QStringLiteral("kelvaroq"), Runners::find(QStringLiteral("kelvaroq"))->pinnedVersion(), 3 * 3600,
-                       QStringLiteral("v0.2.1"));
+            seedRunner(QStringLiteral("darner"), Runners::find(QStringLiteral("darner"))->pinnedVersion(), 3 * 3600,
+                       QStringLiteral("v2026.12.03.01"));
         }
     } else if (st == QLatin1String("first-launch-network"))
         w.firstLaunchPage()->setStep(1);
@@ -1343,7 +1315,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
     if (st == QLatin1String("warmup-runner-picker"))
         QTimer::singleShot(0, &w, [&w, &s] {
             const RunnerManager::Status missing{RunnerManager::State::NotInstalled};
-            for (const char* id : {"victory-7900xtx", "darner", "xvalkyrie", "openscarlett", "coolfox"})
+            for (const char* id : {"sandbar", "larp", "larp-gimzzy"})
                 s.runners.simulateForScreenshot(QString::fromLatin1(id), missing);
             if (auto* picker = w.findChild<RunsWithSelector*>(QStringLiteral("warmupRunner")))
                 picker->openPicker();
@@ -1361,7 +1333,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             }
         });
     }
-    if (st == QLatin1String("details-runs-with-victory") || st == QLatin1String("details-runs-with-victory-lite") || st.startsWith(QLatin1String("details-overrides")))
+    if (st == QLatin1String("details-runs-with-victory-lite") || st.startsWith(QLatin1String("details-overrides")))
         QTimer::singleShot(0, &w, [&w] {
             // the grab shows the overrides card, not the top of the page
             if (QWidget* card = w.gameDetailsPage()->findChild<QWidget*>(QStringLiteral("overridesCard"))) {
@@ -1381,9 +1353,9 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
     if (st == QLatin1String("details-artwork-match"))
         QTimer::singleShot(0, &w, [&w] { w.gameDetailsPage()->findChild<ArtworkCard*>()->chooseMatch(); });
     if (st == QLatin1String("runners-versions"))
-        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::openVersionPicker(&w, s, QStringLiteral("kelvaroq")); });
+        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::openVersionPicker(&w, s, QStringLiteral("darner")); });
     if (st == QLatin1String("runners-install-confirm"))
-        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::confirmInstall(&w, s, QStringLiteral("victory-7900xtx")); });
+        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::confirmInstall(&w, s, QStringLiteral("victory-lite")); });
     if (st == QLatin1String("runners-install-confirm-sandbar"))
         QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::confirmInstall(&w, s, QStringLiteral("sandbar")); });
     if (st == QLatin1String("runners-custom-remove-confirm"))
@@ -1416,12 +1388,12 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
     if (st == QLatin1String("runners-change-location")) {
         // an installed runner moving to another drive with little room left on it (the free space is invented)
         DiskSpace::setFreeBytesFunction([](const QString&) { return 14LL * 1024 * 1024 * 1024; });
-        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::changeLocation(&w, s, QStringLiteral("victory-dexnom"), root(QStringLiteral("Games/Runners"))); });
+        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::changeLocation(&w, s, QStringLiteral("victory-lite"), root(QStringLiteral("Games/Runners"))); });
     }
     if (st == QLatin1String("runners-rollback")) {
         // the kept copy's card in the middle of the page, with the cards around it
         QTimer::singleShot(0, &w, [&w] {
-            QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-kelvaroq"));
+            QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-darner"));
             for (QWidget* parent = card ? card->parentWidget() : nullptr; parent; parent = parent->parentWidget()) {
                 if (auto* scroll = qobject_cast<QScrollArea*>(parent)) {
                     QScrollBar* bar = scroll->verticalScrollBar();
@@ -1435,7 +1407,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
     if (st == QLatin1String("runners-update-available")) {
         // bring the unverified second update into the same view as the verified one
         QTimer::singleShot(0, &w, [&w] {
-            QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-percyscarlett"));
+            QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-larp-amd"));
             for (QWidget* parent = card ? card->parentWidget() : nullptr; parent; parent = parent->parentWidget()) {
                 if (auto* scroll = qobject_cast<QScrollArea*>(parent)) {
                     scroll->ensureWidgetVisible(card, 0, 24);
@@ -1483,8 +1455,8 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                                                      {QStringLiteral("mouse_sensitivity"), 9},
                                                      {QStringLiteral("startIn"), QStringLiteral("fullscreen")},
                                                      {QStringLiteral("fsr_sharpness"), 0.4}}},
-            {QStringLiteral("runner"), QJsonObject{{QStringLiteral("id"), QStringLiteral("victory-7900xtx")},
-                                                   {QStringLiteral("version"), Runners::find(QStringLiteral("victory-7900xtx"))->pinnedVersion()}}},
+            {QStringLiteral("runner"), QJsonObject{{QStringLiteral("id"), QStringLiteral("victory-lite")},
+                                                   {QStringLiteral("version"), Runners::find(QStringLiteral("victory-lite"))->pinnedVersion()}}},
         }).toJson(QJsonDocument::Compact);
         const QString code = QLatin1String(SettingsProfile::kCodePrefix)
                              + QString::fromLatin1(qCompress(shared).toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
@@ -1539,7 +1511,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         return;
     }
     if (st == QLatin1String("warmup-runner") || st == QLatin1String("warmup-runner-behind-pin")) {
-        // the real pre-cache: fake-xsemu stands in for Kelvaroq's precompile (check, then build)
+        // the real pre-cache: fake-xsemu stands in for the fork's shader translation
         QString error;
         if (!s.warmup.start(false, signal, &error))
             QTextStream(stderr) << "cannot start the pre-cache: " << error << Qt::endl;
