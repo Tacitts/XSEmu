@@ -4393,6 +4393,24 @@ mod device_family {
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
+    /// Title memory the host can't open as a heap, an allocation partly reserved or with a page of another protection,
+    /// is refused before the host is asked, so the host reports no error.
+    #[test]
+    fn an_allocation_not_committed_and_writable_throughout_is_refused_before_the_host_is_asked() {
+        use xsemu_memory::{Protect, Region};
+        use xsemu_telemetry::Owner;
+        let Some(_d) = title_device() else { return };
+        let dev = &crate::xs::entry::device().unwrap().inner;
+        let mut partly = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        partly.commit(0, 0x1_1000, Protect::ReadWrite).unwrap();
+        assert!(dev.chunks.open(&dev.gpu.device, &dev.bindless, partly.base(), 8).is_err(), "partly reserved");
+        let mut mixed = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        mixed.commit(0, 0x20000, Protect::ReadWrite).unwrap();
+        mixed.protect(0x1_0000, 0x1000, Protect::Read).unwrap();
+        assert!(dev.chunks.open(&dev.gpu.device, &dev.bindless, mixed.base(), 8).is_err(), "a read-only page");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
     /// Title memory an open chunk's allocation holds is found in that chunk, without asking the host
     /// where the allocation starts; past its end, after the title releases address space until the
     /// host is asked again, and once it's closed, there's none.
