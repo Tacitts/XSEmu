@@ -289,7 +289,8 @@ with a `.fixture` suffix. `DevFixtures::materialize` copies them to their real n
 - Settings for console model, network, giant-compile cap, overlay, game folders and theme
   (light, dark or system, switched live).
 - First launch guides you through console, network, game folders and runner choice. It recommends
-  VIctory-NVIDIA on NVIDIA systems where it's available. You can choose another runner, install it
+  larp on NVIDIA systems and larp (AMD) on AMD systems (the first runner in the catalog for the GPU's
+  vendor that the PC can install; a low-VRAM card gets VIctory-LITE). You can choose another runner, install it
   with confirmation, or skip. The choice applies only to the selected game and doesn't start it.
 - Cover, banner, logo and icon art from SteamGridDB for every game, through XSEmu's proxy
   (`tools/sgdb-proxy`, no key needed; hosted on Unkey Compute at

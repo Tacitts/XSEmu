@@ -561,18 +561,29 @@ impl HeapMemory {
             // SAFETY: committed bytes of this heap. The title may be writing them as they're read;
             // its write marks the page again, so the next sync reads it once more.
             unsafe { std::ptr::copy_nonoverlapping(page as *const u8, now.as_mut_ptr(), now.len()) };
+            super::activity::add(super::activity::Count::SyncPagesRead, 1);
             for offset in (0..now.len()).step_by(self.stride) {
                 let slot = &now[offset..offset + self.stride];
                 let fresh = !seen.mark((start + offset) / self.stride);
-                if fresh || slot != &seen.bytes[start + offset..start + offset + self.stride] {
-                    super::activity::add(super::activity::Count::SlotsWritten, 1);
-                    if !self.sampler && super::activity::on() {
-                        let w = words(slot);
-                        if super::translate::holds_image(&w) {
-                            super::activity::image_slot_written(&w);
-                        }
-                    }
-                    self.mirror(bindless, page + offset as u64, slot);
+                let was = &seen.bytes[start + offset..start + offset + self.stride];
+                if !fresh && slot == was {
+                    continue;
+                }
+                let image = !self.sampler && super::translate::holds_image(&words(slot));
+                // A slot that held no T# has no host views, so another that holds none changes nothing.
+                if !self.sampler && !fresh && !image && !super::translate::holds_image(&words(was)) {
+                    super::activity::add(super::activity::Count::SlotsPlain, 1);
+                    continue;
+                }
+                super::activity::add(super::activity::Count::SlotsWritten, 1);
+                if image && super::activity::on() {
+                    super::activity::image_slot_written(&words(slot));
+                }
+                let timed = super::activity::on().then(std::time::Instant::now);
+                self.mirror(bindless, page + offset as u64, slot);
+                if let Some(t) = timed {
+                    let count = if image { super::activity::Count::SyncImageNs } else { super::activity::Count::SyncOtherNs };
+                    super::activity::add(count, t.elapsed().as_nanos() as u64);
                 }
             }
             seen.bytes[start..end].copy_from_slice(now);

@@ -94,7 +94,8 @@ void TestQuickStart::initTestCase()
                                                 {QStringLiteral("sha256"), QString(64, QLatin1Char('0'))},
                                                 {QStringLiteral("url"), QUrl::fromLocalFile(asset.fileName()).toString()},
                                                 {QStringLiteral("executable"), QStringLiteral("fixture.exe")}}},
-        {QStringLiteral("victory-dexnom"), QJsonObject{{QStringLiteral("keep"), true}}}
+        {QStringLiteral("victory-dexnom"), QJsonObject{{QStringLiteral("keep"), true}}},
+        {QStringLiteral("larp"), QJsonObject{{QStringLiteral("keep"), true}}}
     }).toJson());
     feed.close();
     qputenv("XSEMU_RUNNER_FEED", feed.fileName().toUtf8());
@@ -121,13 +122,18 @@ void TestQuickStart::installOnlyAfterConfirmationAndSaveOnlyToChosenGame()
     // runners only: no XSEmu Core row, and the recommended runner is picked once the GPU is known
     QVERIFY(!runner(page, QStringLiteral("xsemu")));
     QVERIFY(!runner(page, QStringLiteral("xsemu-core")));
-    QTRY_VERIFY(runner(page, nvidia)->isChecked());
-    const auto badges = runner(page, nvidia)->parentWidget()->findChildren<Badge*>();
-    for (const QString& text : {QStringLiteral("Recommended for your GPU"), QStringLiteral("NVIDIA RTX"),
-                               QStringLiteral("Precaching supported · darner.exe preload"), QStringLiteral("Not installed")}) {
-        QVERIFY2(std::any_of(badges.begin(), badges.end(), [&](Badge* badge) { return badge->isVisible() && badge->text() == text; }),
-                 qPrintable(text));
-    }
+    // larp leads the catalog's NVIDIA runners, so it is the pick; the feed pins it on every OS here
+    const auto visible = [](QRadioButton* row, const QString& text) {
+        const auto badges = row->parentWidget()->findChildren<Badge*>();
+        return std::any_of(badges.begin(), badges.end(), [&](Badge* badge) { return badge->isVisible() && badge->text() == text; });
+    };
+    QTRY_VERIFY(runner(page, QStringLiteral("larp"))->isChecked());
+    for (const QString& text : {QStringLiteral("Recommended for your GPU"), QStringLiteral("NVIDIA"), QStringLiteral("Not installed")})
+        QVERIFY2(visible(runner(page, QStringLiteral("larp")), text), qPrintable(text));
+    QVERIFY(!runner(page, nvidia)->isChecked());
+    QVERIFY(!visible(runner(page, nvidia), QStringLiteral("Recommended for your GPU")));
+    for (const QString& text : {QStringLiteral("NVIDIA RTX"), QStringLiteral("Precaching supported · darner.exe preload"), QStringLiteral("Not installed")})
+        QVERIFY2(visible(runner(page, nvidia), text), qPrintable(text));
     QCOMPARE(page.findChildren<QRadioButton*>().size(), Runners::curated().size());
     QVERIFY(!runner(page, QStringLiteral("xvalkyrie"))->isEnabled());
     auto* select = page.findChild<QComboBox*>(QStringLiteral("quickStartGame"));
