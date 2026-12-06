@@ -850,6 +850,14 @@ impl Recorder {
     /// program's layout and the graphics root arguments, `b1` with the draw's first instance `start_instance` and
     /// first vertex `first_vertex`, and the draw state the segment doesn't have yet. A `mesh` draw (a mesh dispatch)
     /// takes a pipeline with a mesh program, any other draw one without.
+    /// Whether a draw (`graphics`) or dispatch recorded now could run its calls ([`PipelineState::may_issue`]); true on a
+    /// closed list or with no pipeline, whose calls the binds refuse themselves.
+    pub fn may_issue(&self, graphics: bool) -> bool {
+        let r = self.lock();
+        let Some(pipeline) = r.pipeline.as_ref().filter(|_| r.current.is_some()) else { return true };
+        pipeline.inner.may_issue(graphics && r.draw.presents)
+    }
+
     pub fn draw(
         &self,
         start_instance: u32,

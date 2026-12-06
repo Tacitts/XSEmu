@@ -295,6 +295,11 @@ impl<T: Send + Sync + 'static> Pending<T> {
         v
     }
 
+    /// The value once it's made, without waiting or saying it is wanted.
+    pub fn peek(&self) -> Option<&T> {
+        self.0.value.get()
+    }
+
     /// The value once it's made, without waiting. While it isn't, its job goes ahead of the ones made ahead, and ahead
     /// of the ones no draw or dispatch was skipped for since: a draw or dispatch bound it now.
     pub fn try_get(&self) -> Option<&T> {
