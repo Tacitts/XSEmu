@@ -33,6 +33,7 @@ struct Keys {
     frame_cap: Key<i64>,
     sample_hz: Key<i64>,
     compile_threads: Key<i64>,
+    analysis_threads: Key<i64>,
     untile_on_gpu: Key<bool>,
     untile_pool_windows: Key<bool>,
     untile_verify: Key<i64>,
@@ -157,11 +158,13 @@ fn main_loop(
         frame_cap: store.key("present.frame_cap").map_err(invalid)?,
         sample_hz: store.key("telemetry.sample_hz").map_err(invalid)?,
         compile_threads: store.key("gpu.compile_threads").map_err(invalid)?,
+        analysis_threads: store.key("gpu.analysis_threads").map_err(invalid)?,
         untile_on_gpu: store.key("gpu.untile_on_gpu").map_err(invalid)?,
         untile_pool_windows: store.key("gpu.untile_pool_windows").map_err(invalid)?,
         untile_verify: store.key("gpu.untile_verify").map_err(invalid)?,
     };
     xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
+    xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
     xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
     xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
     xsemu_gpu::xs::untile_gpu::set_verify(store.get(keys.untile_verify).clamp(0, 4096) as u32);
@@ -227,8 +230,9 @@ fn main_loop(
             if diag_at > 0 {
                 let every = store.get(store.key::<i64>("gpu.frame_diag_every").map_err(invalid)?).max(1) as u64;
                 let count = store.get(store.key::<i64>("gpu.frame_diag_count").map_err(invalid)?).max(1) as u32;
+                let min_size = store.get(store.key::<i64>("gpu.frame_diag_min_size").map_err(invalid)?).max(0) as u32;
                 match std::path::absolute(sandbox.join("xsemu-frame-diag")) {
-                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count),
+                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count, min_size),
                     Err(e) => eprintln!("xsemu-core: gpu.frame_diag: {e}"),
                 }
             }
@@ -504,6 +508,7 @@ fn main_loop(
         }
 
         xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
+        xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
         xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
         xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
         xsemu_gpu::xs::untile_gpu::set_verify(store.get(keys.untile_verify).clamp(0, 4096) as u32);

@@ -8,8 +8,8 @@
 //! a draw or dispatch is blocked on first, then the ones a skipped draw bound, then the ones a creation call made
 //! ahead; within each kind, the one a draw or dispatch was last skipped for most recently first (to the second), so the
 //! pipelines the frame on screen keeps skipping go before ones bound once while loading, then first come first served. Under `gpu.analysis_lane` (on by default) the analysis a bind waits on
-//! before it can ask for a build (where a program reads its V#s) runs on one `gpu.analyze` thread of its own, in the
-//! same order, so it never queues behind a driver compile. Plain Rust.
+//! before it can ask for a build (where a program reads its V#s) runs on `gpu.analyze` threads of its own (`gpu.analysis_threads`), in
+//! the same order, so it never queues behind a driver compile. Plain Rust.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -779,6 +779,7 @@ fn below_normal() {
 static CONFIGURED: AtomicUsize = AtomicUsize::new(0);
 static POOL: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS: OnceLock<Option<&'static Pool>> = OnceLock::new();
+static ANALYSIS_CONFIGURED: AtomicUsize = AtomicUsize::new(0);
 
 /// How many times a large compile has been held back for memory so far ([`admit`]).
 pub fn held_for_memory() -> usize {
@@ -810,6 +811,27 @@ pub fn set_threads(n: usize) {
     }
 }
 
+/// How many threads the analysis lane has: `gpu.analysis_threads`, or with it 0 as many as [`threads`] gives the
+/// compile pool with `gpu.compile_threads` 0. Analysis is short CPU work at below normal priority, so a burst of first
+/// binds is read in parallel and the threads wait idle otherwise.
+pub fn analysis_threads() -> usize {
+    match ANALYSIS_CONFIGURED.load(Ordering::Relaxed) {
+        0 => hardware_threads().saturating_sub(RESERVE).max(1),
+        n => n,
+    }
+}
+
+/// Sets `gpu.analysis_threads` (0 for the PC's hardware threads less [`RESERVE`]), resizing the lane if it runs and was
+/// sized otherwise.
+pub fn set_analysis_threads(n: usize) {
+    ANALYSIS_CONFIGURED.store(n, Ordering::Relaxed);
+    if let Some(Some(pool)) = ANALYSIS.get()
+        && pool.target.load(Ordering::Relaxed) != analysis_threads()
+    {
+        pool.resize(analysis_threads());
+    }
+}
+
 /// The pool, its threads started the first time; `None` when none would start.
 fn pool() -> Option<&'static Pool> {
     *POOL.get_or_init(|| {
@@ -818,14 +840,15 @@ fn pool() -> Option<&'static Pool> {
     })
 }
 
-/// The threads of `lane`, started the first time: the analysis lane is one thread, else its jobs run on the pool.
+/// The threads of `lane`, started the first time: the analysis lane's [`analysis_threads`], else its jobs run on the
+/// pool.
 fn pool_of(lane: Lane) -> Option<&'static Pool> {
     match lane {
         Lane::Compile => pool(),
         Lane::Analysis => ANALYSIS
             .get_or_init(|| {
                 let pool: &'static Pool = Box::leak(Box::new(Pool::new("gpu.analyze")));
-                (pool.resize(1) > 0).then_some(pool)
+                (pool.resize(analysis_threads()) > 0).then_some(pool)
             })
             .or_else(pool),
     }
@@ -853,7 +876,15 @@ pub fn describe() -> String {
     };
     let queued = ahead + bound + blocking;
     let analysis = match ANALYSIS.get() {
-        Some(Some(pool)) => format!("; analysis lane {} queued", pool.lock().jobs.iter().map(VecDeque::len).sum::<usize>()),
+        Some(Some(pool)) => {
+            let q = pool.lock();
+            format!(
+                "; analysis lane {} threads, {} busy, {} queued",
+                q.threads.min(q.target),
+                pool.busy.load(Ordering::Relaxed),
+                q.jobs.iter().map(VecDeque::len).sum::<usize>()
+            )
+        }
         _ => String::new(),
     };
     let times = HELD.load(Ordering::Relaxed);
@@ -1165,11 +1196,31 @@ mod tests {
             assert!(started.elapsed().as_secs() < 10, "the analysis waited behind the compile threads");
             std::thread::yield_now();
         }
-        assert_eq!(found.get().as_deref(), Some("gpu.analyze-0"));
+        assert!(found.get().as_deref().is_some_and(|name| name.starts_with("gpu.analyze-")), "{:?}", found.get());
         busy.iter().for_each(|_| go.send(()).unwrap());
         for b in &busy {
             b.get();
         }
+    }
+
+    #[test]
+    fn a_burst_of_analyses_runs_side_by_side_on_the_lanes_threads() {
+        set_analysis_threads(3);
+        let _ = pool_of(Lane::Analysis);
+        set_analysis_threads(3);
+        let met = Arc::new(std::sync::Barrier::new(3));
+        let found: Vec<_> = (0..3)
+            .map(|_| {
+                let met = met.clone();
+                Pending::make_on(true, Lane::Analysis, Need::Bound, move || met.wait())
+            })
+            .collect();
+        let started = Instant::now();
+        while found.iter().any(|f| f.try_get().is_none()) {
+            assert!(started.elapsed().as_secs() < 10, "the analyses ran one after another");
+            std::thread::yield_now();
+        }
+        set_analysis_threads(0);
     }
 
     #[test]
