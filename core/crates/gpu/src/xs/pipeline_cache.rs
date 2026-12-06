@@ -144,7 +144,7 @@ pub fn store_refusal(key: &[u8; 16]) {
 /// The kept pipelines a warm-up gave the driver under one executable name (`CachedPSO`), by key, which names the adapter
 /// and driver: NVIDIA's driver keeps what it makes of a compiled form in a cache of its own for each executable name, so
 /// a read-back counts only under the name it ran under. One file in the cache's folder for each name, its keys appended
-/// 16 bytes at a time; a torn last key is left out.
+/// 16 bytes at a time; a torn last key is cut off as the file is read, so the keys after it line up.
 pub struct ReadBacks {
     keys: Mutex<std::collections::HashSet<[u8; 16]>>,
     file: Option<PathBuf>,
@@ -161,8 +161,14 @@ impl ReadBacks {
             .clone()
             .map(|f| f.join(format!("read-back-{}.xrb", md5(name.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())));
         let bytes = file.as_ref().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
-        let keys = bytes.as_chunks::<16>().0.iter().copied().collect();
-        ReadBacks { keys: Mutex::new(keys), file }
+        let (whole, torn) = bytes.as_chunks::<16>();
+        if !torn.is_empty()
+            && let Some(f) = &file
+            && std::fs::write(f, whole.as_flattened()).is_err()
+        {
+            STATS.unwritten.fetch_add(1, Ordering::Relaxed);
+        }
+        ReadBacks { keys: Mutex::new(whole.iter().copied().collect()), file }
     }
 
     pub fn has(&self, key: &[u8; 16]) -> bool {
@@ -267,6 +273,9 @@ mod tests {
         std::fs::write(&file, [&a[..], &b[..7]].concat()).unwrap();
         let torn = ReadBacks::under("xsemu-core.exe");
         assert!(torn.has(&a) && !torn.has(&b));
+        torn.mark(&b);
+        let after = ReadBacks::under("xsemu-core.exe");
+        assert!(after.has(&a) && after.has(&b), "a key marked after a torn one reads back whole");
         set_folder(None, &[]).unwrap();
         let off = ReadBacks::under("xsemu-core.exe");
         off.mark(&b);
