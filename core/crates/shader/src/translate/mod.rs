@@ -1906,6 +1906,18 @@ pub fn access_census(native: &NativeProgram, known: &Known) -> String {
     for (k, n) in counts {
         out += &format!("{n:5} {k}\n");
     }
+    for (p, w) in &known.buffer_word3 {
+        let uses = placed.values().filter(|q| *q == p).count();
+        out += &format!(
+            "  place {}+{} oob {} format {} dst {:03x} run {} uses {uses}\n",
+            p.param,
+            p.offset,
+            w >> 28 & 3,
+            w >> 12 & 0x7f,
+            w & 0xfff,
+            known.buffer_runs.iter().any(|(q, _)| q == p)
+        );
+    }
     out
 }
 
