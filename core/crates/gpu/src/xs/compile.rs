@@ -6,12 +6,13 @@
 //!
 //! The pool has `gpu.compile_threads` threads, live: 0 is the PC's hardware threads less [`RESERVE`]. It runs the job
 //! a draw or dispatch is blocked on first, then the ones a skipped draw bound, then the ones a creation call made
-//! ahead, each kind first come first served. Under `gpu.analysis_lane` (on by default) the analysis a bind waits on
+//! ahead; within each kind, the one a draw or dispatch was last skipped for most recently first (to the second), so the
+//! pipelines the frame on screen keeps skipping go before ones bound once while loading, then first come first served. Under `gpu.analysis_lane` (on by default) the analysis a bind waits on
 //! before it can ask for a build (where a program reads its V#s) runs on one `gpu.analyze` thread of its own, in the
 //! same order, so it never queues behind a driver compile. Plain Rust.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -133,11 +134,13 @@ struct Slot<T> {
     /// The most its job has been needed, as a [`Need`]: what it was submitted with, raised by [`Pending::try_get`]
     /// and [`Pending::get`] while it waits.
     need: AtomicU8,
+    /// When a draw or dispatch was last skipped for it, as [`now_s`]; 0 before any was. The pool's queue reads it.
+    wanted: Arc<AtomicU32>,
 }
 
 impl<T> Slot<T> {
     fn new(value: OnceLock<T>, lane: Lane, need: Need) -> Self {
-        Slot { value, lane, then: Mutex::new(Vec::new()), need: AtomicU8::new(need as u8) }
+        Slot { value, lane, then: Mutex::new(Vec::new()), need: AtomicU8::new(need as u8), wanted: Arc::default() }
     }
 
     /// The job's name in the pool's queue.
@@ -195,7 +198,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
             })
         };
         match pool_of(lane) {
-            Some(pool) => pool.submit(slot.id(), need, dxil >= LARGE_DXIL, job),
+            Some(pool) => pool.submit(slot.id(), need, dxil >= LARGE_DXIL, slot.wanted.clone(), job),
             None => job(),
         }
         Pending(slot)
@@ -213,11 +216,15 @@ impl<T: Send + Sync + 'static> Pending<T> {
         v
     }
 
-    /// The value once it's made, without waiting. While it isn't, its job goes ahead of the ones made ahead: a draw
-    /// or dispatch bound it.
+    /// The value once it's made, without waiting. While it isn't, its job goes ahead of the ones made ahead, and ahead
+    /// of the ones no draw or dispatch was skipped for since: a draw or dispatch bound it now.
     pub fn try_get(&self) -> Option<&T> {
         let value = self.0.value.get();
         if value.is_none() {
+            let now = now_s();
+            if self.0.wanted.load(Ordering::Relaxed) != now {
+                self.0.wanted.store(now, Ordering::Relaxed);
+            }
             self.need(Need::Bound);
         }
         value
@@ -247,6 +254,23 @@ impl<T: Send + Sync + 'static> Pending<T> {
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// Whole seconds since the first call, from 1.
+fn now_s() -> u32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs() as u32 + 1
+}
+
+/// A job waiting for a thread.
+struct Queued {
+    /// Its slot's id.
+    id: usize,
+    /// Whether its driver compile is large.
+    large: bool,
+    /// Its slot's [`Slot::wanted`].
+    wanted: Arc<AtomicU32>,
+    job: Job,
+}
+
 /// The compile threads and the jobs waiting for one.
 struct Pool {
     /// Its threads' name, before each one's number.
@@ -261,9 +285,8 @@ struct Pool {
 
 #[derive(Default)]
 struct Queue {
-    /// The jobs waiting, each with its slot's id and whether its driver compile is large, by [`Need`], each first come
-    /// first served.
-    jobs: [VecDeque<(usize, bool, Job)>; 3],
+    /// The jobs waiting by [`Need`], each in the order they came.
+    jobs: [VecDeque<Queued>; 3],
     /// Threads running the pool, and how many should: one past it stops after its job.
     threads: usize,
     target: usize,
@@ -272,15 +295,28 @@ struct Queue {
 }
 
 impl Queue {
-    /// The most needed job that may start, and whether it is large: a large one only when `large_may_start`, else the
-    /// queue's large jobs stay where they are and the next job behind them that isn't large is taken. The most needed
-    /// large job comes first among them, so a draw waiting on one gets it next.
+    /// The most needed job that may start, and whether it is large; among those needed as much, the one wanted most
+    /// recently ([`Slot::wanted`]), then the first to come. A large one starts only when `large_may_start`, else the
+    /// queue's large jobs stay where they are and the first pick among the rest is taken; `large_may_start` is asked
+    /// only when a large job is the pick, so a draw waiting on one gets it as soon as memory holds it.
     fn next(&mut self, mut large_may_start: impl FnMut() -> bool) -> Option<(Job, bool)> {
         let mut asked = None;
         let mut may = || *asked.get_or_insert_with(&mut large_may_start);
         for jobs in self.jobs.iter_mut().rev() {
-            if let Some(i) = jobs.iter().position(|(_, large, _)| !*large || may()) {
-                return jobs.remove(i).map(|(_, large, job)| (job, large));
+            let pick = |only_small: bool| {
+                let mut best: Option<(usize, u32)> = None;
+                for (i, q) in jobs.iter().enumerate() {
+                    let wanted = q.wanted.load(Ordering::Relaxed);
+                    if !(only_small && q.large) && best.is_none_or(|(_, w)| wanted > w) {
+                        best = Some((i, wanted));
+                    }
+                }
+                best.map(|(i, _)| i)
+            };
+            let Some(i) = pick(false) else { continue };
+            let i = if !jobs[i].large || may() { Some(i) } else { pick(true) };
+            if let Some(q) = i.and_then(|i| jobs.remove(i)) {
+                return Some((q.job, q.large));
             }
         }
         None
@@ -288,7 +324,7 @@ impl Queue {
 
     /// How many large jobs wait.
     fn large(&self) -> usize {
-        self.jobs.iter().flatten().filter(|(_, large, _)| *large).count()
+        self.jobs.iter().flatten().filter(|q| q.large).count()
     }
 }
 
@@ -301,8 +337,8 @@ impl Pool {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn submit(&self, id: usize, need: Need, large: bool, job: Job) {
-        self.lock().jobs[need as usize].push_back((id, large, job));
+    fn submit(&self, id: usize, need: Need, large: bool, wanted: Arc<AtomicU32>, job: Job) {
+        self.lock().jobs[need as usize].push_back(Queued { id, large, wanted, job });
         self.ready.notify_one();
     }
 
@@ -312,7 +348,7 @@ impl Pool {
         let mut q = self.lock();
         let (lower, higher) = q.jobs.split_at_mut(need as usize);
         for jobs in lower {
-            if let Some(i) = jobs.iter().position(|(j, ..)| *j == id)
+            if let Some(i) = jobs.iter().position(|q| q.id == id)
                 && let Some(job) = jobs.remove(i)
             {
                 higher[0].push_back(job);
@@ -778,6 +814,77 @@ mod tests {
         }
     }
 
+    fn queued(id: usize, large: bool, wanted: u32, job: Job) -> Queued {
+        Queued { id, large, wanted: Arc::new(AtomicU32::new(wanted)), job }
+    }
+
+    #[test]
+    fn among_jobs_needed_as_much_the_one_wanted_most_recently_runs_first_then_the_first_to_come() {
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let job = |name: &'static str| -> Job {
+            let ran = ran.clone();
+            Box::new(move || ran.lock().unwrap().push(name))
+        };
+        let mut q = Queue::default();
+        q.jobs[Need::Bound as usize].push_back(queued(1, false, 3, job("bound while loading")));
+        q.jobs[Need::Bound as usize].push_back(queued(2, false, 9, job("skipped now")));
+        q.jobs[Need::Bound as usize].push_back(queued(3, false, 0, job("never skipped")));
+        q.jobs[Need::Bound as usize].push_back(queued(4, false, 9, job("skipped now, later")));
+        q.jobs[Need::Ahead as usize].push_back(queued(5, false, 0, job("ahead")));
+        q.jobs[Need::Blocking as usize].push_back(queued(6, false, 0, job("blocking")));
+        while let Some((job, _)) = q.next(|| true) {
+            job();
+        }
+        assert_eq!(
+            *ran.lock().unwrap(),
+            ["blocking", "skipped now", "skipped now, later", "bound while loading", "never skipped", "ahead"]
+        );
+    }
+
+    #[test]
+    fn a_large_job_wanted_now_waits_for_memory_at_the_front_while_the_small_ones_wanted_most_recently_run() {
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let job = |name: &'static str| -> Job {
+            let ran = ran.clone();
+            Box::new(move || ran.lock().unwrap().push(name))
+        };
+        let mut q = Queue::default();
+        q.jobs[Need::Bound as usize].push_back(queued(1, false, 2, job("small, stale")));
+        q.jobs[Need::Bound as usize].push_back(queued(2, true, 9, job("large, now")));
+        q.jobs[Need::Bound as usize].push_back(queued(3, false, 8, job("small, recent")));
+        let (job, large) = q.next(|| false).expect("a small one");
+        assert!(!large);
+        job();
+        let (job, large) = q.next(|| true).expect("room now");
+        assert!(large);
+        job();
+        assert_eq!(*ran.lock().unwrap(), ["small, recent", "large, now"]);
+        let mut asked = false;
+        let (job, _) = q
+            .next(|| {
+                asked = true;
+                true
+            })
+            .expect("the last");
+        job();
+        assert!(!asked, "memory is asked only for a large pick");
+    }
+
+    #[test]
+    fn a_skipped_bind_marks_its_job_wanted_now() {
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let made = Pending::make_with(true, Need::Ahead, move || gate.lock().unwrap().recv().unwrap());
+        assert_eq!(made.0.wanted.load(Ordering::Relaxed), 0, "nothing skipped for it yet");
+        assert_eq!(made.try_get(), None);
+        let wanted = made.0.wanted.load(Ordering::Relaxed);
+        assert!(wanted >= 1 && wanted <= now_s(), "{wanted}");
+        go.send(()).unwrap();
+        while made.try_get().is_none() {
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn a_large_job_held_for_memory_stays_queued_and_the_threads_take_the_jobs_behind_it() {
         let ran = Arc::new(Mutex::new(Vec::new()));
@@ -786,10 +893,10 @@ mod tests {
             Box::new(move || ran.lock().unwrap().push(name))
         };
         let mut q = Queue::default();
-        q.jobs[Need::Ahead as usize].push_back((1, true, job("large ahead")));
-        q.jobs[Need::Bound as usize].push_back((2, true, job("large bound")));
-        q.jobs[Need::Ahead as usize].push_back((3, false, job("small ahead")));
-        q.jobs[Need::Bound as usize].push_back((4, false, job("small bound")));
+        q.jobs[Need::Ahead as usize].push_back(queued(1, true, 0, job("large ahead")));
+        q.jobs[Need::Bound as usize].push_back(queued(2, true, 0, job("large bound")));
+        q.jobs[Need::Ahead as usize].push_back(queued(3, false, 0, job("small ahead")));
+        q.jobs[Need::Bound as usize].push_back(queued(4, false, 0, job("small bound")));
         let asked = std::cell::Cell::new(0);
         let no_room = || {
             asked.set(asked.get() + 1);
@@ -925,7 +1032,7 @@ mod tests {
         let ran = Arc::new(Mutex::new(Vec::new()));
         for id in 1..=3 {
             let ran = ran.clone();
-            pool.submit(id, Need::Ahead, false, Box::new(move || ran.lock().unwrap().push(id)));
+            pool.submit(id, Need::Ahead, false, Arc::default(), Box::new(move || ran.lock().unwrap().push(id)));
         }
         pool.promote(3, Need::Bound);
         pool.promote(9, Need::Bound);
@@ -940,7 +1047,7 @@ mod tests {
         let needs = [(1, Need::Ahead), (2, Need::Bound), (3, Need::Ahead), (4, Need::Bound), (5, Need::Ahead), (6, Need::Blocking)];
         for (id, need) in needs {
             let ran = ran.clone();
-            pool.submit(id, need, false, Box::new(move || ran.lock().unwrap().push(id)));
+            pool.submit(id, need, false, Arc::default(), Box::new(move || ran.lock().unwrap().push(id)));
         }
         pool.promote(5, Need::Bound);
         pool.promote(4, Need::Blocking);
@@ -962,6 +1069,7 @@ mod tests {
                 id,
                 Need::Ahead,
                 false,
+                Arc::default(),
                 Box::new(move || {
                     gate.lock().unwrap().recv().unwrap();
                     done.send(()).unwrap();
