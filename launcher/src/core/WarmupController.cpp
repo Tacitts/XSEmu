@@ -98,7 +98,7 @@ QString WarmupController::checkStart(const Game& forGame) const
         return QStringLiteral("No runner is installed. Pick and install one on the Runners page.");
     const RunnerSpec& spec = *chosen;
     if (spec.speaksCoreProtocol() && !m_settings.xsemuWarmup())
-        return QStringLiteral("The XSEmu Core warm-up is turned off in this build.");
+        return QStringLiteral("The XSEmu Core warm-up is turned off in Settings.");
     if (!m_gate.isFree())
         return m_gate.blockedReason(ProcessGate::Action::StartWarmup);
     if (const ProcessGate::External other = m_gate.external(); other.busy())

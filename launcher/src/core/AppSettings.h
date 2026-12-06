@@ -252,9 +252,9 @@ public:
     void setGameOverride(const QString& titleId, const QString& key, const QVariant& value);
     void clearGameOverride(const QString& titleId, const QString& key);
 
-    // XSEmu's own warm-up (XSEmu.exe warm-up): off, with no control to turn it on, because the current
-    // XSEmu build exits from it without building anything. Off hides it everywhere: Warm-up page, Game
-    // details, the warm-up prompt before Play and the shader-state badges. Runner pre-caches are not affected.
+    // XSEmu Core's own warm-up (xsemu-core warm-up): on by default, turned off with Settings > Shaders >
+    // Offer a warm-up at Play. Off hides it everywhere: Warm-up page, Game details, the warm-up prompt
+    // before Play and the shader-state badges. Runner pre-caches are not affected.
     bool xsemuWarmup() const;
     void setXsemuWarmup(bool on);
 

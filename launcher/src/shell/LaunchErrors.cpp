@@ -386,6 +386,8 @@ bool LaunchErrors::shadersCold(Services& s, const Game& game)
     const RunnerSpec* runner = s.emulator.runnerFor(game);
     if (!runner || !runner->speaksCoreProtocol())
         return false; // a runner keeps its own cache; its pre-cache is optional
+    if (!s.settings.xsemuWarmup())
+        return false;
     // XSEmu Core builds what the game's runs recorded: cold while its last check found some no warm-up built
     if (const std::optional<qint64> unwarmed = s.warmup.unwarmed(game.titleId()))
         return *unwarmed > 0;
