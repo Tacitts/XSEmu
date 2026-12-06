@@ -964,7 +964,7 @@ fn stream_pipeline(
     let words = graphics::host_stream(g, root.as_raw() as u64, &at, gs);
     let host: ID3D12Device2 = device.cast().map_err(|e| (e.code().0, "the host has no pipeline-state streams".to_string()))?;
     let dxil: usize = shaders.iter().map(|(_, d)| d.len()).sum();
-    with_kept(&key, &key, dxil, |kept| {
+    with_kept(&key, &key, dxil, compile::memory_ample, |kept| {
         let mut words = words.clone();
         if let Some(blob) = kept {
             words.extend([CACHED_PSO, blob.as_ptr() as u64, blob.len() as u64]);
@@ -1028,7 +1028,7 @@ fn compute_pipeline(
     refusal: &[u8; 16],
 ) -> windows::core::Result<ID3D12PipelineState> {
     let key = compute_key(dxil);
-    with_kept(&key, refusal, dxil.len(), |kept| {
+    with_kept(&key, refusal, dxil.len(), compile::memory_ample, |kept| {
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             // SAFETY: a bitwise copy of the interface pointer without AddRef, used while `root` is alive and never dropped.
             pRootSignature: unsafe { std::mem::transmute_copy(root) },
@@ -1081,12 +1081,13 @@ impl Drop for Gate {
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
 /// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
 /// a kept one). A pipeline compiled here is kept under `key`. One the driver gave up compiling while the PC had memory
-/// to spare ([`compile::memory_ample`]) is kept as a refusal under `refusal`, which answers the next compile with that
-/// key, when no compiled form is kept, without asking the driver.
+/// to spare (`ample`, [`compile::memory_ample`] outside tests) is kept as a refusal under `refusal`, which answers the
+/// next compile with that key, when no compiled form is kept, without asking the driver.
 fn with_kept(
     key: &[u8; 16],
     refusal: &[u8; 16],
     dxil: usize,
+    ample: fn() -> bool,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -1111,7 +1112,7 @@ fn with_kept(
     // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
     let _admitted = turned_down.then(|| Gate::admit(dxil));
     let made = create(None).inspect_err(|e| {
-        if e.code().0 == E_OUTOFMEMORY && compile::memory_ample() {
+        if e.code().0 == E_OUTOFMEMORY && ample() {
             pipeline_cache::store_refusal(refusal);
         }
     })?;
@@ -1919,12 +1920,12 @@ mod tests {
             Err(windows::core::Error::from_hresult(windows::core::HRESULT(hr)))
         };
         for placed in [&b"samplers placed one way"[..], b"samplers placed another way"] {
-            let e = with_kept(&pipeline_cache::key(&[placed]), &gave_up, 1, |_| refuse(E_OUTOFMEMORY)).unwrap_err();
+            let e = with_kept(&pipeline_cache::key(&[placed]), &gave_up, 1, || true, |_| refuse(E_OUTOFMEMORY)).unwrap_err();
             assert_eq!(e.code().0, E_OUTOFMEMORY);
         }
         assert_eq!(calls.get(), 1, "the second compile, its DXIL another run's, is answered by the kept refusal");
         for _ in 0..2 {
-            assert!(with_kept(&refused_otherwise, &refused_otherwise, 1, |_| refuse(E_INVALIDARG)).is_err());
+            assert!(with_kept(&refused_otherwise, &refused_otherwise, 1, || true, |_| refuse(E_INVALIDARG)).is_err());
         }
         assert_eq!(calls.get(), 3, "only a compile the driver gave up on is kept as a refusal");
         let native = xsemu_shader::container::NativeProgram {
@@ -1939,12 +1940,17 @@ mod tests {
             code: vec![0xbf81_0000],
         };
         let under = |build: &str| refusal_key(&xsemu_shader::cache::key_built(build, &native, None, &[], &Known::default()));
-        assert!(with_kept(&under("an older build"), &under("an older build"), 1, |_| refuse(E_OUTOFMEMORY)).is_err());
-        assert!(with_kept(&under("a newer build"), &under("a newer build"), 1, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert!(with_kept(&under("an older build"), &under("an older build"), 1, || true, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert!(with_kept(&under("a newer build"), &under("a newer build"), 1, || true, |_| refuse(E_OUTOFMEMORY)).is_err());
         assert_eq!(calls.get(), 5, "a refusal kept under one translator build doesn't answer another's compile");
+        let short = pipeline_cache::key(&[b"refused while memory was short"]);
+        for _ in 0..2 {
+            assert!(with_kept(&short, &short, 1, || false, |_| refuse(E_OUTOFMEMORY)).is_err());
+        }
+        assert_eq!(calls.get(), 7, "a refusal while the PC was short of memory isn't kept");
         pipeline_cache::set_folder(None, &[]).unwrap();
-        assert!(with_kept(&gave_up, &gave_up, 1, |_| refuse(E_OUTOFMEMORY)).is_err());
-        assert_eq!(calls.get(), 6, "with nothing kept, the driver is asked");
+        assert!(with_kept(&gave_up, &gave_up, 1, || true, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert_eq!(calls.get(), 8, "with nothing kept, the driver is asked");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
