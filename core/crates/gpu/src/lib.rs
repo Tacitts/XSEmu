@@ -276,6 +276,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.wait_feeding_passes",
+        group: "GPU",
+        label: "Passes that make the shown frame wait for their pipeline",
+        help: "With gpu.skip_compiling on, a draw whose render target the title presents, or that makes a texture such a pass reads, and a dispatch that binds one, waits for its pipeline (up to gpu.wait_limit_ms), its compile first, instead of being skipped. What feeds the present is found backwards a frame at a time from the presented planes, up to 8 passes back and 256 textures besides the newest 64 planes, each logged once. A pass's textures are read by the bind's analysis, so this needs gpu.specialize_buffers (on by default). Off, only draws into a presented plane wait.",
+        kind: Kind::Bool { default: true },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.skip_compiling",
         group: "GPU",
         label: "Skip draws while pipelines compile",

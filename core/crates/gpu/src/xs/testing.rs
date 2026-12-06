@@ -588,14 +588,18 @@ mod resources {
         let pso = PipelineState::pending_for_tests(device, host, false);
         let skipped = STATS.skipped.load(Ordering::Relaxed);
         let started = std::time::Instant::now();
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(COMPILING));
+        assert_eq!(pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0), Some(COMPILING));
         assert!(started.elapsed() < Duration::from_secs(5), "not waited for");
         assert!(STATS.skipped.load(Ordering::Relaxed) > skipped, "counted");
         go.send(()).unwrap();
-        while pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0) == Some(COMPILING) {
+        while pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0) == Some(COMPILING) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(E_FAIL), "the host's answer once compiled");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer once compiled"
+        );
     }
 
     /// A small dispatch's pipeline still compiling is waited for, not skipped, under `gpu.skip_compiling`: the bind gives
@@ -623,7 +627,11 @@ mod resources {
             go.send(()).unwrap();
         })
         .unwrap();
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer, waited for"
+        );
         release.join().unwrap();
     }
 
@@ -652,7 +660,11 @@ mod resources {
             go.send(()).unwrap();
         })
         .unwrap();
-        assert_eq!(pso.bind(&|_, _| Known::default(), true).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(true)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer, waited for"
+        );
         release.join().unwrap();
     }
 
