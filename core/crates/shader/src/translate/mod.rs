@@ -802,7 +802,7 @@ pub const EXCHANGE_DWORDS: u32 = 8;
 /// group is one console wave, so the two host waves are the whole host group and, holding the same scalar state, meet
 /// at every group barrier an exchange puts in; its cross-half operations are ones an exchange makes exact; and its LDS
 /// leaves the exchange's dwords room in the host's.
-fn exchanges(program: &Program, io: &crate::container::native::ComputeIo, lds_bytes: u32) -> bool {
+pub fn exchanges(program: &Program, io: &crate::container::native::ComputeIo, lds_bytes: u32) -> bool {
     program.wave == Wave::W64
         && group_threads(io).is_ok_and(|t| t <= 64)
         && lds_bytes.div_ceil(4) + EXCHANGE_DWORDS <= lds::HOST_BYTES / 4
