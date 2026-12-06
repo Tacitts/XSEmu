@@ -595,7 +595,7 @@ QStringList DevLever::states()
         QStringLiteral("warmup-failed"), QStringLiteral("warmup-finished"), QStringLiteral("warmup-blocked"),
         QStringLiteral("warmup-cancelled"), QStringLiteral("warmup-stopped"), QStringLiteral("warmup-off"), QStringLiteral("details-warmup-off"),
         QStringLiteral("settings"), QStringLiteral("settings-network"), QStringLiteral("settings-shaders"), QStringLiteral("settings-run-profile"),
-        QStringLiteral("settings-shaders-clear"), QStringLiteral("settings-overlay"), QStringLiteral("settings-folders"),
+        QStringLiteral("settings-shaders-clear"), QStringLiteral("settings-shaders-warmup-off"), QStringLiteral("settings-overlay"), QStringLiteral("settings-folders"),
         QStringLiteral("settings-input"), QStringLiteral("settings-graphics"), QStringLiteral("settings-logs"),
         QStringLiteral("settings-runners-folder"),
         QStringLiteral("settings-about"), QStringLiteral("settings-updates"),
@@ -753,7 +753,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
     s.settings.setTheme(o.theme == QLatin1String("dark") ? AppSettings::ThemeMode::Dark : AppSettings::ThemeMode::Light);
     s.settings.setDefaultDeviceType(QStringLiteral("lockhart"));
     s.settings.setOffline(true);
-    // the design states show XSEmu's warm-up; the -warmup-off states show it turned off, as the build ships
+    // the design states show XSEmu's warm-up; the -warmup-off states show it turned off in Settings
     s.settings.setXsemuWarmup(!o.state.endsWith(QLatin1String("warmup-off")));
     const bool firstLaunch = o.state.startsWith(QLatin1String("first-launch"));
     s.settings.setArtLookups(false); // until the fixtures' art is seeded, so no lookup races it

@@ -6,7 +6,7 @@
 //! the queue then takes the list's segments as a stream, holding its later work until the list
 //! closes, and each kickoff sends the part recorded so far.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
@@ -645,6 +645,12 @@ impl Recorder {
     /// T# at `images`, as the root arguments stand.
     fn diag_images(&self, compute: bool, layout: &[RootParam], images: &[(u32, i64)]) -> Vec<u64> {
         let _scope = owner_scope(Owner::Telemetry);
+        self.image_addresses(compute, layout, images)
+    }
+
+    /// The title address of each texture a program of layout `layout` reads through a T# at `images`, as the root
+    /// arguments stand.
+    fn image_addresses(&self, compute: bool, layout: &[RootParam], images: &[(u32, i64)]) -> Vec<u64> {
         let r = self.lock();
         let args = if compute { &r.roots.compute } else { &r.roots.graphics };
         let bindless = &self.device.inner.bindless;
@@ -781,16 +787,30 @@ impl Recorder {
         let (runs, words) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let (diag, diag_buffers) = (super::frame_diag::wants_buffers(pso.programs_named().iter().map(|p| p.id)), RefCell::new(Vec::new()));
         let diag_images = RefCell::new(Vec::new());
-        let (programs, host) = pso.bind(
+        let (must, feeding) = (Cell::new(false), Cell::new(None));
+        let images = RefCell::new(Vec::new());
+        let bound = pso.bind(
             &|layout, found| {
                 if diag {
                     diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
                     diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
                 }
+                if super::feeds::backwards() && super::feeds::any() {
+                    let mut images = images.borrow_mut();
+                    images.extend(self.image_addresses(true, layout, &found.images));
+                    if let Some(d) = super::feeds::nearest(images.iter().copied()) {
+                        feeding.set(Some(d));
+                        must.set(true);
+                    }
+                }
                 self.known(true, pso, layout, found, &runs, &words)
             },
-            false,
-        )?;
+            &must,
+        );
+        if let Some(d) = feeding.get() {
+            super::feeds::wrote(d, &images.borrow(), pso.programs_named());
+        }
+        let (programs, host) = bound?;
         let Programs::Compute { program, threads } = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a graphics pipeline".into()));
         };
@@ -851,11 +871,13 @@ impl Recorder {
     /// first vertex `first_vertex`, and the draw state the segment doesn't have yet. A `mesh` draw (a mesh dispatch)
     /// takes a pipeline with a mesh program, any other draw one without.
     /// Whether a draw (`graphics`) or dispatch recorded now could run its calls ([`PipelineState::may_issue`]); true on a
-    /// closed list or with no pipeline, whose calls the binds refuse themselves.
+    /// closed list or with no pipeline, whose calls the binds refuse themselves. A draw into what feeds the present waits
+    /// for its pipeline, and so may any dispatch while something feeds it, its T# reads being known only at its bind.
     pub fn may_issue(&self, graphics: bool) -> bool {
         let r = self.lock();
         let Some(pipeline) = r.pipeline.as_ref().filter(|_| r.current.is_some()) else { return true };
-        pipeline.inner.may_issue(graphics && r.draw.presents)
+        let must = if graphics { r.draw.feeds.is_some() } else { super::feeds::backwards() && super::feeds::any() };
+        pipeline.inner.may_issue(must)
     }
 
     pub fn draw(
@@ -878,12 +900,12 @@ impl Recorder {
         mesh: bool,
         issue: impl FnOnce(&ID3D12GraphicsCommandList),
     ) -> Result<(), (Hresult, String)> {
-        let (pipeline, presents) = {
+        let (pipeline, feeds) = {
             let r = self.lock();
             if r.current.is_none() {
                 return Ok(());
             }
-            (r.pipeline.clone(), r.draw.presents)
+            (r.pipeline.clone(), r.draw.feeds)
         };
         let Some(pipeline) = pipeline else { return Err((E_INVALIDARG, "no pipeline is set".into())) };
         let _scope = owner_scope(Owner::GpuObjects);
@@ -891,16 +913,24 @@ impl Recorder {
         let diag = super::frame_diag::wants_buffers(pipeline.inner.programs_named().iter().map(|p| p.id));
         let diag_buffers = RefCell::new(Vec::new());
         let diag_images = RefCell::new(Vec::new());
-        let (programs, host) = pipeline.inner.bind(
+        let images = RefCell::new(Vec::new());
+        let bound = pipeline.inner.bind(
             &|layout, found| {
                 if diag {
                     diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
                     diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
                 }
+                if feeds.is_some() && super::feeds::backwards() {
+                    images.borrow_mut().extend(self.image_addresses(false, layout, &found.images));
+                }
                 self.known(false, &pipeline.inner, layout, found, &runs, &words)
             },
-            presents,
-        )?;
+            &Cell::new(feeds.is_some()),
+        );
+        if let Some(d) = feeds {
+            super::feeds::wrote(d, &images.borrow(), pipeline.inner.programs_named());
+        }
+        let (programs, host) = bound?;
         let Programs::Graphics(stages) = programs else {
             return Err((E_INVALIDARG, "the pipeline set is a compute pipeline".into()));
         };

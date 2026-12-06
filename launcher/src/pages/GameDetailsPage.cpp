@@ -677,7 +677,7 @@ void GameDetailsPage::setGame(const Game& game)
     m_game = game;
     m_runsWith->setGame(game);
     refresh();
-    if (!m_s.warmup.unwarmed(game.titleId()) && !m_s.emulator.isActive())
+    if (!m_s.warmup.unwarmed(game.titleId()) && !m_s.warmup.asked(game.titleId()) && !m_s.emulator.isActive())
         m_s.warmup.check(game);
 }
 

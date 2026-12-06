@@ -14,6 +14,7 @@
 //! pipeline. A title makes its whole library of pipelines at start and binds a few of them, so the rest never cost a
 //! translation, a compile or the driver's memory. Off, a creation call builds the pipeline as it always did.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -425,15 +426,18 @@ impl PipelineState {
 
     /// What a draw or dispatch binds: the programs and the host pipeline, built the first time it is asked for under
     /// `gpu.lazy_pipelines`. `Err` when it was refused; while it is built or compiled, `Err` with
-    /// [`compile::COMPILING`], counted, under [`compile::skips`], else, or when the bind `must` have it (a draw into a
-    /// presented plane) or the pipeline [`waits`](PipelineState::waits) (a small dispatch), it waits.
+    /// [`compile::COMPILING`], counted, under [`compile::skips`], else, or when the bind `must` have it (a draw or dispatch
+    /// writing what feeds the present, [`super::feeds`], which `read` may find and set) or the pipeline
+    /// [`waits`](PipelineState::waits) (a small dispatch), it waits.
     ///
     /// Under `gpu.specialize_buffers`, `read` gives what the bind reads for a program of its root layout whose V#s are
     /// read at those places and whose images make those pairs, and the pipeline is built for those words and whether the
     /// pairs are apart; a bind of a shape past [`VARIANTS`], or that reads nothing, takes the build that reads each V#
     /// and checks each pair as it runs.
-    pub fn bind(&self, read: &Reads, must: bool) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
-        let must = must || self.waits;
+    pub fn bind(&self, read: &Reads, must: &Cell<bool>) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
+        if self.waits {
+            must.set(true);
+        }
         let first = !self.bound_once.swap(true, Ordering::Relaxed);
         if first {
             STATS.bound.fetch_add(1, Ordering::Relaxed);
@@ -456,8 +460,8 @@ impl PipelineState {
             Some(shape) => self.variant(shape),
             None => self.generic(),
         };
-        let built = ready(built, Waits::Translation, must)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
-        let host = ready(&built.host, Waits::Compile, must)?
+        let built = ready(built, Waits::Translation, must.get())?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
+        let host = ready(&built.host, Waits::Compile, must.get())?
             .as_ref()
             .map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
         Ok((&built.programs, host))
@@ -481,11 +485,11 @@ impl PipelineState {
     /// What a bind reads for each of the pipeline's programs, under `gpu.specialize_buffers`; `None` where it reads no
     /// V# word and finds no images apart, or traces rays while `gpu.raytracing` is off. `Err` with [`compile::COMPILING`] while the places are found,
     /// as [`ready`] says.
-    fn shape(&self, read: &Reads, must: bool) -> Result<Option<Shape>, Refusal> {
+    fn shape(&self, read: &Reads, must: &Cell<bool>) -> Result<Option<Shape>, Refusal> {
         let Some(recipe) = self.recipe.as_ref().filter(|_| self.specialize) else { return Ok(None) };
         let mut shape = Vec::new();
         for s in recipe.programs() {
-            let found = ready(s.places(), Waits::Analysis, must)?;
+            let found = ready(s.places(), Waits::Analysis, must.get())?;
             if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
@@ -627,11 +631,15 @@ enum Waits {
 }
 
 /// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made,
-/// saying what it `waits` for and whether that job is still queued; else, or when the bind `must` have it (a small
-/// dispatch, [`compile::waits_for_dispatch`]), once it is made, its job going first.
+/// saying what it `waits` for and whether that job is still queued; else once it is made. When the bind `must` have it (a
+/// small dispatch, [`compile::waits_for_dispatch`], or a draw into a presented plane), it waits for it, its job going
+/// first, up to [`compile::wait_limit`], and is skipped as any other once a wait for it ran out.
 fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: bool) -> Result<&T, Refusal> {
-    if !compile::skips() || must {
+    if !compile::skips() {
         return Ok(pending.get());
+    }
+    if must && let Some(v) = pending.get_within(compile::wait_limit()) {
+        return Ok(v);
     }
     pending.try_get().ok_or_else(|| {
         STATS.skipped.fetch_add(1, Ordering::Relaxed);
@@ -645,7 +653,8 @@ fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits, must: boo
             (_, Progress::MemoryGate) => "compiling: driver compile held by the memory gate",
             (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
         };
-        (compile::COMPILING, why.to_string())
+        let why = if must { format!("{why}, a wait for it given up") } else { why.to_string() };
+        (compile::COMPILING, why)
     })
 }
 

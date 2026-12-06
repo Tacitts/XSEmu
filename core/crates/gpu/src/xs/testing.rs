@@ -588,14 +588,18 @@ mod resources {
         let pso = PipelineState::pending_for_tests(device, host, false);
         let skipped = STATS.skipped.load(Ordering::Relaxed);
         let started = std::time::Instant::now();
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(COMPILING));
+        assert_eq!(pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0), Some(COMPILING));
         assert!(started.elapsed() < Duration::from_secs(5), "not waited for");
         assert!(STATS.skipped.load(Ordering::Relaxed) > skipped, "counted");
         go.send(()).unwrap();
-        while pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0) == Some(COMPILING) {
+        while pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0) == Some(COMPILING) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(E_FAIL), "the host's answer once compiled");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer once compiled"
+        );
     }
 
     /// An indirect call's gathers are left out while its pipeline compiles and its bind would skip it, kept where the bind
@@ -621,7 +625,9 @@ mod resources {
         assert!(pso.may_issue(true), "a bind that waits runs it");
         go.send(()).unwrap();
         let done = std::time::Instant::now();
-        while pso.bind(&|_, _| xsemu_shader::translate::Known::default(), true).is_ok() && done.elapsed() < Duration::from_secs(5) {}
+        while pso.bind(&|_, _| xsemu_shader::translate::Known::default(), &std::cell::Cell::new(true)).is_ok()
+            && done.elapsed() < Duration::from_secs(5)
+        {}
         assert!(!pso.may_issue(false), "a failed compile runs nothing");
         let waits = PipelineState::pending_for_tests(device, Pending::make_with(true, Need::Ahead, || Err((E_FAIL, String::new()))), true);
         assert!(waits.may_issue(false), "its dispatches wait for it");
@@ -648,11 +654,15 @@ mod resources {
         });
         let pso = PipelineState::pending_for_tests(device, host, true);
         let release = xsemu_telemetry::thread::spawn("test.release", xsemu_telemetry::thread::Role::Title, move || {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(20));
             go.send(()).unwrap();
         })
         .unwrap();
-        assert_eq!(pso.bind(&|_, _| Known::default(), false).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(false)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer, waited for"
+        );
         release.join().unwrap();
     }
 
@@ -677,11 +687,15 @@ mod resources {
         });
         let pso = PipelineState::pending_for_tests(device, host, false);
         let release = xsemu_telemetry::thread::spawn("test.release", xsemu_telemetry::thread::Role::Title, move || {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(20));
             go.send(()).unwrap();
         })
         .unwrap();
-        assert_eq!(pso.bind(&|_, _| Known::default(), true).err().map(|e| e.0), Some(E_FAIL), "the host's answer, waited for");
+        assert_eq!(
+            pso.bind(&|_, _| Known::default(), &std::cell::Cell::new(true)).err().map(|e| e.0),
+            Some(E_FAIL),
+            "the host's answer, waited for"
+        );
         release.join().unwrap();
     }
 
