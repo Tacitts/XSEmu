@@ -419,22 +419,20 @@ void LaunchErrors::confirmPlay(QWidget* window, Services& s, const Game& game, s
         s.warmup.check(game);
         if (s.warmup.checking(game.titleId())) {
             auto* waiting = new QObject(&s.warmup);
-            const auto decide = [waiting, window = QPointer<QWidget>(window), &s, game, play, warmUp] {
+            const auto decide = [waiting, window = QPointer<QWidget>(window), &s, game, play, warmUp](bool act) {
                 if (waiting->property("decided").toBool())
                     return;
                 waiting->setProperty("decided", true);
                 waiting->deleteLater();
-                // a check stopped for another game or a warm-up leaves this Play to that action; with the
-                // warm-up turned off meanwhile, it plays
-                if (s.settings.xsemuWarmup() && !s.warmup.asked(game.titleId()))
-                    return;
-                offerWarmup(window, s, game, play, warmUp);
+                if (act)
+                    offerWarmup(window, s, game, play, warmUp);
             };
-            QObject::connect(&s.warmup, &WarmupController::checkEnded, waiting, [decide, id = game.titleId()](const QString& titleId) {
+            // a check stopped for another game or a warm-up leaves this Play to that action
+            QObject::connect(&s.warmup, &WarmupController::checkEnded, waiting, [decide, id = game.titleId()](const QString& titleId, bool stopped) {
                 if (titleId == id)
-                    decide();
+                    decide(!stopped);
             });
-            QTimer::singleShot(5000, waiting, decide);
+            QTimer::singleShot(5000, waiting, [decide] { decide(true); });
             return;
         }
     }
