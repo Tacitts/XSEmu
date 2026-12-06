@@ -461,8 +461,10 @@ fn open_or_close(
             let folder = d.folder.join(format!("frame-{}", c.number));
             let name = format!("gpu.frame-diag-{}", c.number);
             let drained = done.clone();
+            let buffers: Vec<(ID3D12Resource, u64)> = c.copies.iter().chain(&c.planes).map(|k| (k.buffer.clone(), k.bytes)).collect();
             if let Err(e) = spawn(&name, Role::Telemetry, move || drain(c, folder, drained)) {
                 eprintln!("xsemu-core: gpu.frame_diag: no drain thread: {e}");
+                keep(buffers);
             }
             done
         }
@@ -541,6 +543,13 @@ fn copy_planes(
     Some((f.clone(), *n))
 }
 
+/// Keeps readback buffers, and their charges, for the rest of the process: their lists may still run and write them.
+fn keep(buffers: Vec<(ID3D12Resource, u64)>) {
+    for (buffer, bytes) in buffers {
+        std::mem::forget((buffer, charge(Owner::Telemetry, Domain::Ram, bytes)));
+    }
+}
+
 /// The copy's bytes, or why there are none. A copy whose list hasn't run is waited for until `deadline`, shared by the
 /// whole drain; one that still hasn't is kept alive, and charged, for the rest of the process, since its list may run
 /// later and write it.
@@ -549,7 +558,7 @@ fn read(c: &Copy, deadline: Instant) -> Result<Vec<u8>, &'static str> {
         match read_once(c) {
             Err(NOT_RUN) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
             Err(NOT_RUN) => {
-                std::mem::forget((c.buffer.clone(), charge(Owner::Telemetry, Domain::Ram, c.bytes)));
+                keep(vec![(c.buffer.clone(), c.bytes)]);
                 return Err(NOT_RUN);
             }
             r => return r,
@@ -624,6 +633,7 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     let deadline = Instant::now() + Duration::from_secs(15);
     if let Err(e) = std::fs::create_dir_all(&folder) {
         eprintln!("xsemu-core: gpu.frame_diag: {}: {e}", folder.display());
+        keep(c.copies.iter().chain(&c.planes).map(|k| (k.buffer.clone(), k.bytes)).collect());
         return;
     }
     let mut out = String::new();
