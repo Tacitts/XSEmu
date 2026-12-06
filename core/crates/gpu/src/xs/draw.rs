@@ -755,37 +755,37 @@ unsafe extern "system" fn execute_indirect(
             return;
         }
     };
-    let counting = counted.is_some();
-    let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
-        Ok(s) => s.into_iter(),
-        Err(why) => {
-            failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
-            super::activity::add(super::activity::Count::IndirectDropped, 1);
-            return;
-        }
-    };
-    let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
-    let copying = |l: &ID3D12GraphicsCommandList| {
-        let a = args.record(l);
-        let c = counted.as_ref().map_or((None, 0), |c| {
-            let (b, at) = c.record(l);
-            (Some(b), at)
-        });
-        (a, c)
-    };
-    let gather = match (&args, &counted) {
-        (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
-        (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
-        _ => super::call_times::Kind::InPlace,
-    };
-    // A call its bind will skip while its pipeline compiles runs none of its gathers; should the pipeline be done by
-    // the bind, that one call is skipped all the same.
-    let recorded = match rec.may_issue(kind != Indirect::Dispatch) {
-        false => None,
-        true => match if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) } {
-            Some(r) => Some(r),
-            None => return,
-        },
+    // A call its bind will skip while its pipeline compiles takes no gather room and runs none of its gathers; should
+    // the pipeline be done by the bind, that one call is skipped all the same.
+    let recorded = if rec.may_issue(kind != Indirect::Dispatch) {
+        let counting = counted.is_some();
+        let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
+            Ok(s) => s.into_iter(),
+            Err(why) => {
+                failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
+                super::activity::add(super::activity::Count::IndirectDropped, 1);
+                return;
+            }
+        };
+        let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
+        let copying = |l: &ID3D12GraphicsCommandList| {
+            let a = args.record(l);
+            let c = counted.as_ref().map_or((None, 0), |c| {
+                let (b, at) = c.record(l);
+                (Some(b), at)
+            });
+            (a, c)
+        };
+        let gather = match (&args, &counted) {
+            (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
+            (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
+            _ => super::call_times::Kind::InPlace,
+        };
+        let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
+        let Some(recorded) = recorded else { return };
+        Some(recorded)
+    } else {
+        None
     };
     // SAFETY: the title's resource pointers, which the planning above found to be the Core's.
     let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
