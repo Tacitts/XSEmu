@@ -54,7 +54,7 @@ pub struct Code {
     chunk: Arc<Chunk>,
     first: u32,
     units: u32,
-    /// The program the code is, named for `gpu.time_calls` and the indirect guard's log (hashed only while either is on).
+    /// The program the code is, named for `gpu.time_calls` and the indirect guard's and `gpu.binds_diag`'s logs (hashed only while one of them is on).
     pub program: super::call_times::Program,
 }
 
