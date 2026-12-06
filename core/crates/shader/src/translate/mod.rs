@@ -241,12 +241,15 @@ pub struct BufferPlace {
 /// beside a store reads its own view and the write view's copy of it (software filtering for a sample) isn't written.
 ///
 /// `images_common` builds the program's image accesses for the common case alone, which the host asks for until a
-/// run reports otherwise: a read whose T#'s number class no bind gave reads through the float view alone, its class
-/// checked as it runs (a store keeps every class, so none is lost), and a read whose T# the program chooses as it runs,
-/// which no bind can pair with a store, reads its own view, its slot compared with the stores'. One that finds an
-/// integer class or a store's slot reads 0 or its own view and reports it (`binding::dynamic::report`, the word of [`report_tag`]), and the host
-/// builds the program without this from then on: a switch over all three classes, and the write view's copy at a
-/// store's slot, as every build that isn't for a bind's shape has.
+/// run reports otherwise. A read whose T#'s number class no bind gave is one host op through the float view, with no
+/// check of the class as it runs: the host's texture unit converts by the view's format, not the op's return type, so
+/// a float-typed load of an integer view gives the texel's integer bits, as the console's does (a D16 read, whose
+/// narrowing depends on the class, keeps the check and reports another class). A store keeps every class, so none is
+/// lost. A read whose T# the program chooses as it runs, which no bind can pair with a store, reads its own view, its
+/// slot compared with the stores'. One that finds a store's slot (or a D16 read another class) reads its own view (or
+/// 0) and reports it (`binding::dynamic::report`, the word of [`report_tag`]), and the host builds the program without
+/// this from then on: a switch over all three classes, and the write view's copy at a store's slot, as every build
+/// that isn't for a bind's shape has.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Known {
     pub buffer_word3: Vec<(BufferPlace, u32)>,
@@ -281,7 +284,7 @@ pub fn image_pairs(native: &NativeProgram) -> Vec<ImagePair> {
 }
 
 /// The tag `native`'s reports name it by ([`Known::images_common`]): a hash of its code. `None` for a program with no
-/// image access that can report, which the host never builds with `images_common`.
+/// image access its common case changes, which the host never builds with `images_common`.
 pub fn report_tag(native: &NativeProgram) -> Option<u64> {
     let code = native.code_with_exports(|_| ExportFormat::Abgr32);
     let program = Program::build(&code, native.stage, native.wave).ok()?;
@@ -597,7 +600,8 @@ fn translate_with(
                     Some((class, known.image_guarded.contains(&place)))
                 });
                 if bound.class.is_none() && classed && !images::writes(op) && known.images_common {
-                    (bound.class, bound.speculative) = (Some((0, true)), true);
+                    let d16 = matches!(&program.blocks[at.0].insts[at.1].fields, Fields::Mimg(m) if m.d16);
+                    (bound.class, bound.speculative) = (Some((0, d16)), d16);
                 }
                 (at, bound)
             })
