@@ -61,6 +61,20 @@ pub(super) fn position(cx: &mut Ctx<'_, '_>, first: u8, count: u8, bank: Bank) -
     position
 }
 
+/// Reports that an image access found, as it runs, what the program wasn't built for (`hit`, uniform): 1 into the
+/// program's word of [`dynamic::REPORTS`], through the null view where it didn't.
+pub(super) fn report(cx: &mut Ctx<'_, '_>, hit: Value) {
+    let index = cx.bindings_dword(Bindings::DYNAMIC_DWORD);
+    let null = cx.null_write_index();
+    let i = cx.b.select(hit, index, null);
+    let view = cx.heap_view(i, shape::RAW_BUFFER, true, 0, true);
+    let at = cx.i32(dynamic::report(cx.tag).into());
+    let (one, undef) = (cx.i32(1), cx.b.module.undef(cx.t.i32));
+    let mask = cx.b.module.i8(0x1);
+    let params = [&[cx.t.handle][..], &[cx.t.i32; 6], &[cx.t.i8]].concat();
+    cx.op_call("dx.op.bufferStore.i32", 69, cx.t.void, &params, NU, &[view, at, undef, one, undef, undef, undef, mask]);
+}
+
 /// [`dynamic::hash`] of `words`.
 fn hash(cx: &mut Ctx<'_, '_>, words: &[Value]) -> Value {
     let prime = cx.i32(0x0100_0193);

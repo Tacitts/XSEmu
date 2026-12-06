@@ -1900,6 +1900,22 @@ pub fn remapped_under(address: u64, len: u64) {
     }
 }
 
+/// Under `gpu.frame_diag`: the address of each live texture of console format `format` with every live texture starting
+/// there (it among them), at most `most` addresses.
+pub fn sharing_address(format: u32, most: usize) -> Vec<(u64, Vec<ComPtr<Resource>>)> {
+    let entries: Vec<(u64, u64, usize)> =
+        BY_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|i| i.textures().collect()).unwrap_or_default();
+    let live: Vec<(u64, ComPtr<Resource>)> =
+        entries.into_iter().filter_map(|(start, serial, raw)| Some((start, Resource::live(raw as u64, serial)?))).collect();
+    let mut groups: Vec<(u64, Vec<ComPtr<Resource>>)> = Vec::new();
+    for (start, r) in &live {
+        if groups.len() < most && r.inner.desc.Format.0 as u32 == format && !groups.iter().any(|(a, _)| a == start) {
+            groups.push((*start, live.iter().filter(|(s, _)| s == start).map(|(_, r)| r.clone()).collect()));
+        }
+    }
+    groups
+}
+
 /// The live buffer holding title GPU address `address`.
 pub fn buffer_at(address: u64) -> Option<ComPtr<Resource>> {
     let (serial, raw) = BY_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.find(address, true)?;

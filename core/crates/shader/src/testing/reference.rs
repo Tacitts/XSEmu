@@ -1185,8 +1185,10 @@ impl State {
         if name.starts_with("image_bvh") {
             let exec = self.exec();
             for l in (0..self.lanes).filter(|l| exec >> l & 1 != 0) {
-                for k in 0..4 {
-                    self.vload(l, m.vdata + k, u32::MAX);
+                let node = self.v[l][usize::from(m.vaddr[0])];
+                let miss = if node & 7 < 4 { [f32::INFINITY.to_bits(), 1.0f32.to_bits(), 0, 0] } else { [u32::MAX; 4] };
+                for (k, word) in (0..4).zip(miss) {
+                    self.vload(l, m.vdata + k, word);
                 }
             }
             return Ok(());
