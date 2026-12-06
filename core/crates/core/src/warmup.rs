@@ -123,6 +123,14 @@ pub fn done_line(counts: &Counts, total: u64, secs: f64, cancelled: bool) -> Str
     .to_string()
 }
 
+/// The ray settings a warmed mark names: `gpu.raytracing`, and `gpu.ray_misses` only while ray tracing is off, the
+/// only time it changes what a pipeline tracing rays builds to.
+#[cfg(windows)]
+fn rays(on: &impl Fn(&str) -> bool) -> [bool; 2] {
+    let tracing = on("gpu.raytracing");
+    [tracing, !tracing && on("gpu.ray_misses")]
+}
+
 /// What a warmed mark is good for: the adapter and driver `adapter` names (`Gpu::driver_identity`), this build of the
 /// Core, by its executable's size and time, since another build may translate a pipeline differently, and whether
 /// `gpu.raytracing` and `gpu.ray_misses` are on, since with ray tracing off a pipeline tracing rays is built with its
@@ -292,7 +300,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         let read_ms = read_started.elapsed().as_secs_f64() * 1e3;
         let adapter_started = Instant::now();
         let host = match xsemu_gpu::device::driver_identity(opts.warp) {
-            Ok(identity) => host(&identity, [on("gpu.raytracing"), on("gpu.ray_misses")]),
+            Ok(identity) => host(&identity, rays(&on)),
             Err(e) => return fail(NO_DEVICE, format!("no D3D12 adapter: {e}")),
         };
         let unwarmed = record.unwarmed(&host);
@@ -318,7 +326,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         Ok(g) => g,
         Err(e) => return fail(NO_DEVICE, format!("no D3D12 device: {e}")),
     };
-    let host = host(&gpu.driver_identity(), [on("gpu.raytracing"), on("gpu.ray_misses")]);
+    let host = host(&gpu.driver_identity(), rays(&on));
     let caches = std::path::absolute(sandbox.join("xsemu-shader-cache"))
         .and_then(|f| xsemu_shader::cache::set_folder(Some(f)))
         .and_then(|()| std::path::absolute(sandbox.join("xsemu-pipeline-cache")))
@@ -362,6 +370,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let keys = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let said = Arc::new(AtomicU64::new(0));
     let waiting: Arc<Mutex<VecDeque<usize>>> = Arc::default();
+    let same_as_another: Arc<Mutex<Vec<usize>>> = Arc::default();
     let phase_started = Instant::now();
     let workers: Vec<_> = (0..threads)
         .filter_map(|k| {
@@ -375,7 +384,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                 said.clone(),
                 waiting.clone(),
             );
-            let pipeline_keys = pipeline_keys.clone();
+            let (pipeline_keys, same_as_another) = (pipeline_keys.clone(), same_as_another.clone());
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
                 let compile = |t: Translated, wait: bool| warmer.compile(t, &cancel, wait, |dxil| counts.running(dxil));
@@ -417,8 +426,10 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                         };
                     }
                     let Some((n, outcome)) = outcome else { continue };
-                    if !matches!(outcome, Ok(Some(Built::Cancelled))) {
-                        xsemu_gpu::xs::record::warmed(&pipeline_keys[n], &host);
+                    match outcome {
+                        Ok(Some(Built::Cancelled)) => {}
+                        Ok(None) => same_as_another.lock().unwrap_or_else(|e| e.into_inner()).push(n),
+                        _ => xsemu_gpu::xs::record::warmed(&pipeline_keys[n], &host),
                     }
                     match outcome {
                         Ok(Some(Built::Cancelled)) => break,
@@ -465,6 +476,13 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         eprintln!("xsemu-core: {line}");
     }
     let cancelled = cancel.load(Ordering::Relaxed) && get(&counts.done) < total;
+    // a pipeline that came out the same as another is tried once that other one's compile ends, which only a complete
+    // warm-up promises
+    if !cancelled {
+        for n in same_as_another.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            xsemu_gpu::xs::record::warmed(&pipeline_keys[*n], &host);
+        }
+    }
     say(json_out, &done_line(&counts, total, started.elapsed().as_secs_f64(), cancelled), || summary(&counts, total, secs));
     if cancelled { ExitCode::from(CANCELLED) } else { ExitCode::SUCCESS }
 }
