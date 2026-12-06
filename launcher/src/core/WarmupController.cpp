@@ -49,6 +49,13 @@ WarmupController::WarmupController(AppSettings& settings, ProcessGate& gate, QOb
     , m_gate(gate)
 {
     qRegisterMetaType<WarmupRun>();
+    // runs while the warm-up was off went unchecked, so no count from before the switch still holds
+    connect(&m_settings, &AppSettings::changed, this, [this](const QString& key) {
+        if (key == QLatin1String(AppSettings::Key::XsemuWarmup)) {
+            m_unwarmed.clear();
+            m_asked.clear();
+        }
+    });
 }
 
 WarmupController::~WarmupController()
@@ -191,6 +198,11 @@ QStringList WarmupController::checkArguments(const QString& gameFolder, const QS
     return args;
 }
 
+bool WarmupController::asked(const QString& titleId) const
+{
+    return m_asked.contains(titleId);
+}
+
 std::optional<qint64> WarmupController::unwarmed(const QString& titleId) const
 {
     const auto it = m_unwarmed.constFind(titleId);
@@ -207,6 +219,7 @@ void WarmupController::check(const Game& game)
     p->setProcessEnvironment(LaunchConfig::runEnvironment(QProcessEnvironment::systemEnvironment(), m_settings, game.titleId()));
     p->setWorkingDirectory(QFileInfo(m_settings.emulatorPath()).absolutePath());
     const QString titleId = game.titleId();
+    m_asked.insert(titleId);
     connect(p, &QProcess::finished, this, [this, p, titleId] {
         for (const QByteArray& line : p->readAllStandardOutput().split('\n')) {
             const Protocol::Event ev = Protocol::parse(line.trimmed());

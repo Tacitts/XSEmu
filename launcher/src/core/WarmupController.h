@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 
 #include <optional>
@@ -102,6 +103,9 @@ public:
     // after each of its runs and warm-ups, so Play only reads the answer.
     std::optional<qint64> unwarmed(const QString& titleId) const;
     void check(const Game& game);
+    // Whether a check of the game started since the warm-up switch last changed, answered or not: Game
+    // details asks once, while each run and warm-up asks again.
+    bool asked(const QString& titleId) const;
     // Ends a check still running and waits for it, before a game or a warm-up starts.
     void stopCheck();
 
@@ -172,4 +176,5 @@ private:
     QElapsedTimer m_checkpointClock; // throttles the checkpoint writes while progress ticks
     QPointer<ProcessTree> m_check;
     QHash<QString, qint64> m_unwarmed;
+    QSet<QString> m_asked;
 };

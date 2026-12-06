@@ -319,6 +319,11 @@ void TestInGame::theSettingsSwitchTurnsThePlayOfferOff()
 
     QTest::mouseClick(offer, Qt::LeftButton);
     QVERIFY(m_s->settings.xsemuWarmup());
+    QVERIFY2(!m_s->warmup.unwarmed(garden.titleId()), "a count from before the switch went off is dropped: runs while off went unchecked");
+    qputenv("FAKE_XSEMU_UNWARMED", "3");
+    m_s->warmup.check(garden);
+    QTRY_COMPARE_WITH_TIMEOUT(m_s->warmup.unwarmed(garden.titleId()).value_or(-1), qint64(3), 10000);
+    qunsetenv("FAKE_XSEMU_UNWARMED");
     QVERIFY(LaunchErrors::shadersCold(*m_s, garden));
 
     m_s->settings.setXsemuWarmup(false);
