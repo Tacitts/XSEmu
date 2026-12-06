@@ -172,6 +172,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.analysis_lane",
+        group: "GPU",
+        label: "Find what a bind reads on its own thread",
+        help: "With gpu.specialize_buffers, a pipeline's first bind waits for its programs to be read for where their V#s are loaded before it can ask for a build. On, that reading runs on a thread of its own, so it never waits behind a driver compile and each bind asks for its build within moments. Off, it queues on the compile threads with the builds.",
+        kind: Kind::Bool { default: true },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.skip_compiling",
         group: "GPU",
         label: "Skip draws while pipelines compile",

@@ -6,7 +6,9 @@
 //!
 //! The pool has `gpu.compile_threads` threads, live: 0 is the PC's hardware threads less [`RESERVE`]. It runs the job
 //! a draw or dispatch is blocked on first, then the ones a skipped draw bound, then the ones a creation call made
-//! ahead, each kind first come first served. Plain Rust.
+//! ahead, each kind first come first served. Under `gpu.analysis_lane` (on by default) the analysis a bind waits on
+//! before it can ask for a build (where a program reads its V#s) runs on one `gpu.analyze` thread of its own, in the
+//! same order, so it never queues behind a driver compile. Plain Rust.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -21,6 +23,12 @@ static ASYNC: AtomicBool = AtomicBool::new(false);
 static SKIP: AtomicBool = AtomicBool::new(true);
 static LAZY: AtomicBool = AtomicBool::new(false);
 static SPECIALIZE: AtomicBool = AtomicBool::new(true);
+static ANALYSIS_LANE: AtomicBool = AtomicBool::new(true);
+
+/// Runs the analysis a bind waits on on its own thread from now on (`gpu.analysis_lane`), or on the compile pool.
+pub fn set_analysis_lane(on: bool) {
+    ANALYSIS_LANE.store(on, Ordering::Relaxed);
+}
 
 /// Builds each pipeline when a draw or dispatch first binds it from now on (`gpu.lazy_pipelines`), or in its creation
 /// call.
@@ -97,8 +105,18 @@ pub enum Need {
 /// A value made on the pool, or already made.
 pub struct Pending<T>(Arc<Slot<T>>);
 
+/// The threads a job on the pool runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    /// The `gpu.compile` pool: translations and driver compiles.
+    Compile,
+    /// The `gpu.analyze` thread: what a bind needs found before it asks for a build.
+    Analysis,
+}
+
 struct Slot<T> {
     value: OnceLock<T>,
+    lane: Lane,
     then: Mutex<Vec<Then<T>>>,
     /// The most its job has been needed, as a [`Need`]: what it was submitted with, raised by [`Pending::try_get`]
     /// and [`Pending::get`] while it waits.
@@ -106,8 +124,8 @@ struct Slot<T> {
 }
 
 impl<T> Slot<T> {
-    fn new(value: OnceLock<T>, need: Need) -> Self {
-        Slot { value, then: Mutex::new(Vec::new()), need: AtomicU8::new(need as u8) }
+    fn new(value: OnceLock<T>, lane: Lane, need: Need) -> Self {
+        Slot { value, lane, then: Mutex::new(Vec::new()), need: AtomicU8::new(need as u8) }
     }
 
     /// The job's name in the pool's queue.
@@ -118,7 +136,7 @@ impl<T> Slot<T> {
 
 impl<T: Send + Sync + 'static> Pending<T> {
     pub fn ready(value: T) -> Self {
-        Pending(Arc::new(Slot::new(OnceLock::from(value), Need::Blocking)))
+        Pending(Arc::new(Slot::new(OnceLock::from(value), Lane::Compile, Need::Blocking)))
     }
 
     /// `make`'s value, made on the pool as `need`s it, or now when compiles don't run there or the pool can't start.
@@ -126,11 +144,22 @@ impl<T: Send + Sync + 'static> Pending<T> {
         Self::make_with(is_async(), need, make)
     }
 
+    /// `make`'s value as [`Pending::make`] makes it, on the `gpu.analyze` thread under `gpu.analysis_lane`: analysis a
+    /// bind waits on before it can ask for a build.
+    pub fn analyze(need: Need, make: impl FnOnce() -> T + Send + 'static) -> Self {
+        let lane = if ANALYSIS_LANE.load(Ordering::Relaxed) { Lane::Analysis } else { Lane::Compile };
+        Self::make_on(is_async(), lane, need, make)
+    }
+
     pub(super) fn make_with(on_pool: bool, need: Need, make: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self::make_on(on_pool, Lane::Compile, need, make)
+    }
+
+    fn make_on(on_pool: bool, lane: Lane, need: Need, make: impl FnOnce() -> T + Send + 'static) -> Self {
         if !on_pool {
             return Pending::ready(make());
         }
-        let slot = Arc::new(Slot::new(OnceLock::new(), need));
+        let slot = Arc::new(Slot::new(OnceLock::new(), lane, need));
         let job: Job = {
             let slot = slot.clone();
             Box::new(move || {
@@ -142,7 +171,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
                 }
             })
         };
-        match pool() {
+        match pool_of(lane) {
             Some(pool) => pool.submit(slot.id(), need, job),
             None => job(),
         }
@@ -174,7 +203,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
     /// Moves the job behind the others needed as much, if it is still waiting and was needed less.
     fn need(&self, need: Need) {
         if self.0.need.fetch_max(need as u8, Ordering::Relaxed) < need as u8
-            && let Some(pool) = pool()
+            && let Some(pool) = pool_of(self.0.lane)
         {
             pool.promote(self.0.id(), need);
         }
@@ -197,6 +226,8 @@ type Job = Box<dyn FnOnce() + Send>;
 
 /// The compile threads and the jobs waiting for one.
 struct Pool {
+    /// Its threads' name, before each one's number.
+    name: &'static str,
     queue: Mutex<Queue>,
     ready: Condvar,
     /// Threads running a job.
@@ -224,8 +255,8 @@ impl Queue {
 }
 
 impl Pool {
-    fn new() -> Self {
-        Pool { queue: Mutex::new(Queue::default()), ready: Condvar::new(), busy: AtomicUsize::new(0), target: AtomicUsize::new(0) }
+    fn new(name: &'static str) -> Self {
+        Pool { name, queue: Mutex::new(Queue::default()), ready: Condvar::new(), busy: AtomicUsize::new(0), target: AtomicUsize::new(0) }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
@@ -286,7 +317,7 @@ impl Pool {
         while q.threads < q.target {
             let k = q.started;
             q.started += 1;
-            match spawn(&format!("gpu.compile-{k}"), Role::ShaderCompile, || self.run()) {
+            match spawn(&format!("{}-{k}", self.name), Role::ShaderCompile, || self.run()) {
                 Ok(_) => q.threads += 1,
                 Err(e) => {
                     eprintln!("xsemu-core: gpu.compile_threads: a compile thread didn't start: {e}");
@@ -483,6 +514,7 @@ fn below_normal() {
 
 static CONFIGURED: AtomicUsize = AtomicUsize::new(0);
 static POOL: OnceLock<Option<&'static Pool>> = OnceLock::new();
+static ANALYSIS: OnceLock<Option<&'static Pool>> = OnceLock::new();
 
 /// How many times a large compile has been held back for memory so far ([`admit`]).
 pub fn held_for_memory() -> usize {
@@ -517,9 +549,22 @@ pub fn set_threads(n: usize) {
 /// The pool, its threads started the first time; `None` when none would start.
 fn pool() -> Option<&'static Pool> {
     *POOL.get_or_init(|| {
-        let pool: &'static Pool = Box::leak(Box::new(Pool::new()));
+        let pool: &'static Pool = Box::leak(Box::new(Pool::new("gpu.compile")));
         (pool.resize(threads()) > 0).then_some(pool)
     })
+}
+
+/// The threads of `lane`, started the first time: the analysis lane is one thread, else its jobs run on the pool.
+fn pool_of(lane: Lane) -> Option<&'static Pool> {
+    match lane {
+        Lane::Compile => pool(),
+        Lane::Analysis => ANALYSIS
+            .get_or_init(|| {
+                let pool: &'static Pool = Box::leak(Box::new(Pool::new("gpu.analyze")));
+                (pool.resize(1) > 0).then_some(pool)
+            })
+            .or_else(pool),
+    }
 }
 
 /// The pool's threads, how many run a job, and the jobs waiting by [`Need`] (`Need as usize`); before it starts, the
@@ -543,10 +588,14 @@ pub fn describe() -> String {
         _ => "gpu.compile_threads".to_string(),
     };
     let queued = ahead + bound + blocking;
+    let analysis = match ANALYSIS.get() {
+        Some(Some(pool)) => format!("; analysis lane {} queued", pool.lock().jobs.iter().map(VecDeque::len).sum::<usize>()),
+        _ => String::new(),
+    };
     let times = HELD.load(Ordering::Relaxed);
     let times = if times > 0 { format!("; large compiles held back for memory {times} times") } else { String::new() };
     format!(
-        "{threads} threads ({size}), {busy} busy; {queued} queued: {blocking} a draw waits on, {bound} bound, {ahead} made ahead; {}{times}",
+        "{threads} threads ({size}), {busy} busy; {queued} queued: {blocking} a draw waits on, {bound} bound, {ahead} made ahead{analysis}; {}{times}",
         gate()
     )
 }
@@ -693,8 +742,31 @@ mod tests {
     }
 
     #[test]
+    fn analysis_runs_on_its_own_thread_while_every_compile_thread_is_busy() {
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(gate));
+        let busy: Vec<_> = (0..threads())
+            .map(|_| {
+                let gate = gate.clone();
+                Pending::make_with(true, Need::Blocking, move || gate.lock().unwrap().recv().unwrap())
+            })
+            .collect();
+        let found = Pending::make_on(true, Lane::Analysis, Need::Bound, || std::thread::current().name().map(str::to_owned));
+        let started = Instant::now();
+        while found.try_get().is_none() {
+            assert!(started.elapsed().as_secs() < 10, "the analysis waited behind the compile threads");
+            std::thread::yield_now();
+        }
+        assert_eq!(found.get().as_deref(), Some("gpu.analyze-0"));
+        busy.iter().for_each(|_| go.send(()).unwrap());
+        for b in &busy {
+            b.get();
+        }
+    }
+
+    #[test]
     fn a_promoted_job_runs_next() {
-        let pool = Pool::new();
+        let pool = Pool::new("gpu.test");
         let ran = Arc::new(Mutex::new(Vec::new()));
         for id in 1..=3 {
             let ran = ran.clone();
@@ -708,7 +780,7 @@ mod tests {
 
     #[test]
     fn what_a_draw_blocks_on_runs_first_then_what_it_bound_then_what_was_made_ahead_each_in_order() {
-        let pool = Pool::new();
+        let pool = Pool::new("gpu.test");
         let ran = Arc::new(Mutex::new(Vec::new()));
         let needs = [(1, Need::Ahead), (2, Need::Bound), (3, Need::Ahead), (4, Need::Bound), (5, Need::Ahead), (6, Need::Blocking)];
         for (id, need) in needs {
@@ -724,7 +796,7 @@ mod tests {
 
     #[test]
     fn the_pool_grows_and_shrinks_between_jobs() {
-        let pool: &'static Pool = Box::leak(Box::new(Pool::new()));
+        let pool: &'static Pool = Box::leak(Box::new(Pool::new("gpu.test")));
         assert_eq!(pool.resize(3), 3);
         let (go, gate) = mpsc::channel::<()>();
         let gate = Arc::new(Mutex::new(gate));
