@@ -712,6 +712,9 @@ fn translate_with(
         entry.model = entry.model.max(SAMPLE_CMP_LEVEL_MODEL);
     }
     (entry.flags, entry.features) = flags(&m, &entry.resources);
+    if let Some(or) = std::env::var("XSEMU_FLAGS_OR").ok().and_then(|f| u64::from_str_radix(f.trim_start_matches("0x"), 16).ok()) {
+        entry.flags |= or;
+    }
     if m.loads_multicomponent_write_views() {
         entry.flags |= 1 << 13;
         entry.features |= 0x800;
