@@ -176,6 +176,16 @@ fn value<T: Copy + Default>(bytes: &[u8], at: usize) -> Option<T> {
     Some(v)
 }
 
+/// The `D3D12_BLEND_DESC` at `at` in `bytes`, each target's padding cleared: the bytes past its write mask are the title's
+/// leftovers, which would make two descriptions of one pipeline differ in its key and in the pipeline record.
+fn blend_at(bytes: &[u8], at: usize) -> Option<Blend> {
+    let mut b: Blend = value(bytes, at)?;
+    for t in &mut b.targets {
+        t._pad = [0; 3];
+    }
+    Some(b)
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     value(bytes, at)
 }
@@ -294,7 +304,7 @@ pub fn desc(d: &[u8]) -> Result<Graphics, Refused> {
             hs: shader(3)?,
             gs: shader(4)?,
             stream_output_entries: u32_at(d, at::STREAM_OUTPUT_ENTRIES)?,
-            blend: value(d, at::BLEND)?,
+            blend: blend_at(d, at::BLEND)?,
             sample_mask: u32_at(d, at::SAMPLE_MASK)?,
             rasterizer: value(d, at::RASTERIZER)?,
             depth_stencil: depth_stencil(d, at::DEPTH_STENCIL, false)?,
@@ -405,7 +415,7 @@ pub fn stream(stream: &[u8]) -> Result<Graphics, Refused> {
             MS => g.mesh = shader(),
             CS => return refuse(E_INVALIDARG, "a compute shader in a graphics stream"),
             STREAM_OUTPUT => g.stream_output_entries = w(2),
-            BLEND => g.blend = value(v, 0).expect("in the subobject"),
+            BLEND => g.blend = blend_at(v, 0).expect("in the subobject"),
             SAMPLE_MASK => g.sample_mask = w(0),
             RASTERIZER => g.rasterizer = value(v, 0).expect("in the subobject"),
             RASTERIZER1 => g.rasterizer = rasterizer_float(v, 0, false).expect("in the subobject"),
@@ -491,7 +501,7 @@ pub fn derive(g: Graphics, records: &[u8]) -> Result<Graphics, Refused> {
         g.rasterizer = value(r, 4).ok_or_else(|| short(CHANGE_RASTERIZER, r))?;
     }
     if let Some(r) = last[CHANGE_BLEND as usize] {
-        g.blend = value(r, 4).ok_or_else(|| short(CHANGE_BLEND, r))?;
+        g.blend = blend_at(r, 4).ok_or_else(|| short(CHANGE_BLEND, r))?;
     }
     if let Some(r) = last[CHANGE_SAMPLE_MASK as usize] {
         g.sample_mask = u32_at(r, 4).ok_or_else(|| short(CHANGE_SAMPLE_MASK, r))?;
@@ -771,6 +781,21 @@ mod tests {
         assert!(why(&record[..100]).why.contains("a change record of kind 2 in 100 bytes"));
         assert!(why(&[8, 0, 0, 0]).why.contains("a change record of kind 8"));
         assert!(why(&[2, 0]).why.contains("no kind"));
+    }
+
+    #[test]
+    fn a_blend_states_padding_is_not_part_of_the_pipeline() {
+        let g = Graphics { vs: Bytecode { at: 1, bytes: 4 }, targets: 1, ..Graphics::default() };
+        let head = [2u32, 0, 0, 1, 0, 5, 2, 1, 1, 2, 1, 4, 0xF];
+        let mut clean: Vec<u8> = head.iter().flat_map(|w| w.to_le_bytes()).collect();
+        clean.resize(CHANGE_STRIDE, 0);
+        let mut left_over = clean.clone();
+        for t in 0..8 {
+            left_over[4 + 8 + 40 * t + 37..4 + 8 + 40 * t + 40].copy_from_slice(&[0xCD; 3]);
+        }
+        let (a, b) = (derive(g, &clean).unwrap(), derive(g, &left_over).unwrap());
+        assert_eq!(a, b, "the title's bytes past each write mask are dropped");
+        assert_eq!(host_stream(&a, 0, &[], None), host_stream(&b, 0, &[], None));
     }
 
     #[test]
