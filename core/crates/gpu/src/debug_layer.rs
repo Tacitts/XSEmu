@@ -16,7 +16,13 @@ pub fn enable() -> Result<(), String> {
     // SAFETY: a plain query.
     unsafe { D3D12GetDebugInterface(&mut debug) }.map_err(|e| format!("the D3D12 debug layer isn't installed: {e}"))?;
     // SAFETY: a valid debug interface.
-    unsafe { debug.ok_or("no debug interface")?.EnableDebugLayer() };
+    let debug = debug.ok_or("no debug interface")?;
+    unsafe { debug.EnableDebugLayer() };
+    if std::env::var_os("XSEMU_D3D12_GBV").is_some() {
+        let one: ID3D12Debug1 = debug.cast().map_err(|e| format!("no ID3D12Debug1: {e}"))?;
+        unsafe { one.SetEnableGPUBasedValidation(true) };
+        eprintln!("GPU-based validation on");
+    }
     Ok(())
 }
 
@@ -34,7 +40,7 @@ impl Info {
     /// The info queue of a device made under the layer.
     pub fn new(device: &ID3D12Device) -> Info {
         let queue: ID3D12InfoQueue = device.cast().expect("a device made under the debug layer has an info queue");
-        let mut severities = [D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR];
+        let mut severities = [D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING];
         let filter = D3D12_INFO_QUEUE_FILTER {
             AllowList: D3D12_INFO_QUEUE_FILTER_DESC {
                 NumSeverities: severities.len() as u32,
