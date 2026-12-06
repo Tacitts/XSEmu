@@ -12,6 +12,8 @@ D3D12.X → D3D12. Now: adapter and device, DXGI budgets (`device.rs`), swap cha
 
 The indirect guard (`clamp.rs`, plain Rust but the pass): before each indirect dispatch, under `gpu.indirect_budget` (default 2^27 threads a list, 0 off), the records are copied into a gather buffer and a one-thread pass of the Core's own runs records of all ones or more than 2^20 groups empty, cuts a dimension past 65535, and runs a record past what is left of the list's thread budget empty. It is recorded only for a dispatch that issues (`Recorder::dispatch_prepared` in `list.rs`), its copies and pass run with the title's predicate lifted (`list::lifted`), its budget and log live in CPU-visible memory of the allocator read at its reset, and each changed record is logged with its program and group counts.
 
+`gpu.binds_diag` (diagnostics, off by default; `binds.rs`, plain Rust, with the title memory scan in `Recorder::binds_diag` in `list.rs`): each dispatch whose root arguments reach a watched buffer, by a root address in it or a V# over it in the first 2 KiB at an address its tables, root addresses or root constants name, is logged with its programs and whether it ran or was dropped and why. The setting is the buffer's address, or the first 32 bits of a program id whose calls' buffers are then watched.
+
 Aliased textures (`tiles.rs` `Cover`, used from `fill.rs`, `commands.rs` and `device.rs`): a reserved texture's subresource gives its tiles back once its pages are written while all its title bytes are under textures used after it (placed later, or named again by a placed raw view or a copy to or from it), and takes them again, filled from its pages, once one of those goes or it's used again.
 
 ## Tests

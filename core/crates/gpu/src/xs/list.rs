@@ -653,9 +653,34 @@ impl Recorder {
         issue: impl FnOnce(&ID3D12GraphicsCommandList, [u32; 3]) -> super::call_times::Shape,
     ) -> Result<(), (Hresult, String)> {
         let r = self.dispatch_bound(prepare, issue);
+        self.binds_diag(&r);
         self.note_dropped(super::call_times::Kind::Dispatch, &r);
         self.diag("dispatch", &r);
         r
+    }
+
+    /// Under `gpu.binds_diag`, a dispatch with the buffers its root arguments reach and whether it recorded.
+    fn binds_diag(&self, r: &Result<(), (Hresult, String)>) {
+        use super::binds::{self, SCANNED};
+        if !binds::on() {
+            return;
+        }
+        let _scope = owner_scope(Owner::Telemetry);
+        let (args, pipeline) = {
+            let g = self.lock();
+            (g.roots.compute.args().to_vec(), g.pipeline.clone())
+        };
+        let Some(pipeline) = pipeline else { return };
+        let mut buffers = Vec::new();
+        for p in binds::pointers(&args) {
+            if super::fill::readable(p, SCANNED as u64) {
+                // SAFETY: committed title memory the Core can read, as just checked; a title GPU address is its CPU one.
+                let words = unsafe { std::slice::from_raw_parts(p as *const u32, SCANNED / 4) };
+                buffers.extend(binds::buffers_in(p, words));
+            }
+        }
+        let dropped = r.as_ref().err().map(|e| e.1.as_str());
+        binds::note("dispatch", pipeline.inner.programs_named(), &buffers, &binds::addresses(&args), dropped);
     }
 
     /// Under `gpu.frame_diag`, a draw or dispatch with its programs and targets and whether it recorded.

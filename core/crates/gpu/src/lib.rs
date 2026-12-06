@@ -180,6 +180,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.binds_diag",
+        group: "GPU",
+        label: "Log dispatches reaching a buffer",
+        help: "Diagnostics: log each dispatch whose root arguments reach a watched buffer (a root address in it, or a V# over it in the first 2 KiB at an address its tables, root addresses or root constants name), with its programs and whether it ran or was dropped and why; each program and outcome the first time and each time its count doubles. 0 is off; below 2^32 it is the first 32 bits of a program id (as gpu.time_calls shows it), whose calls' buffers are then watched; anything else is the buffer's title GPU address. Costs a scan of title memory a dispatch.",
+        kind: Kind::Int { min: 0, max: 1 << 47, default: 0, unit: "" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.capture_shaders",
         group: "GPU",
         label: "Capture shaders",

@@ -38,6 +38,13 @@ pub struct RootArgs {
     args: Vec<Arg>,
 }
 
+impl RootArgs {
+    /// The arguments set, by root parameter.
+    pub fn args(&self) -> &[Arg] {
+        &self.args
+    }
+}
+
 impl Default for RootArgs {
     fn default() -> RootArgs {
         RootArgs { signature: 0, args: vec![Arg::Unset; ROOT_PARAMS] }

@@ -95,7 +95,7 @@ impl CodeArena {
         unsafe {
             std::ptr::copy_nonoverlapping(code.as_ptr().cast::<u8>(), chunk.upload.at.add(first as usize * ALIGN as usize), code.len() * 4)
         };
-        let program = if super::call_times::on() || super::clamp::budget().is_some() {
+        let program = if super::call_times::on() || super::clamp::budget().is_some() || super::binds::on() {
             super::call_times::Program::of(code)
         } else {
             super::call_times::Program { id: 0, dwords: code.len() as u32 }
