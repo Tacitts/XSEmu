@@ -118,6 +118,8 @@ pub struct Segment {
     recording: bool,
     kind: Kind,
     device: ComPtr<Device>,
+    /// Which recording it is, process-wide: a host list taken back from the pool records anew under another.
+    pub recording_id: u64,
 }
 
 // SAFETY: as for `Pools`: one user at a time, by ownership.
@@ -138,7 +140,9 @@ impl Segment {
             // SAFETY: a valid device and an allocator of this type; the list starts recording.
             None => unsafe { device.inner.gpu.device.CreateCommandList(0, kind.host(), allocator, None)? },
         };
-        Ok(Segment { list: Some(list), wait: None, signal: None, recording: true, kind, device: device.clone() })
+        static RECORDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let recording_id = RECORDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Segment { list: Some(list), wait: None, signal: None, recording: true, kind, device: device.clone(), recording_id })
     }
 
     /// Ends recording.

@@ -261,7 +261,7 @@ impl Recorder {
         for c in chunks {
             allocator.inner.hold(c);
         }
-        Some(self.timed(Some(allocator), segment.list(), work, f))
+        Some(self.timed(Some(allocator), segment, work, f))
     }
 
     /// `size` bytes at a multiple of `align` from the list's allocator ([`Allocator::allocate`]); `None` with no
@@ -418,29 +418,30 @@ impl Recorder {
     pub fn record_as<R>(&self, work: super::call_times::Kind, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
         let r = self.lock();
         let s = r.current.as_ref()?;
-        Some(self.timed(r.allocator.as_ref(), s.list(), work, f))
+        Some(self.timed(r.allocator.as_ref(), s, work, f))
     }
 
     /// [`Recorder::record_as`], with the title's predicate, if one is set, lifted around `f` ([`lifted`]).
     pub fn record_lifted_as<R>(&self, work: super::call_times::Kind, f: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> Option<R> {
         let r = self.lock();
         let s = r.current.as_ref()?;
-        Some(lifted(s.list(), r.predication.as_ref(), || self.timed(r.allocator.as_ref(), s.list(), work, f)))
+        Some(lifted(s.list(), r.predication.as_ref(), || self.timed(r.allocator.as_ref(), s, work, f)))
     }
 
-    /// `f`'s commands on `l`, between two timestamps of `allocator`'s as the Core's `work` while `gpu.time_calls` is on;
+    /// `f`'s commands on `s`'s list, between two timestamps of `allocator`'s as the Core's `work` while `gpu.time_calls` is on;
     /// a DMA list's are not timed, since its copy queue takes no direct-queue timestamps.
     fn timed<R>(
         &self,
         allocator: Option<&ComPtr<Allocator>>,
-        l: &ID3D12GraphicsCommandList,
+        s: &Segment,
         work: super::call_times::Kind,
         f: impl FnOnce(&ID3D12GraphicsCommandList) -> R,
     ) -> R {
+        let l = s.list();
         let Some(a) = allocator.filter(|_| super::call_times::on() && self.kind != Kind::Dma) else { return f(l) };
         let mut out = None;
         let call = super::call_times::Call::new(work, []);
-        a.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(&self.device.inner.gpu.device, l, call, || {
+        a.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(&self.device.inner.gpu.device, s, call, || {
             out = Some(f(l));
             super::call_times::Shape::Draw
         });
@@ -465,7 +466,7 @@ impl Recorder {
         let r = self.lock();
         match (r.current.as_ref(), r.allocator.as_ref()) {
             (Some(s), Some(a)) => {
-                self.timed(Some(a), s.list(), super::call_times::Kind::Clear, f);
+                self.timed(Some(a), s, super::call_times::Kind::Clear, f);
                 a.inner.hold_clear(views.pair, views.resource.clone(), views.chunk.clone());
                 true
             }
@@ -793,7 +794,7 @@ impl Recorder {
             l.SetComputeRootConstantBufferView(BINDINGS_PARAM, b1);
         }
         let gpu = &self.device.inner.gpu.device;
-        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || issue(l, *threads));
+        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, segment, call, || issue(l, *threads));
         allocator.inner.probes.lock().unwrap_or_else(|e| e.into_inner()).read(gpu, l, super::probe::What::Call(call));
         if diag {
             let mut ranges = diag_buffers.into_inner();
@@ -932,7 +933,7 @@ impl Recorder {
         let kind = if mesh { super::call_times::Kind::Mesh } else { super::call_times::Kind::Draw };
         let call = super::call_times::Call::new(kind, stages.iter().map(|(_, p)| p.code.program));
         let gpu = &self.device.inner.gpu.device;
-        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, l, call, || {
+        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(gpu, segment, call, || {
             issue(l);
             super::call_times::Shape::Draw
         });

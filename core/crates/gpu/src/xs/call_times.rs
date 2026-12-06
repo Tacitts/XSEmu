@@ -8,7 +8,7 @@
 //! busy time can be named down to its programs. The Core's own work on the lists is timed the same way, by kind
 //! (barriers, depth shadow copies, the title's copies and clears, indirect argument gathers), and the line sums every
 //! kind by the queue it ran on, so a queue's time splits into the title's calls and what the Core adds, with the time
-//! between one timed piece of work and the next on the same host list given to the kind of the second: the GPU idle or
+//! between one timed piece of work and the next in the same recording of a host list given to the kind of the second: the GPU idle or
 //! draining before it. Plain Rust but for the host's timestamps.
 
 use std::collections::BTreeMap;
@@ -130,7 +130,7 @@ impl Sum {
 }
 
 /// Adds timed calls that ran on `queue`, in the order they were recorded, as `(call, its shape, begin tick, end tick,
-/// the host list it was recorded on)`; a pair never written (both 0) is a call whose list never ran, and isn't counted.
+/// the recording of a host list it was made in)`; a pair never written (both 0) is a call whose list never ran, and isn't counted.
 /// The ticks from a call's end to the next one's begin on the same list count before the next.
 pub fn add(queue: &'static str, timed: impl IntoIterator<Item = (Call, Shape, u64, u64, usize)>) {
     let _scope = owner_scope(Owner::GpuObjects);
@@ -313,11 +313,11 @@ mod host {
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows::Win32::System::Threading::GetCurrentProcess;
-    use windows::core::Interface;
     use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
     use super::{Call, Shape};
     use crate::d3d;
+    use crate::xs::allocator::Segment;
 
     /// Calls a heap of [`Timed`] times: two timestamps each.
     const PER_HEAP: u32 = 256;
@@ -342,9 +342,10 @@ mod host {
     unsafe impl Send for Timed {}
 
     impl Timed {
-        /// Records `issue` on `list` between two timestamps when timing is on; `issue` gives the
+        /// Records `issue` on `segment`'s list between two timestamps when timing is on; `issue` gives the
         /// groups of a dispatch the CPU sized.
-        pub fn around(&mut self, device: &ID3D12Device, list: &ID3D12GraphicsCommandList, call: Call, issue: impl FnOnce() -> Shape) {
+        pub fn around(&mut self, device: &ID3D12Device, segment: &Segment, call: Call, issue: impl FnOnce() -> Shape) {
+            let list = segment.list();
             if !super::on() || self.refused {
                 issue();
                 return;
@@ -371,7 +372,7 @@ mod host {
                 list.EndQuery(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2 + 1);
                 list.ResolveQueryData(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2, 2, &h._readback, u64::from(k) * 16);
             }
-            self.calls.push((call, groups, list.as_raw() as usize));
+            self.calls.push((call, groups, segment.recording_id as usize));
         }
 
         fn heap(device: &ID3D12Device) -> windows::core::Result<Heap> {
