@@ -30,7 +30,7 @@ use xsemu_telemetry::alloc::owner_scope;
 use super::abi::{Guid, IID_BLOB, Iface};
 use super::capture;
 use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, Hresult, S_OK, Unknown, hand_out};
-use super::compile::{self, Need, Pending};
+use super::compile::{self, Need, Pending, Progress};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
 use super::failures::{failed, failed_each};
@@ -588,13 +588,13 @@ fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits) -> Result
     pending.try_get().ok_or_else(|| {
         STATS.skipped.fetch_add(1, Ordering::Relaxed);
         super::activity::add(super::activity::Count::SkippedCompiling, 1);
-        let why = match (waits, pending.started()) {
-            (Waits::Analysis, false) => "compiling: analysis queued",
-            (Waits::Analysis, true) => "compiling: analysis running",
-            (Waits::Translation, false) => "compiling: translation queued",
-            (Waits::Translation, true) => "compiling: translation running",
-            (Waits::Compile, false) => "compiling: driver compile queued",
-            (Waits::Compile, true) => "compiling: driver compile running",
+        let why = match (waits, pending.progress()) {
+            (Waits::Analysis, Progress::Queued) => "compiling: analysis queued",
+            (Waits::Analysis, _) => "compiling: analysis running",
+            (Waits::Translation, Progress::Queued) => "compiling: translation queued",
+            (Waits::Translation, Progress::Running) => "compiling: translation running",
+            (Waits::Compile, Progress::Queued) => "compiling: driver compile queued",
+            (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
         };
         (compile::COMPILING, why.to_string())
     })
@@ -1306,6 +1306,7 @@ fn compiled(
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
     let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
     if !on_pool {
+        compile::driver_compile_starts();
         let _admitted = admit();
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
