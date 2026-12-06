@@ -15,6 +15,7 @@
 //! translation, a compile or the driver's memory. Off, a creation call builds the pipeline as it always did.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -104,6 +105,33 @@ type Building = Pending<Result<Built, Refusal>>;
 
 /// The most shapes one pipeline is built for; a bind of another takes the build that reads each V# as it runs.
 const VARIANTS: usize = 4;
+
+/// The shapes one program is built for across every pipeline, at most: past them, a pipeline asking for another builds
+/// that program for none (`Known::default`), which reads each V# and T# as it runs, so its builds can't run away.
+const PROGRAM_SHAPES: usize = 4;
+
+/// The shapes each program has been built for in this run, by its [`Found::id`].
+static SHAPES: Mutex<Option<HashMap<u64, Vec<Known>>>> = Mutex::new(None);
+
+/// `shape` with each program past [`PROGRAM_SHAPES`] other shapes built for none, the rest counted; `ids` are its
+/// programs' [`Found::id`]s.
+fn capped(ids: &[u64], mut shape: Shape) -> Shape {
+    let mut shapes = SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+    let shapes = shapes.get_or_insert_with(HashMap::new);
+    for (k, id) in shape.iter_mut().zip(ids) {
+        let seen = shapes.entry(*id).or_default();
+        if *k == Known::default() || seen.contains(k) {
+            continue;
+        }
+        if seen.len() < PROGRAM_SHAPES {
+            seen.push(k.clone());
+        } else {
+            *k = Known::default();
+            STATS.capped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    shape
+}
 
 /// A built pipeline: what its draws and dispatches bind, and its host pipeline.
 pub struct Built {
@@ -284,6 +312,7 @@ impl StageRecipe {
                     tables: translate::table_reads(&native),
                     rays: translate::traces_rays(&native),
                     report_tag: translate::report_tag(&native),
+                    id: native.code.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &w| (h ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01B3)),
                 }
             })
         })
@@ -303,6 +332,8 @@ pub struct Found {
     /// The program's tag where it has image accesses that report finding what a build for the common case isn't for
     /// ([`translate::report_tag`]).
     pub report_tag: Option<u64>,
+    /// Its code's hash, which [`PROGRAM_SHAPES`] counts its shapes by across pipelines.
+    id: u64,
 }
 
 /// A translated program as a pipeline binds it.
@@ -457,7 +488,7 @@ impl PipelineState {
             return Err((compile::RAYS_OFF, "its programs trace rays, and gpu.raytracing is off".into()));
         }
         let built = match self.shape(read, must)? {
-            Some(shape) => self.variant(shape),
+            Some((shape, ids)) => self.variant(shape, &ids),
             None => self.generic(),
         };
         let built = ready(built, Waits::Translation, must.get())?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
@@ -485,30 +516,32 @@ impl PipelineState {
     /// What a bind reads for each of the pipeline's programs, under `gpu.specialize_buffers`; `None` where it reads no
     /// V# word and finds no images apart, or traces rays while `gpu.raytracing` is off. `Err` with [`compile::COMPILING`] while the places are found,
     /// as [`ready`] says.
-    fn shape(&self, read: &Reads, must: &Cell<bool>) -> Result<Option<Shape>, Refusal> {
+    fn shape(&self, read: &Reads, must: &Cell<bool>) -> Result<Option<(Shape, Vec<u64>)>, Refusal> {
         let Some(recipe) = self.recipe.as_ref().filter(|_| self.specialize) else { return Ok(None) };
-        let mut shape = Vec::new();
+        let (mut shape, mut ids) = (Vec::new(), Vec::new());
         for s in recipe.programs() {
             let found = ready(s.places(), Waits::Analysis, must.get())?;
             if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
             shape.push(read(&s.native.layout, found));
+            ids.push(found.id);
         }
         Ok(shape
             .iter()
             .any(|k| {
                 !k.buffer_word3.is_empty() || !k.image_classes.is_empty() || !k.table_runs.is_empty() || k.images_apart || k.images_common
             })
-            .then_some(shape))
+            .then_some((shape, ids)))
     }
 
-    /// The build for `shape`, made the first time a bind reads it; past [`VARIANTS`] shapes, the generic build.
-    fn variant(&self, shape: Shape) -> &Pending<Result<Built, Refusal>> {
+    /// The build for `shape`, made the first time a bind reads it (each program past [`PROGRAM_SHAPES`] built for none);
+    /// past [`VARIANTS`] shapes, the generic build. `ids` are its programs' [`Found::id`]s.
+    fn variant(&self, shape: Shape, ids: &[u64]) -> &Pending<Result<Built, Refusal>> {
         for slot in &self.variants {
             let (kept, built) = slot.get_or_init(|| {
                 STATS.shapes.fetch_add(1, Ordering::Relaxed);
-                (shape.clone(), self.build_later(shape.clone()))
+                (shape.clone(), self.build_later(capped(ids, shape.clone())))
             });
             if *kept == shape {
                 return built;
@@ -1997,6 +2030,21 @@ pub fn graphics() -> Vec<(&'static str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program built for [`PROGRAM_SHAPES`] shapes across pipelines is built for none in a fifth; its shapes so far,
+    /// and every other program's, still are, and a shape for none isn't counted.
+    #[test]
+    fn a_program_past_its_last_shape_is_built_for_none() {
+        let (one, other) = (0x5EED_0001u64, 0x5EED_0002u64);
+        let words = |w: u32| Known { buffer_word3: vec![(BufferPlace { param: 0, offset: 0 }, w)], ..Known::default() };
+        let shape = |a: u32, b: u32| vec![words(a), words(b)];
+        assert_eq!(capped(&[one, other], vec![Known::default(), words(9)]), vec![Known::default(), words(9)]);
+        for w in 1..=PROGRAM_SHAPES as u32 {
+            assert_eq!(capped(&[one, other], shape(w, 9)), shape(w, 9));
+        }
+        assert_eq!(capped(&[one, other], shape(99, 9)), vec![Known::default(), words(9)], "the fifth");
+        assert_eq!(capped(&[one, other], shape(2, 10)), shape(2, 10), "one it was built for, and another's second");
+    }
 
     #[test]
     fn a_refusal_on_one_stack_doesnt_answer_a_compile_on_a_larger_one() {

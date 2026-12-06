@@ -1015,7 +1015,11 @@ fn buffers_read_from_a_table_translate_for_the_words_a_bind_read() {
     let native = case.native();
     let known = case.known(&native);
     assert_eq!(known.buffer_word3.len(), 5, "{known:?}");
-    assert_eq!(known.buffer_runs.iter().map(|(_, k)| *k).collect::<Vec<_>>(), [0, 1, 2], "the raw V#s: {known:?}");
+    assert_eq!(
+        known.buffer_runs.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4],
+        "every V#, the structured ones for their scalar loads: {known:?}"
+    );
     let generic = crate::translate::translate_dumping(&native, &case.dump).unwrap();
     let words = crate::translate::translate_dumping_known(&native, &case.dump, &words_known(&known)).unwrap();
     let specialized = case.translate().unwrap();
