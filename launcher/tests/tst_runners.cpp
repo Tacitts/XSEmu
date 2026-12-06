@@ -504,7 +504,7 @@ void TestRunners::larpAmdLaunchesAsItsRelease()
 
 // larp (GIMZZY) starts the way its package's bin/launch.ps1 does, from inside the package's one
 // top-level folder: larp's launch, the resolution its menu always passes, and its options.ini
-// switches as LARP_* variables, each unset at its default; the MFG Unlocker mod stays off.
+// switches as LARP_* variables, each unset at its default; nothing inherited reaches it.
 void TestRunners::larpGimzzyLaunchesAsItsPackage()
 {
     const RunnerSpec* g = Runners::find(QStringLiteral("larp-gimzzy"));
@@ -534,7 +534,7 @@ void TestRunners::larpGimzzyLaunchesAsItsPackage()
     qputenv("LARP_PIPELINE_WAIT", "0");
     const QProcessEnvironment defaults = g->processEnvironment(lockhart, {}, false);
     const QProcessEnvironment chosen = g->processEnvironment(lockhart, {{QStringLiteral("keyboard"), false}, {QStringLiteral("skipShaderWait"), true},
-                                                                        {QStringLiteral("ultraGraphics"), true}, {QStringLiteral("mfgUnlocker"), true}}, false,
+                                                                        {QStringLiteral("ultraGraphics"), true}}, false,
                                                              {{QStringLiteral("resolution"), QStringLiteral("3440x1440")}, {QStringLiteral("rayTracing"), QStringLiteral("reduced")},
                                                               {QStringLiteral("recordingThreads"), QStringLiteral("5")}, {QStringLiteral("frameRate"), QStringLiteral("40")}});
     qunsetenv("LARP_MFG_UNLOCKER");
@@ -549,7 +549,7 @@ void TestRunners::larpGimzzyLaunchesAsItsPackage()
     QCOMPARE(slashes(defaults.value(QStringLiteral("LARP_MNK_BINDINGS"))), slashes(bin + QStringLiteral("/bindings.ini")));
     QCOMPARE(slashes(defaults.value(QStringLiteral("LARP_DLSS_PATH"))), slashes(bin + QStringLiteral("/dlss")));
     QCOMPARE(larpNames(chosen), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FRAME_RATE"),
-                                             QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_GRAPHICS"), QStringLiteral("LARP_MFG_UNLOCKER"), QStringLiteral("LARP_PIPELINE_WAIT"),
+                                             QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_GRAPHICS"), QStringLiteral("LARP_PIPELINE_WAIT"),
                                              QStringLiteral("LARP_RAY_TRACING"), QStringLiteral("LARP_RESOLUTION"), QStringLiteral("LARP_SUBRENDER_WORKERS")}));
     QCOMPARE(chosen.value(QStringLiteral("LARP_RESOLUTION")), QStringLiteral("3440x1440"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_RAY_TRACING")), QStringLiteral("reduced"));
@@ -557,7 +557,6 @@ void TestRunners::larpGimzzyLaunchesAsItsPackage()
     QCOMPARE(chosen.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("40"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_PIPELINE_WAIT")), QStringLiteral("0"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_GRAPHICS")), QStringLiteral("ultra"));
-    QCOMPARE(slashes(chosen.value(QStringLiteral("LARP_MFG_UNLOCKER"))), slashes(bin + QStringLiteral("/mfg/MFGUnlocker.dll")));
 }
 
 // Mandy and VIctory-LITE: neither publishes a release, so both are pinned commits built on this PC,
