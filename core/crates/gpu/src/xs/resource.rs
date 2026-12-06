@@ -160,11 +160,11 @@ impl Chunk {
         };
         super::activity::add(super::activity::Count::KeptFromGpu, left_out);
         for r in lost {
-            self.bindless.unmap_pages(r.start, r.end - r.start);
+            self.bindless.unmap_pages_of(views, r.start, r.end - r.start);
         }
         for (i, r) in gained.iter().enumerate() {
             if !self.bindless.map_pages(views, r.start, r.end - r.start, r.start - base) {
-                self.bindless.unmap_pages(r.start, r.end - r.start);
+                self.bindless.unmap_pages_of(views, r.start, r.end - r.start);
                 reached.pages = super::bindless::page_changes(&gained[i..], &pages).0;
                 reached.seen = None;
                 return Err(windows::core::Error::new(
@@ -182,7 +182,10 @@ impl Chunk {
 impl Drop for Chunk {
     fn drop(&mut self) {
         for r in std::mem::take(&mut self.reached.lock().unwrap_or_else(|e| e.into_inner()).pages) {
-            self.bindless.unmap_pages(r.start, r.end - r.start);
+            match &self.views {
+                Some(views) => self.bindless.unmap_pages_of(views, r.start, r.end - r.start),
+                None => self.bindless.unmap_pages(r.start, r.end - r.start),
+            }
         }
         if let Some(v) = self.views.take() {
             self.bindless.free_views(v);

@@ -560,6 +560,15 @@ impl Bindless {
         self.write_pages(&mut s);
     }
 
+    /// Unmaps the pages of `[address, address + bytes)` that point into `views`, leaving those another heap's views
+    /// took since.
+    pub fn unmap_pages_of(&self, views: &Views, address: u64, bytes: u64) {
+        let _scope = owner_scope(Owner::GpuObjects);
+        let mut s = self.lock();
+        s.directory.unmap_where(address, bytes, |srv| views.0.contains(&srv));
+        self.write_pages(&mut s);
+    }
+
     /// Makes `bytes` of `host` reachable by address from `address` on: raw views over it, at most
     /// 4 GiB each, and its pages in the directory. `writable` adds the views shaders write
     /// through. The range must be [`Bindless::reachable`] and inside `host`: the host removes its

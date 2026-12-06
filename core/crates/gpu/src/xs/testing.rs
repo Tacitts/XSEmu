@@ -4381,10 +4381,15 @@ mod device_family {
         let opened = dev.chunks.open(&dev.gpu.device, &dev.bindless, base, 8);
         let fresh = opened.as_ref().ok().map(|(c, _)| !std::sync::Arc::ptr_eq(c, &held));
         let size = opened.as_ref().ok().map(|(c, _)| c.size);
-        drop((opened, held));
+        let mapped_before = dev.bindless.lookup(base) != crate::xs::bindless::Entry::UNMAPPED;
+        drop(held);
+        let mapped_after = dev.bindless.lookup(base) != crate::xs::bindless::Entry::UNMAPPED;
+        drop(opened);
         drop(again);
         assert_eq!(fresh, Some(true), "a chunk of its own, not the released allocation's");
         assert_eq!(size, Some(0x10000));
+        assert!(mapped_before, "the new chunk's pages are in the directory");
+        assert!(mapped_after, "and stay there once the released allocation's chunk goes");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
