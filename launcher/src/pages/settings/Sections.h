@@ -20,5 +20,6 @@ QWidget* graphics(Services& s);
 QWidget* logs(Services& s);
 QWidget* updates(Services& s);
 QWidget* about(Services& s);
+QWidget* saves(Services& s);
 
 }

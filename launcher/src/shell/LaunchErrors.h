@@ -26,6 +26,13 @@ void confirmPlay(QWidget* window, Services& services, const Game& game, std::fun
 // and nothing asks while the XSEmu warm-up is turned off (AppSettings::xsemuWarmup).
 bool shadersCold(Services& services, const Game& game);
 
+// Automatic save sync (SaveSync) for the runner the game runs with, before Play and when its Runs
+// with choice changes: with Settings > Saves > Bring saves over at Play on, newer saves the launcher
+// reads in any other runner's folder are converted into this runner's and put in place, each replaced
+// slot backed up. When this runner's copy and another changed since their last sync, a dialog asks
+// which to keep; next() runs once the sync is done, and not at all when the person backs out.
+void syncSaves(QWidget* window, Services& services, const Game& game, std::function<void()> next);
+
 // The emulator picker (Settings, About and the missing or too old emulator dialogs): stores the file
 // chosen as AppSettings::emulatorPathOverride. False when the user cancelled.
 bool chooseEmulator(QWidget* parent, AppSettings& settings);

@@ -201,6 +201,16 @@ void MainWindow::play(const Game& game)
         LaunchErrors::showLaunchProblem(this, m_s, game, check, [this, game] { play(game); });
         return;
     }
+    LaunchErrors::syncSaves(this, m_s, game, [this, game] { start(game); });
+}
+
+void MainWindow::start(const Game& game)
+{
+    const EmulatorController::LaunchCheck check = m_s.emulator.checkLaunch(game);
+    if (!check.ok()) {
+        LaunchErrors::showLaunchProblem(this, m_s, game, check, [this, game] { play(game); });
+        return;
+    }
     QString error;
     m_inGame->clearExit();
     m_s.warmup.stopCheck();

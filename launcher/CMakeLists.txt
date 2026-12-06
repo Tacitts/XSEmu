@@ -101,6 +101,7 @@ add_library(xsemu_core STATIC
     src/core/SaveImport.cpp src/core/SaveImport.h
     src/core/SaveNativeZip.cpp src/core/SaveNativeZip.h
     src/core/SaveStore.cpp src/core/SaveStore.h
+    src/core/SaveSync.cpp src/core/SaveSync.h
     src/core/SaveTransfer.cpp src/core/SaveTransfer.h
     src/core/SaveWgs.cpp src/core/SaveWgs.h
     src/core/Protocol.cpp src/core/Protocol.h

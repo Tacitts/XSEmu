@@ -54,6 +54,7 @@ protected:
 
 private:
     void syncMode();
+    void start(const Game& game); // Play after the save sync
 
     Services& m_s;
     TitleBar* m_titleBar;

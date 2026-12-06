@@ -522,6 +522,9 @@ void AppSettings::clearGameOverride(const QString& titleId, const QString& key)
 bool AppSettings::xsemuWarmup() const { return read(Key::XsemuWarmup, true).toBool(); }
 void AppSettings::setXsemuWarmup(bool on) { write(Key::XsemuWarmup, on); }
 
+bool AppSettings::saveSync() const { return read(Key::SaveSync, true).toBool(); }
+void AppSettings::setSaveSync(bool on) { write(Key::SaveSync, on); }
+
 QList<WarmupRun> AppSettings::recentWarmups() const
 {
     QList<WarmupRun> out;

@@ -242,6 +242,7 @@ variables come from `LaunchConfig::runEnvironment`.
 | Game folders | Folders, rescan | `gameFolders` |
 | Game folders | Download game art (on by default), clear downloaded art, personal SteamGridDB key | `artLookups`, `CoverArtService::clearCache`, `steamGridDbKey` |
 | Game details | Artwork: SteamGridDB match (Change...), Choose image... / Reset per kind, Refresh artwork | the cover cache's `pinned` and `custom` entries (`CoverArtService::setMatch`, `setCustomImage`) |
+| Saves | Bring saves over at Play | `saveSync` (`saves/autoSync`), on by default: before Play and when a game's Runs with changes, `LaunchErrors::syncSaves` brings newer saves from the other runners' folders into the playing runner (`SaveSync`, [docs/launcher-saves.md](../docs/launcher-saves.md#automatic-sync)); off, no folder is touched |
 | Game folders | Runners folder (free space, warning under 20 GB; `XSEMU_RUNNERS_DIR` wins) | `runnersFolder` (`RunnerManager::setRunnersFolder`) |
 | Runners page | Change location on a runner's card (Move or Rebuild there) | `runnerLocations` (`RunnerManager::relocate`) |
 | Input | Keyboard and mouse as gamepad | `keyboard_mouse` |

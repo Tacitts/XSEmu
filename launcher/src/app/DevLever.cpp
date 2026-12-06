@@ -590,6 +590,7 @@ QStringList DevLever::states()
         QStringLiteral("library"), QStringLiteral("library-empty"), QStringLiteral("library-search"),
         QStringLiteral("library-search-none"), QStringLiteral("library-paused"), QStringLiteral("library-stop-first"),
         QStringLiteral("saves"), QStringLiteral("saves-exporting"), QStringLiteral("saves-custom-runner"),
+        QStringLiteral("saves-synced"), QStringLiteral("saves-sync-conflict"),
         QStringLiteral("cold-cache"), QStringLiteral("details"), QStringLiteral("details-no-art"),
         QStringLiteral("warmup-idle"), QStringLiteral("warmup-running"), QStringLiteral("warmup-paused-ram"),
         QStringLiteral("warmup-failed"), QStringLiteral("warmup-finished"), QStringLiteral("warmup-blocked"),
@@ -597,7 +598,7 @@ QStringList DevLever::states()
         QStringLiteral("settings"), QStringLiteral("settings-network"), QStringLiteral("settings-shaders"), QStringLiteral("settings-run-profile"),
         QStringLiteral("settings-shaders-clear"), QStringLiteral("settings-shaders-warmup-off"), QStringLiteral("settings-overlay"), QStringLiteral("settings-folders"),
         QStringLiteral("settings-input"), QStringLiteral("settings-graphics"), QStringLiteral("settings-logs"),
-        QStringLiteral("settings-runners-folder"),
+        QStringLiteral("settings-runners-folder"), QStringLiteral("settings-saves"),
         QStringLiteral("settings-about"), QStringLiteral("settings-updates"),
         QStringLiteral("first-launch"), QStringLiteral("first-launch-network"), QStringLiteral("first-launch-folders"),
         QStringLiteral("first-launch-folders-found"), QStringLiteral("first-launch-runner"),
@@ -1036,6 +1037,8 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             s.settings.setRunnersFolder(root(QStringLiteral("runners")));
             w.settingsPage()->showSection(SettingsPage::Section::GameFolders);
         }
+        else if (st == QLatin1String("settings-saves"))
+            w.settingsPage()->showSection(SettingsPage::Section::Saves);
         else if (st == QLatin1String("settings-input"))
             w.settingsPage()->showSection(SettingsPage::Section::Input);
         else if (st == QLatin1String("settings-graphics"))
@@ -1108,7 +1111,19 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0000"), QStringLiteral("Autosave"), 384 * 1024), &error);
             } else if (target.runner == QLatin1String("kelvaroq")) {
                 SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0001"), QStringLiteral("Manual save"), 256 * 1024), &error);
+            } else if (target.runner == QLatin1String("larp") && (st == QLatin1String("saves-synced") || st == QLatin1String("saves-sync-conflict"))) {
+                if (st == QLatin1String("saves-sync-conflict"))
+                    SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0000"), QStringLiteral("Autosave"), 400 * 1024), &error);
+                SaveStore::write(target.root, *target.format, seed(QStringLiteral("SARC0003"), QStringLiteral("Manual save"), 320 * 1024), &error);
             }
+        }
+        // the automatic sync as Play runs it: larp's saves brought into VIctory-NVIDIA, or a conflict
+        // where both changed (the first sync of two different copies)
+        const auto library = s.library.games();
+        const auto first = std::find_if(library.cbegin(), library.cend(), [](const Game& g) { return SaveTransfer::titleOf(g).has_value(); });
+        if (first != library.cend() && (st == QLatin1String("saves-synced") || st == QLatin1String("saves-sync-conflict"))) {
+            s.settings.setGameOverride(first->titleId(), QStringLiteral("runner"), QStringLiteral("victory-nvidia"));
+            LaunchErrors::syncSaves(&w, s, *first, {});
         }
         w.showPage(Page::Saves);
         if (st == QLatin1String("saves-exporting")) {

@@ -102,6 +102,7 @@ public:
         static constexpr const char* LibrarySort = "library/sort";
         static constexpr const char* RunProfile = "emulator/runProfile";
         static constexpr const char* XsemuWarmup = "warmup/xsemu";
+        static constexpr const char* SaveSync = "saves/autoSync";
         static constexpr const char* CheckForUpdates = "update/automatic";
         static constexpr const char* PrereleaseUpdates = "update/prereleases";
         static constexpr const char* LastUpdateCheck = "update/lastChecked";
@@ -257,6 +258,12 @@ public:
     // before Play and the shader-state badges. Runner pre-caches are not affected.
     bool xsemuWarmup() const;
     void setXsemuWarmup(bool on);
+
+    // Automatic save conversion between runners (SaveSync): on by default, turned off with Settings >
+    // Saves > Bring saves over at Play. Off, Play and a new Runs with choice leave every save folder as
+    // it is; the Saves page's transfer, import and export still work.
+    bool saveSync() const;
+    void setSaveSync(bool on);
 
     QList<WarmupRun> recentWarmups() const; // newest first
     void addRecentWarmup(const WarmupRun& run);

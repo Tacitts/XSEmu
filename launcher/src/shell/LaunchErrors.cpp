@@ -5,7 +5,9 @@
 #include "core/Format.h"
 #include "core/HardwareInfo.h"
 #include "core/Paths.h"
+#include "core/SaveSync.h"
 #include "core/ShaderCacheInfo.h"
+#include "pages/RunnerUi.h"
 #include "widgets/Button.h"
 #include "widgets/Card.h"
 #include "widgets/CoverThumb.h"
@@ -23,6 +25,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QLocale>
 #include <QPainter>
 #include <QLabel>
 #include <QPointer>
@@ -512,6 +515,72 @@ void offerWarmup(QWidget* window, Services& s, const Game& game, std::function<v
     d->open();
 }
 
+}
+
+void LaunchErrors::syncSaves(QWidget* window, Services& s, const Game& game, std::function<void()> next)
+{
+    const auto proceed = [next] {
+        if (next)
+            next();
+    };
+    const RunnerSpec* runner = s.emulator.runnerFor(game);
+    const auto title = SaveTransfer::titleOf(game);
+    if (!s.settings.saveSync() || !runner || !title) {
+        proceed();
+        return;
+    }
+    const QList<const RunnerSpec*> specs = s.runners.specs();
+    QList<SaveTransfer::Target> others = SaveTransfer::targets(*title, s.settings, specs) + SaveTransfer::retiredTargets(*title, s.settings, specs);
+    const auto own = std::find_if(others.cbegin(), others.cend(), [runner](const SaveTransfer::Target& t) { return t.runner == runner->id; });
+    if (own == others.cend() || !own->format) {
+        proceed();
+        return;
+    }
+    const SaveTransfer::Target target = *own;
+    others.removeIf([&target](const SaveTransfer::Target& t) { return t.runner == target.runner; });
+    const QString data = Paths::launcherDataDir();
+    const SaveSync::Plan plan = SaveSync::plan(*title, target, others, data);
+    if (!plan.hasConflicts()) {
+        if (!plan.steps.isEmpty())
+            SaveSync::apply(plan, SaveSync::Resolve::Newest, data);
+        proceed();
+        return;
+    }
+    const auto name = [&s, &specs](const QString& id) {
+        if (const RunnerSpec* spec = s.runners.spec(id))
+            return RunnerUi::displayName(*spec, specs);
+        const QString retired = SaveTransfer::retiredName(id);
+        return retired.isEmpty() ? id : retired;
+    };
+    const auto when = [](const QDateTime& at) {
+        return at.isValid() ? QLocale().toString(at.toLocalTime(), QLocale::ShortFormat) : QStringLiteral("at an unknown time");
+    };
+    auto* d = new Dialog(window, 520);
+    begin(d, QStringLiteral("save"), Theme::Tone::Warning, QStringLiteral("Which saves should %1 use?").arg(name(target.runner)));
+    d->setObjectName(QStringLiteral("saveSyncConflict"));
+    d->body()->addWidget(paragraph(QStringLiteral("These saves of %1 changed in %2 and in another runner since they were last brought together, "
+                                                  "so the launcher doesn't guess. The copy you don't pick stays where it is: another runner's in its "
+                                                  "own folder, and a replaced %2 slot in the backups on the Saves page.")
+                                       .arg(game.title(), name(target.runner))));
+    for (const SaveSync::Step& step : plan.steps) {
+        if (step.kind != SaveSync::Step::Kind::Conflict)
+            continue;
+        d->body()->addSpacing(10);
+        const QString slot = step.display.isEmpty() ? step.container : QStringLiteral("%1 (%2)").arg(step.display, step.container);
+        d->body()->addWidget(paragraph(QStringLiteral("%1 — %2: saved %3 · %4: saved %5")
+                                           .arg(slot, name(target.runner), when(step.target->modified), name(step.source.runner), when(step.source.modified)),
+                                       Theme::Role::Text, Label::Style::Small));
+    }
+    const auto settle = [plan, data, next](SaveSync::Resolve resolve) {
+        SaveSync::apply(plan, resolve, data);
+        if (next)
+            next();
+    };
+    d->addButton(closeButton(d, QStringLiteral("Cancel")), true);
+    d->addButton(actionButton(d, QStringLiteral("Keep %1's").arg(name(target.runner)), [settle] { settle(SaveSync::Resolve::KeepTarget); },
+                              Button::Variant::Secondary));
+    d->addButton(actionButton(d, QStringLiteral("Use the newest"), [settle] { settle(SaveSync::Resolve::Newest); }));
+    d->open();
 }
 
 bool LaunchErrors::chooseEmulator(QWidget* parent, AppSettings& settings)
