@@ -1096,3 +1096,32 @@ fn a_traversal_of_rays_that_miss_ends_after_the_root_with_a_miss() {
         }
     }
 }
+
+/// A ray's miss in the reference, by node type: a triangle node (pointer bits 0 to 3) gives +inf over 1.0, then 0s,
+/// a box node all ones; through a range test written as a rejection the triangle's miss takes no hit, where all ones
+/// (a NaN distance) would.
+#[test]
+fn the_reference_misses_a_triangle_at_infinity_and_a_box_with_no_children() {
+    let triangle = [f32::INFINITY.to_bits(), 1.0f32.to_bits(), 0, 0];
+    for lanes in [32, 64] {
+        let case = |name: &str| cases().into_iter().find(|c| c.name == format!("{name}-{lanes}")).unwrap();
+        let miss = case("rays-miss");
+        for t in 0..16 {
+            let d = dump_of(&miss, 0, t);
+            let want = if t % 8 < 4 { triangle } else { [u32::MAX; 4] };
+            if t % 2 == 0 {
+                assert_eq!(&d[..4], &want, "image_bvh_intersect_ray, thread {t}");
+                assert_eq!(&d[4..8], &want, "image_bvh64_intersect_ray, thread {t}");
+            } else {
+                assert_eq!(d[0], t, "thread {t} is off and keeps its registers");
+            }
+        }
+        let range = case("rays-range");
+        for t in 0..8 {
+            let d = dump_of(&range, 0, t);
+            assert_eq!(&d[..4], &triangle, "thread {t}");
+            assert_eq!(d[4], f32::INFINITY.to_bits(), "t = +inf * 1.0, thread {t}");
+            assert_eq!(d[5], 0, "no hit, thread {t}");
+        }
+    }
+}
