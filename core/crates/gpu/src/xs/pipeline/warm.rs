@@ -132,6 +132,9 @@ impl Warmer {
         if pipeline_cache::has(&t.key) {
             return Ok(Built::Kept);
         }
+        if pipeline_cache::refused(&t.key) {
+            return Err("the host gave up compiling it before, on this adapter and driver".into());
+        }
         let Some(_admitted) = compile::admit_unless(t.dxil, || cancelled.load(Ordering::Relaxed)) else {
             return Ok(Built::Cancelled);
         };

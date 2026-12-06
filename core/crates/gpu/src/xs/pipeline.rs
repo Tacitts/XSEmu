@@ -29,7 +29,7 @@ use xsemu_telemetry::alloc::owner_scope;
 
 use super::abi::{Guid, IID_BLOB, Iface};
 use super::capture;
-use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, Hresult, S_OK, Unknown, hand_out};
+use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, Hresult, S_OK, Unknown, hand_out};
 use super::compile::{self, Need, Pending, Progress};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
@@ -1060,13 +1060,18 @@ impl Drop for Gate {
 
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
 /// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
-/// a kept one). A pipeline compiled here is kept under `key`.
+/// a kept one). A pipeline compiled here is kept under `key`; one the driver gave up compiling is kept as a refusal,
+/// which answers the next compile of `key` without asking the driver.
 fn with_kept(
     key: &[u8; 16],
     dxil: usize,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use std::sync::atomic::Ordering::Relaxed;
+    if pipeline_cache::refused(key) {
+        pipeline_cache::STATS.refusals_taken.fetch_add(1, Relaxed);
+        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(E_OUTOFMEMORY)));
+    }
     let mut turned_down = false;
     if let Some(blob) = pipeline_cache::load(key) {
         match create(Some(&blob)) {
@@ -1083,7 +1088,11 @@ fn with_kept(
     }
     // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
     let _admitted = turned_down.then(|| Gate::admit(dxil));
-    let made = create(None)?;
+    let made = create(None).inspect_err(|e| {
+        if e.code().0 == E_OUTOFMEMORY {
+            pipeline_cache::store_refusal(key);
+        }
+    })?;
     if pipeline_cache::enabled() {
         // SAFETY: a plain query on a live pipeline.
         if let Ok(blob) = unsafe { made.GetCachedBlob() } {
@@ -1289,9 +1298,9 @@ unsafe fn derive_graphics(
 /// The host pipeline `compile` makes on `device`'s host device, its time added to the driver compiles and logged with
 /// its `programs` when slow ([`pipeline_stats::set_slow_compiles`]): on the `gpu.compile` pool when `on_pool`, where a refusal can no
 /// longer reach the title and is logged at `site` with `what` it compiles and counted, else now, a refusal returned.
-/// It starts once [`compile::admit`] lets its `dxil` bytes, unless the pipeline cache holds its compiled form under
-/// `key`: that one is the driver reading a blob back, not a compile, so the memory gate doesn't hold it behind large
-/// compiles.
+/// It starts once [`compile::admit`] lets its `dxil` bytes, unless the pipeline cache holds its compiled form or a
+/// refusal under `key`: the driver reading a blob back, or no driver call at all, so the memory gate doesn't hold it
+/// behind large compiles.
 #[allow(clippy::too_many_arguments)]
 fn compiled(
     device: &ComPtr<Device>,
@@ -1305,14 +1314,15 @@ fn compiled(
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
-    let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
+    let compiles = move || !key.is_some_and(|k| pipeline_cache::has(&k) || pipeline_cache::refused(&k));
+    let admit = move || compiles().then(|| Gate::admit(dxil));
     if !on_pool {
         compile::job_at(Progress::MemoryGate);
         let _admitted = admit();
         compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
+    let gated = if compiles() { dxil } else { 0 };
     Ok(Pending::make_gated_next(gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
         compile::job_at(Progress::MemoryGate);
@@ -1873,6 +1883,32 @@ pub fn graphics() -> Vec<(&'static str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pipeline_the_driver_gave_up_compiling_isnt_compiled_again() {
+        let _one = pipeline_cache::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("xsemu-host-refusals-test-{}", std::process::id()));
+        pipeline_cache::set_folder(Some(dir.clone()), b"adapter, driver").unwrap();
+        let (gave_up, refused_otherwise) = (pipeline_cache::key(&[b"gave up"]), pipeline_cache::key(&[b"refused otherwise"]));
+        let calls = std::cell::Cell::new(0);
+        let refuse = |hr: Hresult| {
+            calls.set(calls.get() + 1);
+            Err(windows::core::Error::from_hresult(windows::core::HRESULT(hr)))
+        };
+        for _ in 0..2 {
+            let e = with_kept(&gave_up, 1, |_| refuse(E_OUTOFMEMORY)).unwrap_err();
+            assert_eq!(e.code().0, E_OUTOFMEMORY);
+        }
+        assert_eq!(calls.get(), 1, "the second compile is answered by the kept refusal");
+        for _ in 0..2 {
+            assert!(with_kept(&refused_otherwise, 1, |_| refuse(E_INVALIDARG)).is_err());
+        }
+        assert_eq!(calls.get(), 3, "only a compile the driver gave up on is kept as a refusal");
+        pipeline_cache::set_folder(None, &[]).unwrap();
+        assert!(with_kept(&gave_up, 1, |_| refuse(E_OUTOFMEMORY)).is_err());
+        assert_eq!(calls.get(), 4, "with nothing kept, the driver is asked");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_build_says_what_it_reads_its_buffers_as() {
