@@ -202,6 +202,107 @@ fn say(json_out: bool, line: &str, human: impl FnOnce() -> String) {
 /// until a run reports otherwise, and a report lasts one run, so every run's first builds are those. A record from
 /// before the common case, or a build after a report, has it off; warmed as recorded, it fills the caches with
 /// builds the next run's first binds don't ask for.
+/// The device the workers build on, replaced between builds: [`Swap::drain`] stops workers taking it, and once none
+/// holds it [`Swap::replace_if_idle`] drops it before making the next, so what the driver kept for the old one is gone
+/// before the new one starts.
+#[cfg(any(windows, test))]
+struct Swap<T> {
+    state: std::sync::Mutex<SwapState<T>>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(any(windows, test))]
+struct SwapState<T> {
+    current: Option<std::sync::Arc<T>>,
+    draining: bool,
+    held: usize,
+}
+
+#[cfg(any(windows, test))]
+impl<T> Swap<T> {
+    fn new(first: T) -> Self {
+        Swap {
+            state: std::sync::Mutex::new(SwapState { current: Some(std::sync::Arc::new(first)), draining: false, held: 0 }),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SwapState<T>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The current one, held until the guard drops; waits while one is being replaced, and `None` once none can be
+    /// made.
+    fn take(&self) -> Option<Held<'_, T>> {
+        let mut s = self.lock();
+        while s.draining {
+            s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        let t = s.current.clone()?;
+        s.held += 1;
+        Some(Held { swap: self, t })
+    }
+
+    /// Stops handing the current one out until [`Swap::replace_if_idle`] replaces it.
+    fn drain(&self) {
+        self.lock().draining = true;
+    }
+
+    fn draining(&self) -> bool {
+        self.lock().draining
+    }
+
+    /// While draining and no one holds it: drops the current one, then makes the next with `make` (none when it
+    /// fails, which ends every `take`), and hands that out. `None` while it can't yet; else whether `make` gave one.
+    fn replace_if_idle(&self, make: impl FnOnce() -> Option<T>) -> Option<bool> {
+        let mut s = self.lock();
+        if !s.draining || s.held > 0 {
+            return None;
+        }
+        drop(s.current.take());
+        s.current = make().map(std::sync::Arc::new);
+        s.draining = false;
+        let made = s.current.is_some();
+        drop(s);
+        self.changed.notify_all();
+        Some(made)
+    }
+}
+
+#[cfg(any(windows, test))]
+struct Held<'a, T> {
+    swap: &'a Swap<T>,
+    t: std::sync::Arc<T>,
+}
+
+#[cfg(any(windows, test))]
+impl<T> std::ops::Deref for Held<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.t
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T> Drop for Held<'_, T> {
+    fn drop(&mut self) {
+        self.swap.lock().held -= 1;
+        self.swap.changed.notify_all();
+    }
+}
+
+/// How long after a device is made the host's heaps are first read as its own: the telemetry's host pass reads them
+/// every 10 s.
+#[cfg(windows)]
+const RECYCLE_SETTLE: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// When the host's heaps, grown `grown_mb` past what they were once the device had settled, call for a new device:
+/// at `recycle_mb` or more, unless `recycle_mb` is 0.
+#[cfg(any(windows, test))]
+fn recycle_due(grown_mb: u64, recycle_mb: u64) -> bool {
+    recycle_mb > 0 && grown_mb >= recycle_mb
+}
+
 #[cfg(any(windows, test))]
 fn as_first_built(pipelines: &mut [xsemu_gpu::xs::record::Pipeline], tagged: impl Fn(&xsemu_gpu::xs::record::Digest) -> bool) {
     for p in pipelines {
@@ -228,10 +329,10 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     use xsemu_gpu::xs::record::Record;
     use xsemu_gpu::xs::warm::{Built, Translated, Warmer};
     use xsemu_settings::Store;
-    use xsemu_telemetry::Owner;
     use xsemu_telemetry::alloc::owner_scope;
     use xsemu_telemetry::sampler::{self, Sampler};
     use xsemu_telemetry::thread::{Role, spawn, spawn_with_stack};
+    use xsemu_telemetry::{Domain, Owner};
 
     let json_out = opts.progress_json;
     let started = Instant::now();
@@ -338,8 +439,9 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if let Ok(k) = store.key::<i64>("gpu.compile_stack_mb") {
         xsemu_gpu::xs::compile::set_stack_mb(store.get(k).max(0) as usize);
     }
-    let warmer = match Warmer::new(gpu, on("gpu.raytracing"), &record) {
-        Ok(w) => Arc::new(w),
+    let raytracing = on("gpu.raytracing");
+    let warmer = match Warmer::new(gpu, raytracing, &record) {
+        Ok(w) => w,
         Err(hr) => return fail(NO_DEVICE, format!("the console device: {hr:#010x}")),
     };
     eprintln!(
@@ -357,8 +459,10 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let threads = if opts.threads == 0 { xsemu_gpu::xs::compile::threads() } else { opts.threads };
     xsemu_gpu::xs::compile::set_threads(threads);
     let total = record.pipelines.len() as u64;
-    let pipelines = Arc::new(record.pipelines);
-    let pipeline_keys = Arc::new(record.keys);
+    let pipelines = Arc::new(std::mem::take(&mut record.pipelines));
+    let pipeline_keys = Arc::new(std::mem::take(&mut record.keys));
+    let swap = Arc::new(Swap::new(warmer));
+    let recycle_mb = store.key::<i64>("warmup.recycle_mb").map(|k| store.get(k).max(0) as u64).unwrap_or(0);
     say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
     let cancel = Arc::new(AtomicBool::new(false));
     if json_out {
@@ -374,8 +478,8 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let phase_started = Instant::now();
     let workers: Vec<_> = (0..threads)
         .filter_map(|k| {
-            let (warmer, pipelines, counts, next, keys, cancel, said, waiting) = (
-                warmer.clone(),
+            let (swap, pipelines, counts, next, keys, cancel, said, waiting) = (
+                swap.clone(),
                 pipelines.clone(),
                 counts.clone(),
                 next.clone(),
@@ -387,18 +491,19 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
             let (pipeline_keys, same_as_another) = (pipeline_keys.clone(), same_as_another.clone());
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
-                let compile = |t: Translated, wait: bool| warmer.compile(t, &cancel, wait, |dxil| counts.running(dxil));
                 let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
-                let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
-                    Err(why) => Some(Err(why)),
-                    Ok(Err(built)) => Some(Ok(Some(built))),
-                    Ok(Ok(t)) if !again && !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some(Ok(None)),
-                    Ok(Ok(t)) => match compile(t, wait) {
-                        Ok(Err(_)) => None,
-                        built => Some(built.map(|b| b.ok())),
-                    },
-                };
                 while !cancel.load(Ordering::Relaxed) {
+                    let Some(warmer) = swap.take() else { break };
+                    let compile = |t: Translated, wait: bool| warmer.compile(t, &cancel, wait, |dxil| counts.running(dxil));
+                    let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
+                        Err(why) => Some(Err(why)),
+                        Ok(Err(built)) => Some(Ok(Some(built))),
+                        Ok(Ok(t)) if !again && !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some(Ok(None)),
+                        Ok(Ok(t)) => match compile(t, wait) {
+                            Ok(Err(_)) => None,
+                            built => Some(built.map(|b| b.ok())),
+                        },
+                    };
                     let mut outcome = None;
                     let first_held = held().pop_front();
                     if let Some(n) = first_held {
@@ -454,8 +559,44 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         })
         .collect();
     let mut held = xsemu_gpu::xs::compile::held_for_memory();
+    let host_heaps_mb = || {
+        sampler::try_latest().and_then(|s| {
+            s.owners.iter().find(|r| r.owner == Owner::HostHeaps && r.domain == Domain::Ram).map(|r| r.bytes.max(0) as u64 >> 20)
+        })
+    };
+    let (mut settled_from, mut baseline, mut recycles) = (Instant::now(), None, 0u32);
     while workers.iter().any(|w| !w.is_finished()) {
         std::thread::sleep(Duration::from_millis(250));
+        if swap.draining() {
+            match swap
+                .replace_if_idle(|| xsemu_gpu::device::Gpu::new(opts.warp).ok().and_then(|g| Warmer::new(g, raytracing, &record).ok()))
+            {
+                Some(true) => {
+                    recycles += 1;
+                    (settled_from, baseline) = (Instant::now(), None);
+                    eprintln!("xsemu-core: warm-up: a new device made, the old one released ({recycles} so far)");
+                }
+                Some(false) => {
+                    eprintln!("xsemu-core: warm-up: no new device could be made; stopping");
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                None => {}
+            }
+        } else if settled_from.elapsed() >= RECYCLE_SETTLE
+            && let Some(mb) = host_heaps_mb()
+        {
+            match baseline {
+                None => baseline = Some(mb),
+                Some(b) if recycle_due(mb.saturating_sub(b), recycle_mb) => {
+                    eprintln!(
+                        "xsemu-core: warm-up: host.heaps {mb} MB, {} MB past the device's {b} MB (warmup.recycle_mb {recycle_mb}): a new device once the running builds end",
+                        mb - b
+                    );
+                    swap.drain();
+                }
+                Some(_) => {}
+            }
+        }
         if phase_started.elapsed().as_millis() % 1000 >= 250 {
             continue;
         }
@@ -467,6 +608,9 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     }
     for w in workers {
         let _ = w.join();
+    }
+    if recycles > 0 {
+        eprintln!("xsemu-core: warm-up: {recycles} new devices, each once host.heaps grew {recycle_mb} MB");
     }
     let secs = phase_started.elapsed().as_secs_f64();
     let line = progress_line(BOUND, &counts, total, secs, None, false);
@@ -519,6 +663,61 @@ fn other_core() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_is_replaced_only_once_no_build_holds_it_and_none_starts_on_it_meanwhile() {
+        let swap = std::sync::Arc::new(Swap::new(1));
+        let held = swap.take().expect("the first");
+        assert_eq!(*held, 1);
+        assert_eq!(swap.replace_if_idle(|| Some(2)), None, "not draining");
+        swap.drain();
+        assert_eq!(swap.replace_if_idle(|| Some(2)), None, "a build still holds it");
+        let taker = {
+            let swap = swap.clone();
+            std::thread::spawn(move || swap.take().map(|t| *t))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!taker.is_finished(), "no build starts on a device being replaced");
+        drop(held);
+        assert_eq!(swap.replace_if_idle(|| Some(2)), Some(true));
+        assert_eq!(taker.join().unwrap(), Some(2), "the waiting build takes the new one");
+        assert!(!swap.draining());
+    }
+
+    #[test]
+    fn the_old_device_is_gone_before_the_next_is_made() {
+        struct Tracked(std::sync::Arc<AtomicU64>);
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let dropped = std::sync::Arc::new(AtomicU64::new(0));
+        let swap = Swap::new(Tracked(dropped.clone()));
+        swap.drain();
+        let seen = swap.replace_if_idle(|| {
+            Some(dropped.load(Ordering::Relaxed)).map(|n| {
+                assert_eq!(n, 1, "the old one dropped first");
+                Tracked(dropped.clone())
+            })
+        });
+        assert_eq!(seen, Some(true));
+    }
+
+    #[test]
+    fn no_new_device_ends_every_build() {
+        let swap = Swap::new(1);
+        swap.drain();
+        assert_eq!(swap.replace_if_idle(|| None), Some(false));
+        assert!(swap.take().is_none());
+    }
+
+    #[test]
+    fn a_new_device_is_due_once_the_host_heaps_grow_the_setting() {
+        assert!(!recycle_due(4095, 4096));
+        assert!(recycle_due(4096, 4096));
+        assert!(!recycle_due(60_000, 0), "0 never replaces it");
+    }
 
     /// A recorded shape without the common case (from before it, or after a report), and a pipeline built with no
     /// shape, are warmed as a run's first binds build them: each tagged program for its common case, the others as

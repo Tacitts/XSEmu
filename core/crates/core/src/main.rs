@@ -60,6 +60,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "warmup.recycle_mb",
+        group: "Warm-up",
+        label: "New device every",
+        help: "Warm-up replaces its D3D12 device, between builds, each time the host's heaps grow this much past what they were once the device had settled: the driver keeps memory for every pipeline it refuses for lack of it, and gives it back only with the device. 0 never replaces it.",
+        kind: Kind::Int { min: 0, max: 65536, default: 4096, unit: "MB" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "telemetry.grab",
         group: "Telemetry",
         label: "Frame grabs",
