@@ -260,7 +260,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let next = Arc::new(AtomicU64::new(0));
     let keys = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let said = Arc::new(AtomicU64::new(0));
-    let waiting: Arc<Mutex<VecDeque<(usize, Translated)>>> = Arc::default();
+    let waiting: Arc<Mutex<VecDeque<usize>>> = Arc::default();
     let phase_started = Instant::now();
     let workers: Vec<_> = (0..threads)
         .filter_map(|k| {
@@ -286,36 +286,39 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                     built
                 };
                 let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
+                let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
+                    Err(why) => Some(Err(why)),
+                    Ok(Err(built)) => Some(Ok(Some(built))),
+                    Ok(Ok(t)) if !again && !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some(Ok(None)),
+                    Ok(Ok(t)) => match compile(t, wait) {
+                        Ok(Err(_)) => None,
+                        built => Some(built.map(|b| b.ok())),
+                    },
+                };
                 while !cancel.load(Ordering::Relaxed) {
                     let mut outcome = None;
                     let first_held = held().pop_front();
-                    if let Some((n, t)) = first_held {
-                        match compile(t, false) {
-                            Ok(Err(t)) => held().push_front((n, t)),
-                            built => outcome = Some((n, built.map(|b| b.ok()))),
+                    if let Some(n) = first_held {
+                        match attempt(n, true, false) {
+                            None => held().push_front(n),
+                            Some(o) => outcome = Some((n, o)),
                         }
                     }
                     if outcome.is_none() {
                         let n = next.fetch_add(1, Ordering::Relaxed) as usize;
-                        outcome = match pipelines.get(n) {
-                            Some(p) => match warmer.translate(p) {
-                                Err(why) => Some((n, Err(why))),
-                                Ok(Err(built)) => Some((n, Ok(Some(built)))),
-                                Ok(Ok(t)) if !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some((n, Ok(None))),
-                                Ok(Ok(t)) => match compile(t, false) {
-                                    Ok(Err(t)) => {
-                                        held().push_back((n, t));
-                                        None
-                                    }
-                                    built => Some((n, built.map(|b| b.ok()))),
-                                },
-                            },
-                            None => {
-                                let last_held = held().pop_front();
-                                match last_held {
-                                    Some((n, t)) => Some((n, compile(t, true).map(|b| b.ok()))),
-                                    None => break,
+                        outcome = if n < pipelines.len() {
+                            match attempt(n, false, false) {
+                                None => {
+                                    held().push_back(n);
+                                    None
                                 }
+                                Some(o) => Some((n, o)),
+                            }
+                        } else {
+                            let last_held = held().pop_front();
+                            match last_held {
+                                Some(n) => attempt(n, true, true).map(|o| (n, o)),
+                                None => break,
                             }
                         };
                     }
