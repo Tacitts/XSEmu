@@ -19,9 +19,10 @@ use xsemu_telemetry::ranges::{Span, span};
 
 use super::{Bindless, buffer_desc};
 
-/// Remap entries kept for looked-up T#s and S#s.
-pub const RESOURCE_SLOTS: u32 = 4096;
-pub const SAMPLER_SLOTS: u32 = 1024;
+/// Remap entries kept for looked-up T#s and S#s: half their buckets, so a full range leaves each probe run of
+/// [`PROBES`] half empty on average.
+pub const RESOURCE_SLOTS: u32 = RESOURCE_BUCKETS / 2;
+pub const SAMPLER_SLOTS: u32 = SAMPLER_BUCKETS / 2;
 /// The addresses looked-up T# slot `n` is noted under, `ADDRESSES + 32 * n`: past the 57-bit address space, so no
 /// title memory or heap holds them.
 const ADDRESSES: u64 = 0xFFFF_0000_0000_0000;
@@ -104,34 +105,37 @@ impl Dynamic {
     }
 
     /// The requests shaders finished writing since the last take, each bank and its words, the malformed left out:
-    /// from the ring up to the first record still being written, each record's dword 0 and hash bit cleared once taken.
-    /// Records overwritten before they were taken would leave their bits set, so then every bit is cleared and those
-    /// words are asked for again.
+    /// from the ring up to the first record not yet holding its request's tag, read again after the words so a record
+    /// rewritten meanwhile ends the take. With more requests written than the ring holds, the untaken ones were
+    /// overwritten or are being, so they're skipped. Every hash bit is cleared, so words a wave still misses (those
+    /// skipped among them) are asked for again.
     fn take(&self, taken: &mut u32) -> Vec<Key> {
         let count = self.dword(HEADER);
         if count.wrapping_sub(*taken) > MAX_REQUESTS {
-            *taken = count.wrapping_sub(MAX_REQUESTS);
-            for w in 0..REQUESTED_BITS / 32 {
-                self.set(REQUESTED + 4 * w, 0);
-            }
+            *taken = count;
         }
         let mut keys = Vec::new();
         while *taken != count {
             let at = REQUESTS + (*taken & (MAX_REQUESTS - 1)) * RECORD;
-            let head = self.dword(at);
-            if head == 0 {
+            let tag = taken.wrapping_add(1);
+            if self.dword(at) != tag {
                 break;
             }
-            let (bank, len) = (head & 0xFF, head >> 8);
-            if matches!((bank, len), (0, 4 | 8) | (1, 4)) {
-                let words: [u32; 8] = std::array::from_fn(|k| if (k as u32) < len { self.dword(at + 4 + 4 * k as u32) } else { 0 });
-                let h = hash(&words[..len as usize]);
-                let word = REQUESTED + 4 * (h >> 5 & (REQUESTED_BITS / 32 - 1));
-                self.set(word, self.dword(word) & !(1 << (h & 31)));
+            let shape = self.dword(at + 4);
+            let (bank, len) = (shape & 0xFF, shape >> 8);
+            let well_formed = matches!((bank, len), (0, 4 | 8) | (1, 4));
+            let words: [u32; 8] =
+                std::array::from_fn(|k| if well_formed && (k as u32) < len { self.dword(at + 8 + 4 * k as u32) } else { 0 });
+            if self.dword(at) != tag {
+                break;
+            }
+            if well_formed {
                 keys.push((bank, len, words));
             }
-            self.set(at, 0);
-            *taken = taken.wrapping_add(1);
+            *taken = tag;
+        }
+        for w in 0..REQUESTED_BITS / 32 {
+            self.set(REQUESTED + 4 * w, 0);
         }
         keys
     }
