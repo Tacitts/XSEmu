@@ -66,8 +66,9 @@ pub(crate) fn add(index: u8, bytes: i64, blocks: i64) {
     }
 }
 
-/// The sites holding the most memory now, biggest first, at most `n`: where, owner, domain, bytes and blocks alive.
-pub fn top(n: usize) -> Vec<(String, Owner, Domain, u64, u64)> {
+/// The sites holding the most memory now, biggest first, at most `n`: each named by its owner, domain and place (the
+/// sites past the table's room together, of any owner, as "other sites"), with the bytes and blocks alive.
+pub fn top(n: usize) -> Vec<(String, u64, u64)> {
     let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(table) = table.as_ref() else { return Vec::new() };
     let mut rows: Vec<_> = table
@@ -78,16 +79,16 @@ pub fn top(n: usize) -> Vec<(String, Owner, Domain, u64, u64)> {
             let i = k + 1;
             let file = at.file().replace('\\', "/");
             let file = file.rfind("crates/").map_or(file.as_str(), |p| &file[p + "crates/".len()..]).to_owned();
-            let bytes = BYTES[i].load(Ordering::Relaxed).max(0) as u64;
-            (format!("{file}:{}", at.line()), *owner, *domain, bytes, BLOCKS[i].load(Ordering::Relaxed).max(0) as u64)
+            let named = format!("{} {} {file}:{}", owner.label(), domain.label(), at.line());
+            (named, BYTES[i].load(Ordering::Relaxed).max(0) as u64, BLOCKS[i].load(Ordering::Relaxed).max(0) as u64)
         })
         .chain((table.places.len() >= SITES - 2).then(|| {
             let i = SITES - 1;
-            ("other sites".to_owned(), Owner::CoreHeap, Domain::Ram, BYTES[i].load(Ordering::Relaxed).max(0) as u64, 0)
+            ("other sites".to_owned(), BYTES[i].load(Ordering::Relaxed).max(0) as u64, BLOCKS[i].load(Ordering::Relaxed).max(0) as u64)
         }))
-        .filter(|r| r.3 > 0)
+        .filter(|r| r.1 > 0)
         .collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.3));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1));
     rows.truncate(n);
     rows
 }
@@ -100,9 +101,9 @@ pub fn line() -> Option<String> {
     const MB: f64 = 1024.0 * 1024.0;
     let rows: Vec<String> = top(24)
         .into_iter()
-        .map(|(at, owner, domain, bytes, blocks)| {
+        .map(|(named, bytes, blocks)| {
             let blocks = if blocks > 0 { format!(" in {blocks} blocks") } else { String::new() };
-            format!("{} {} {at} {:.1} MB{blocks}", owner.label(), domain.label(), bytes as f64 / MB)
+            format!("{named} {:.1} MB{blocks}", bytes as f64 / MB)
         })
         .collect();
     Some(format!("memory sites: {}", if rows.is_empty() { "none holds any".to_owned() } else { rows.join(", ") }))
@@ -118,7 +119,7 @@ mod tests {
     static A: TaggedAlloc<System> = TaggedAlloc::new(System);
 
     fn held(at: &str) -> Option<(u64, u64)> {
-        top(SITES).into_iter().find(|r| r.0 == at).map(|r| (r.3, r.4))
+        top(SITES).into_iter().find(|r| r.0 == at).map(|r| (r.1, r.2))
     }
 
     #[test]
@@ -136,11 +137,11 @@ mod tests {
             // SAFETY: non-zero layout.
             unsafe { A.alloc(layout) }
         };
-        let here = format!("telemetry/src/sites.rs:{scoped}");
+        let here = format!("overlay RAM telemetry/src/sites.rs:{scoped}");
         assert_eq!(held(&here), Some((1000, 1)));
         let charged = line!() + 1;
         let mut c = charge(Owner::Overlay, Domain::Vram, 4096);
-        let there = format!("telemetry/src/sites.rs:{charged}");
+        let there = format!("overlay VRAM telemetry/src/sites.rs:{charged}");
         assert_eq!(held(&there), Some((4096, 0)));
         c.resize(1024);
         assert_eq!(held(&there), Some((1024, 0)));
