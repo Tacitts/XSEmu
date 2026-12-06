@@ -22,13 +22,6 @@ pub const ANOTHER_CORE: u8 = 3;
 pub const NO_DEVICE: u8 = 2;
 
 #[cfg(windows)]
-/// Compile threads when none are asked for, at most the PC's hardware threads. On the RTX 3080 (33 pipelines,
-/// 2026-12-05): 518 s on one thread, 186 s on 4, 157 s on 8, each compile 15.7, 17.4 and 18.9 s on average; the same
-/// 33 split over 4 or 8 processes cost each compile the same (17.8 and 17.5 s), so threads, which share one queue,
-/// win. The compile memory gate holds the large ones back when RAM runs short.
-pub const DEFAULT_THREADS: usize = 8;
-
-#[cfg(windows)]
 /// DXIL bytes from which a compile counts among the giants the progress lines name.
 const GIANT_DXIL: usize = 1 << 20;
 
@@ -154,12 +147,13 @@ fn say(json_out: bool, line: &str, human: impl FnOnce() -> String) {
 
 #[cfg(windows)]
 pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
+    use std::collections::VecDeque;
     use std::process::ExitCode;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use xsemu_gpu::xs::record::Record;
-    use xsemu_gpu::xs::warm::{Built, Warmer};
+    use xsemu_gpu::xs::warm::{Built, Translated, Warmer};
     use xsemu_settings::Store;
     use xsemu_telemetry::Owner;
     use xsemu_telemetry::alloc::owner_scope;
@@ -252,7 +246,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         }
     );
 
-    let threads = if opts.threads == 0 { DEFAULT_THREADS.min(xsemu_gpu::xs::compile::hardware_threads()) } else { opts.threads };
+    let threads = if opts.threads == 0 { xsemu_gpu::xs::compile::threads() } else { opts.threads };
     xsemu_gpu::xs::compile::set_threads(threads);
     let total = record.pipelines.len() as u64;
     let pipelines = Arc::new(record.pipelines);
@@ -266,29 +260,66 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let next = Arc::new(AtomicU64::new(0));
     let keys = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let said = Arc::new(AtomicU64::new(0));
+    let waiting: Arc<Mutex<VecDeque<(usize, Translated)>>> = Arc::default();
     let phase_started = Instant::now();
     let workers: Vec<_> = (0..threads)
         .filter_map(|k| {
-            let (warmer, pipelines, counts, next, keys, cancel, said) =
-                (warmer.clone(), pipelines.clone(), counts.clone(), next.clone(), keys.clone(), cancel.clone(), said.clone());
+            let (warmer, pipelines, counts, next, keys, cancel, said, waiting) = (
+                warmer.clone(),
+                pipelines.clone(),
+                counts.clone(),
+                next.clone(),
+                keys.clone(),
+                cancel.clone(),
+                said.clone(),
+                waiting.clone(),
+            );
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
+                let compile = |t: Translated, wait: bool| {
+                    let giant = t.dxil >= GIANT_DXIL;
+                    counts.in_flight.fetch_add(1, Ordering::Relaxed);
+                    counts.giants.fetch_add(u64::from(giant), Ordering::Relaxed);
+                    let built = warmer.compile(t, &cancel, wait);
+                    counts.giants.fetch_sub(u64::from(giant), Ordering::Relaxed);
+                    counts.in_flight.fetch_sub(1, Ordering::Relaxed);
+                    built
+                };
+                let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
                 while !cancel.load(Ordering::Relaxed) {
-                    let n = next.fetch_add(1, Ordering::Relaxed) as usize;
-                    let Some(p) = pipelines.get(n) else { break };
-                    let outcome = warmer.translate(p).and_then(|t| match t {
-                        Err(built) => Ok(Some(built)),
-                        Ok(t) if !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Ok(None),
-                        Ok(t) => {
-                            let giant = t.dxil >= GIANT_DXIL;
-                            counts.in_flight.fetch_add(1, Ordering::Relaxed);
-                            counts.giants.fetch_add(u64::from(giant), Ordering::Relaxed);
-                            let built = warmer.compile(t, &cancel);
-                            counts.giants.fetch_sub(u64::from(giant), Ordering::Relaxed);
-                            counts.in_flight.fetch_sub(1, Ordering::Relaxed);
-                            built.map(Some)
+                    let mut outcome = None;
+                    let first_held = held().pop_front();
+                    if let Some((n, t)) = first_held {
+                        match compile(t, false) {
+                            Ok(Err(t)) => held().push_front((n, t)),
+                            built => outcome = Some((n, built.map(|b| b.ok()))),
                         }
-                    });
+                    }
+                    if outcome.is_none() {
+                        let n = next.fetch_add(1, Ordering::Relaxed) as usize;
+                        outcome = match pipelines.get(n) {
+                            Some(p) => match warmer.translate(p) {
+                                Err(why) => Some((n, Err(why))),
+                                Ok(Err(built)) => Some((n, Ok(Some(built)))),
+                                Ok(Ok(t)) if !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some((n, Ok(None))),
+                                Ok(Ok(t)) => match compile(t, false) {
+                                    Ok(Err(t)) => {
+                                        held().push_back((n, t));
+                                        None
+                                    }
+                                    built => Some((n, built.map(|b| b.ok()))),
+                                },
+                            },
+                            None => {
+                                let last_held = held().pop_front();
+                                match last_held {
+                                    Some((n, t)) => Some((n, compile(t, true).map(|b| b.ok()))),
+                                    None => break,
+                                }
+                            }
+                        };
+                    }
+                    let Some((n, outcome)) = outcome else { continue };
                     match outcome {
                         Ok(Some(Built::Cancelled)) => break,
                         Ok(None) => counts.same.fetch_add(1, Ordering::Relaxed),
