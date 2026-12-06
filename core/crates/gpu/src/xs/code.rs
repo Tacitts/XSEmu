@@ -54,7 +54,7 @@ pub struct Code {
     chunk: Arc<Chunk>,
     first: u32,
     units: u32,
-    /// The program the code is, named for `gpu.time_calls` (hashed only while it's on).
+    /// The program the code is, named for `gpu.time_calls` and the indirect guard's log (hashed only while either is on).
     pub program: super::call_times::Program,
 }
 
@@ -95,7 +95,7 @@ impl CodeArena {
         unsafe {
             std::ptr::copy_nonoverlapping(code.as_ptr().cast::<u8>(), chunk.upload.at.add(first as usize * ALIGN as usize), code.len() * 4)
         };
-        let program = if super::call_times::on() {
+        let program = if super::call_times::on() || super::clamp::budget().is_some() {
             super::call_times::Program::of(code)
         } else {
             super::call_times::Program { id: 0, dwords: code.len() as u32 }
