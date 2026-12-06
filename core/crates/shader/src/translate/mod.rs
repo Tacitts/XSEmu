@@ -635,6 +635,22 @@ fn translate_with(
         if let (Some(lowered), Some(body)) = (&lowered, &m.function(main).body) {
             crate::testing::accesses::tally(body, lowered);
         }
+        #[cfg(any(test, feature = "testing"))]
+        if std::env::var_os("XSEMU_DXOPS").is_some()
+            && let Some(body) = &m.function(main).body
+        {
+            let mut n: HashMap<String, usize> = HashMap::new();
+            let placed = body.placed();
+            for (_, inst) in body.insts.iter().enumerate().filter(|(i, _)| placed[*i]) {
+                if let crate::dxil::Op::Call(f, _) = inst.op {
+                    *n.entry(m.function(f).name.clone()).or_default() += 1;
+                }
+            }
+            let mut v: Vec<_> = n.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            let ops: Vec<String> = v.iter().take(16).map(|(k, c)| format!("{}={c}", k.trim_start_matches("dx.op."))).collect();
+            println!("# dxops blocks={} {}", body.blocks.len(), ops.join(" "));
+        }
         main
     };
     let mut entry = match (&pixel, &vertex) {
