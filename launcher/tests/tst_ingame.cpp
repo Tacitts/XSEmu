@@ -118,6 +118,7 @@ void TestInGame::initTestCase()
     standIn.windowReadyLine = QStringLiteral("presenting to a window");
     standIn.options.clear();
     standIn.settings.clear();
+    standIn.setup.clear(); // larp's NVIDIA driver step is larp's own; the stand-in plays at once
     RunnerSpec::PrecacheStep precompile;
     precompile.args = QStringList{QStringLiteral("precompile")};
     precompile.parser = QStringLiteral("kelvaroq");

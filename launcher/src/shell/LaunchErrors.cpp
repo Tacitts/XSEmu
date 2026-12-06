@@ -653,6 +653,101 @@ void LaunchErrors::showLaunchProblem(QWidget* window, Services& s, const Game& g
     }
 }
 
+namespace {
+
+using SetupStep = RunnerSpec::SetupStep;
+
+void setupSteps(QPointer<QWidget> window, Services& s, const RunnerSpec& spec, const QList<SetupStep>& due, int i, std::function<void()> play);
+
+// The dialog for one step that is not set: what it is, what its last run said, and its action.
+void askSetup(QPointer<QWidget> window, Services& s, const RunnerSpec& spec, const SetupStep& step, const RunnerSetup::Result& last,
+              std::function<void()> next)
+{
+    if (!window)
+        return;
+    using O = SetupStep::Outcome;
+    auto* d = new Dialog(window, 520);
+    d->setObjectName(QStringLiteral("runnerSetupDialog"));
+    const bool failed = last.outcome == O::Failed;
+    begin(d, QStringLiteral("warning"), failed ? Theme::Tone::Danger : Theme::Tone::Warning,
+          failed ? QStringLiteral("%1: the %2 could not be set").arg(spec.name, step.label) : QStringLiteral("%1 needs the %2").arg(spec.name, step.label));
+    if (!step.description.isEmpty())
+        d->body()->addWidget(paragraph(step.description));
+    QString now;
+    if (failed)
+        now = last.line.isEmpty() ? QStringLiteral("It ended with exit code %1.").arg(last.exitCode) : last.line;
+    else if (last.outcome == O::NeedsAdmin || step.elevate == SetupStep::Elevate::Always)
+        now = QStringLiteral("It is not set on this PC, and only an administrator can set it: Windows asks for administrator rights once when you choose %1.").arg(step.action);
+    else
+        now = QStringLiteral("It is not set on this PC.");
+    d->body()->addSpacing(12);
+    auto* status = paragraph(now, failed ? Theme::Role::Danger : Theme::Role::Text2, Label::Style::Small);
+    status->setObjectName(QStringLiteral("runnerSetupStatus"));
+    d->body()->addWidget(status);
+    d->addButton(closeButton(d, QStringLiteral("Cancel"), Button::Variant::Ghost));
+    d->addButton(actionButton(d, QStringLiteral("Play without it"), next, Button::Variant::Secondary));
+    const RunnerSpec copy = spec;
+    d->addButton(actionButton(d, step.action, [window, &s, copy, step, next] {
+        const bool started = s.runnerSetup.run(copy, step, RunnerSetup::Mode::Apply, true, [window, &s, copy, step, next](const RunnerSetup::Result& r) {
+            if (r.outcome == SetupStep::Outcome::Done || r.outcome == SetupStep::Outcome::NotApplicable)
+                next();
+            else
+                askSetup(window, s, copy, step, r, next);
+        });
+        if (!started)
+            askSetup(window, s, copy, step, {SetupStep::Outcome::Failed, -1, false, QStringLiteral("It is already running; try again once it has finished.")}, next);
+    }, Button::Variant::Primary, QStringLiteral("shield")), true);
+    d->open();
+}
+
+void setupSteps(QPointer<QWidget> window, Services& s, const RunnerSpec& spec, const QList<SetupStep>& due, int i, std::function<void()> play)
+{
+    if (i >= due.size()) {
+        if (window)
+            play();
+        return;
+    }
+    const SetupStep step = due.at(i);
+    auto next = [window, &s, spec, due, i, play] { setupSteps(window, s, spec, due, i + 1, play); };
+    const bool started = s.runnerSetup.run(spec, step, RunnerSetup::Mode::Quiet, false, [window, &s, spec, step, next](const RunnerSetup::Result& r) {
+        if (r.outcome == SetupStep::Outcome::Done || r.outcome == SetupStep::Outcome::NotApplicable)
+            next();
+        else
+            askSetup(window, s, spec, step, r, next);
+    });
+    // already running (another Play's check, or its button on the Runners page): this Play stops here and
+    // says so, rather than start the game before the step has answered
+    if (!started && window) {
+        auto* d = new Dialog(window, 460);
+        d->setObjectName(QStringLiteral("runnerSetupBusy"));
+        begin(d, QStringLiteral("info"), Theme::Tone::Neutral, QStringLiteral("%1: its %2 is running now").arg(spec.name, step.label));
+        d->body()->addWidget(paragraph(QStringLiteral("Play again once it has finished.")));
+        d->addButton(closeButton(d, QStringLiteral("Close")));
+        d->open();
+    }
+}
+
+}
+
+void LaunchErrors::setupThenPlay(QWidget* window, Services& s, const Game& game, std::function<void()> play)
+{
+    const RunnerSpec* runner = s.emulator.runnerFor(game);
+    if (!runner || runner->setup.isEmpty()) {
+        play();
+        return;
+    }
+    const RunnerSpec spec = *runner;
+    setupSteps(window, s, spec, s.runnerSetup.due(spec, s.hardware.info().gpuVendorId), 0, std::move(play));
+}
+
+QString LaunchErrors::setupHint(Services& s, const RunnerSpec& runner)
+{
+    const SetupStep* step = s.runnerSetup.unsettled(runner, s.hardware.info().gpuVendorId);
+    if (!step)
+        return {};
+    return QStringLiteral("%1 needs the %2, which is not set on this PC: %3 on its card on the Runners page sets it.").arg(runner.name, step->label, step->action);
+}
+
 QString LaunchErrors::logsFolder(const Game& game)
 {
     return Paths::logsDir(game.titleId());
@@ -701,6 +796,8 @@ LaunchErrors::ExitReport LaunchErrors::describeExit(const EmulatorController::Ex
         r.body = info.message.isEmpty() ? QStringLiteral("XSEmu Core reported an error while starting the game.") : info.message;
         break;
     }
+    if (!info.hint.isEmpty())
+        r.body += QLatin1Char(' ') + info.hint;
     const bool report = QFileInfo::exists(Paths::reportJson(info.game.titleId()));
     r.detailPath = QDir::toNativeSeparators(report ? Paths::reportJson(info.game.titleId()) : logsFolder(info.game));
     r.detailNote = report ? QStringLiteral("Exit code %1. The log and this crash report stay on this PC; nothing is uploaded.").arg(Format::exitCode(info.exitCode))

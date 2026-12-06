@@ -16,14 +16,15 @@
         "brokenVersions: 2026.12.05 shipped an empty shader-replace\\ folder (CAPA-137, ZOR-833), so its ray-traced shadows and lighting are wrong; the launcher offers the pin and refuses Play until it is updated. clearOnVersionChange: larp's translated shaders (keyed by the translator's build) and pipeline blobs (named by the final code's hash, a replacement's included) cannot serve another version's output, but each version change leaves the last one's behind, gigabytes of it; the launcher empties both before the first run of a new version. dstorage and images are kept.",
         "never set: LARP_OWNED, which the script fills from options.ini's licenses line (all by default) with the store ids of two paid add-ons, so the title sees their licences as valid. Unset, larp reports no add-on as owned (larp-hle xstore.rs), and the launcher clears it with every other LARP_* name.",
         "DLSS, Streamline and FSR are NVIDIA's and AMD's own libraries. From 2026.12.06 the author's package leaves them out, and its configure.cmd offers to download them (bin\\libraries.ps1): nvngx_dlss.dll of DLSS 310.9.16 from github.com/NVIDIA/DLSS at commit 9981c63, six files of Streamline 2.14.16's release archive (sl.interposer, sl.common, sl.dlss_g, sl.reflex, sl.pcl, nvngx_dlssg), and FidelityFX 2.4.0's loader, upscaler and frame generation from the FidelityFX SDK at commit 7539ae8, each checked by SHA-256. The launcher installs one archive and has no step that fetches into a release install, so XSEmu's package carries those same files, each with the SHA-256 the script checks: bin\\dlss, bin\\streamline and bin\\fsr, each with its licence text (DLSS's LICENSE.txt; Streamline's license.txt, nvngx_dlss.license.txt, reflex.license.txt and 3rd-party-licenses.md; FidelityFX's licence). This keeps what 2026.12.05.3 shipped (DLSS and FSR, now with Streamline's frame generation too); NVIDIA's licence lets DLSS go out inside an application, not on its own, and AMD's allows binary redistribution with its notice. LARP_DLSS_PATH and LARP_FSR_PATH name bin\\dlss and bin\\fsr, and larp looks for bin\\streamline beside its executable by itself. Fetching them on consent at install, so the author's own package can be pinned, needs a launcher change (a follow-up).",
-        "the NVIDIA driver setting: larp needs 0x001ABC0F with bit 0x40000000 (a larger shader heap) in the driver's profile for larp.exe, the one otherwise set with NVIDIA Profile Inspector. larp.exe nvprofile writes it (exit 0 set, 1 failed, 2 needs administrator rights, 3 nothing to do), and the author's configure.cmd runs it, then again as administrator if needed. Only an administrator can write the driver's settings, so the launcher does not run it; the card's note says how, and larp's log says at each start whether it is set."
+        "the NVIDIA driver setting: larp needs 0x001ABC0F with bit 0x40000000 (a larger shader heap) in the driver's profile for larp.exe, the one otherwise set with NVIDIA Profile Inspector; without it the game is reported to crash on NVIDIA's driver with the device removed (larp's own message: 'on NVIDIA check the shader heap'). setup runs larp.exe nvprofile (larp-gpu nvprofile.rs; exit 0 set, 1 failed, 2 needs administrator rights, 3 nothing to do: not NVIDIA, or Wine) as the player before every Play: with the setting there it reads and writes nothing, so it is the check. On 2 the launcher asks, and on the player's word runs it once more as administrator through Windows' prompt, as the author's configure.cmd does. It takes no arguments and has no undo (deleting the profile in NVIDIA's own settings program, or Profile Inspector, does). The form 'larp.exe nv-profile --mb 2048' (also --mb 1024 and --remove, profile \"Larp (shader heap)\") is gamingwithhomie/larp's Enhanced larp.exe (its docs/setup-and-quickstart.md, release v1.1.12), a different build that is not in this list; this larp.exe answers neither nv-profile nor --mb.",
+        "cardBudget: larp.exe run's own --card-budget <MB> (apps/larp/src/main.rs), which the package's scripts never pass; it goes in through runnerArguments, so it stays before the -- of Skip intro videos, and launchers older than that field leave it out rather than pass it to the game. keys: the package's README.txt (F9, F10) and bindings.ini (mouse and keyboard). Neither larp.exe nor its scripts have in-game typed or slash commands: larp.exe's commands are its subcommands (run, nvprofile, config, inspect, translate and the like), of which a player needs run (Play) and nvprofile (setup)."
       ],
       "summary": "Community-runtime fork with FSR and DLSS upscaling, frame generation, Reflex and an in-game settings menu (F10).",
       "badge": "NVIDIA",
       "recommendFor": "nvidia",
       "recommendWhy": "larp's author lists an NVIDIA GPU as a requirement",
       "licence": "GPL-3.0-or-later",
-      "note": "The author's release package, hosted by XSEmu with larp's source beside it; from 2026.12.06 XSEmu's copy adds NVIDIA's DLSS and Streamline and AMD's FSR, which the author's package leaves for its own script to download, the same files under their own licences. It includes larp's compiled replacement shaders, made from game files. larp needs one NVIDIA driver setting, a larger shader heap: run bin\\larp.exe nvprofile once as administrator from the runner's folder (its log says whether the setting is there). The first run holds the game at its menu, with a count across the top, until about 58,000 pipelines are made: minutes to an hour depending on the processor. Later runs reuse them, so keep the cache. Its author lists an NVIDIA card with a current driver as a requirement.",
+      "note": "The author's release package, hosted by XSEmu with larp's source beside it; from 2026.12.06 XSEmu's copy adds NVIDIA's DLSS and Streamline and AMD's FSR, which the author's package leaves for its own script to download, the same files under their own licences. It includes larp's compiled replacement shaders, made from game files. larp needs one NVIDIA driver setting, a larger shader heap: the launcher checks it before Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below). The first run holds the game at its menu, with a count across the top, until about 58,000 pipelines are made: minutes to an hour depending on the processor. Later runs reuse them, so keep the cache. Its author lists an NVIDIA card with a current driver as a requirement.",
       "windowsOnly": true,
       "install": "release",
       "releaseTag": "2026.12.06",
@@ -171,7 +172,50 @@
             {"label": "1280x720", "value": "1280x720"}
           ],
           "variable": "LARP_RESOLUTION"
+        },
+        {
+          "key": "cardBudget",
+          "label": "Card memory budget",
+          "description": "--card-budget: the video memory larp goes by, in place of the card's own where that is more: for a card other programs share, or to play as a smaller card. Default: the card's own.",
+          "choices": [
+            {"label": "Default (the card's)", "value": ""},
+            {"label": "4 GB", "value": "4096"},
+            {"label": "6 GB", "value": "6144"},
+            {"label": "8 GB", "value": "8192"},
+            {"label": "10 GB", "value": "10240"},
+            {"label": "12 GB", "value": "12288"}
+          ],
+          "runnerArguments": ["--card-budget", "{value}"]
         }
+      ],
+      "setup": [
+        {
+          "key": "nvidiaProfile",
+          "label": "NVIDIA driver profile",
+          "description": "The driver setting larp needs on an NVIDIA card (0x001ABC0F with bit 0x40000000, a larger heap for shaders): without it the game is reported to crash with the graphics device removed. larp.exe nvprofile puts it into the driver's profile for larp.exe, which only an administrator can write; it stays with the driver.",
+          "action": "Set NVIDIA driver profile",
+          "gpu": "nvidia",
+          "apply": {
+            "args": ["nvprofile"],
+            "exitCodes": {"0": "done", "1": "failed", "2": "needsAdmin", "3": "notApplicable"}
+          },
+          "elevate": "needsAdmin",
+          "checkEveryPlay": true
+        }
+      ],
+      "keys": [
+        {
+          "keys": "F10",
+          "action": "The settings menu: the upscaler (DLSS or FSR) with its mode and sharpening, frame generation and Reflex, kept for the next launch"
+        },
+        {"keys": "F9", "action": "The performance panel: frame rate, frame time and memory"},
+        {
+          "keys": "W A S D",
+          "action": "Move, with mouse and keyboard on (every key is in bindings.ini in the runner's folder)"
+        },
+        {"keys": "Mouse", "action": "Aim 1:1 through the game's own camera; left click shoots, right click aims"},
+        {"keys": "Shift", "action": "Sprint"},
+        {"keys": "Mouse on menus", "action": "Hover selects, left click is A, right click is back, the wheel scrolls"}
       ],
       "cacheDir": "{runnerDir}/cache",
       "brokenVersions": ["2026.12.05"],
@@ -435,16 +479,17 @@
         "larp (GIMZZY) is GIMZZY's modified larp, version 2.0.0 (2026-12-06), GPL-3.0-or-later with an additional section 7(b) term that keeps the attribution \"GIMZZY\" in its own material (COPYRIGHT-GIMZZY.txt). Its notes say it builds on the CNF larp source of 2026-12-06, with frame generation through NVIDIA Streamline, mouse look and key prompts ported from Darner (GPL-3.0) and two fixes from DelusionFix (GPL-3.0-or-later). It has no public Git home: its author shares the package as a download (Gimzzy-Larp_3.zip, sha256 6d066be8...c25a). XSEmu hosts it in its R2 bucket xsemu-runners under gimzzy/{tag}/ as Gimzzy-Larp_3-xsemu.zip (ZOR-852, on the user's word of 2026-12-06): the author's package less two third-party mods it carried without their licences, bin\\mfg\\MFGUnlocker.dll and bin\\ultrawide\\dxgi.dll, which its own notes say are not included, plus XSEMU-PACKAGE.txt saying so. Every other file is byte-identical, GIMZZY's attribution included. Its notes name a gimzzy-larp-src zip, but the author published no source with this build (the user, 2026-12-06), so XSEmu hosts the build only, with no source entry in index.json.",
         "the package (170,610,782 bytes) wraps everything in one folder, Gimzzy-Larp1\\, so the executable and every path below name it (the install would find the executable one level down on its own, but {installDir} stays the unpacked folder). Under bin\\: larp.exe, and an older copy of it, larp.exe.pre-2035caf.bak, which nothing starts; shader-replace\\ (154 files: 85 compiled replacement shaders with 64 .views and 5 .interface files, made from one title's own shader programs, game-derived, as larp's); D3D12\\ (the Agility SDK beside the exe); dlss\\ and streamline\\ (NVIDIA DLSS, frame generation, Reflex and Streamline, each with its NVIDIA licence text); fsr\\ (AMD FidelityFX); mfg\\ and ultrawide\\, empty here (the author's scripts look there for the two mods); SDL3 and the VC++ runtime. The root's .cmd files, options.ini and the notes, and bin\\'s menu.ps1, configure.ps1, launch.ps1, fix-gpu.ps1 and nvidia-profile.ps1, are the author's own scripts; the launcher does not run them.",
         "the launch is the one bin\\launch.ps1 starts the title with: every LARP_* variable cleared, then LARP_CACHE_DIR, LARP_DATA_DIR, LARP_FRAME_RATE (60 unless set), LARP_DLSS_PATH and LARP_FSR_PATH, and LARP_RESOLUTION, which the author's menu always passes (1920x1080 unless another size is picked); run <exe> --execute, --console series-s for a Series S, --stream-budget 2000 when chosen, then -- and -skipToIIS unless the intro is kept. Its options.ini switches, each set only off its default as the script does: keyboard (on: LARP_MNK_BINDINGS names bin\\bindings.ini), shader_wait (skip: LARP_PIPELINE_WAIT=0), recording_threads (5 to 8: LARP_SUBRENDER_WORKERS), ray_tracing (reduced or off: LARP_RAY_TRACING) and graphics (ultra: LARP_GRAPHICS). The script also sets LARP_MFG_UNLOCKER when mfg\\MFGUnlocker.dll is there, which it is not in this package. clearEnvironment is every LARP_* name in larp (AMD)'s source and in this larp.exe's strings but the six set here, since the script clears them all. The cache and data live in the runner's own folder, not in the folder the script asks for and %APPDATA%\\GimzzyLarp, so saves from the author's own scripts do not show here.",
-        "not taken over: nvidia-profile.cmd, which the author's menu offers once as needed against crashes, sets NVIDIA driver setting 0x001abc0f to 0x40000000 for larp.exe in a driver profile through nvapi64.dll, with administrator rights; the launcher never changes driver settings, and the card's note points at the script. fix-gpu.cmd checks Windows and the GPU and can set Windows' graphics preference; the ultrawide option of the author's menu downloads a third-party dxgi.dll beside larp.exe.",
+        "the NVIDIA driver setting: bin\\nvidia-profile.ps1 (run by nvidia-profile.cmd, which the author's menu offers once, 'NEEDED TO FIX CRASHES') sets NVIDIA driver setting 0x001abc0f to 0x40000000 for larp.exe through nvapi64.dll: in a profile \"cnf\" it makes, or in the profile that already holds larp.exe, keeping the old value in nvidia-profile-backup.txt beside bin\\ (a larger value is left as it is). -Status only reads (exit 0 set or no NVIDIA driver, 1 not set); a write or -Remove exits 0, or 2 on any error, a write without administrator rights included (NVAPI -137). setup runs -Status as the player before Play until it says set, then the script itself as administrator through Windows' prompt on the player's word (elevate always: it only works as one, as the author's .cmd elevates first), and -Remove the same way for its undo. Its larp.exe also has larp's nvprofile; the launcher uses the author's script so its undo finds its own backup. Not taken over: fix-gpu.cmd checks Windows and the GPU and can set Windows' graphics preference; the ultrawide option of the author's menu downloads a third-party dxgi.dll beside larp.exe, and bin\\uw-options.ini only sets that mod, which this package does not carry; change-cache.cmd picks the cache folder, which is LARP_CACHE_DIR in the runner's own folder here (the Runners page moves it).",
         "warm-up: none. The first run compiles every pipeline while the title waits at its menu (its notes: about 13 minutes on an RTX 4070 Ti SUPER, a cache of about 4 GB, then about 20 seconds to the menu); launch.ps1 never runs larp precompile. That subcommand is in this larp.exe (files or folders to translate, --used-only), but it prints plain 'precompile:' lines with no count that any of the launcher's progress parsers reads, so a warm-up hook would need a new parser in the launcher. shader_wait = skip plays at once instead.",
-        "the cache is laid out as larp's (LARP_CACHE_DIR: shaders\\, pipelines\\, dstorage\\, images\\), so clearOnVersionChange empties the translated shaders and the pipeline blobs when the installed version changes, as for larp."
+        "the cache is laid out as larp's (LARP_CACHE_DIR: shaders\\, pipelines\\, dstorage\\, images\\), so clearOnVersionChange empties the translated shaders and the pipeline blobs when the installed version changes, as for larp.",
+        "cardBudget: larp.exe run's own --card-budget <MB>, as for larp, through runnerArguments. keys: the package's KEYBOARD.txt and bin\\bindings.ini (the mouse and keyboard switch), and CHANGES.txt (F2). Its MFG switch (LARP_MFG_UNLOCKER) needs mfg\\MFGUnlocker.dll, which this package does not carry, so it is not offered. Its larp.exe's other subcommand for players, precompile (--used-only, --if-needed), prints no count a launcher parser reads (see warm-up)."
       ],
       "summary": "GIMZZY's larp: Streamline frame generation, ultrawide and 16:10 sizes, ray-tracing and graphics presets, a mouse and keyboard layout, and fixes for crashes, memory growth and blocky effects.",
       "badge": "NVIDIA",
       "recommendFor": "nvidia",
       "recommendWhy": "GIMZZY's notes list an NVIDIA GPU with a current driver as a requirement",
       "licence": "GPL-3.0-or-later",
-      "note": "Its author's package, hosted by XSEmu less two third-party mods it carried without their licences; its author published no source with this build. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS and Streamline files under NVIDIA's own licence. The first start compiles every pipeline at the title's menu: about 13 minutes, once. Against crashes its author also offers nvidia-profile.cmd in its folder, which changes an NVIDIA driver setting with administrator rights; the launcher does not run it.",
+      "note": "Its author's package, hosted by XSEmu less two third-party mods it carried without their licences; its author published no source with this build. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS and Streamline files under NVIDIA's own licence. The first start compiles every pipeline at the title's menu: about 13 minutes, once. Against crashes it needs one NVIDIA driver setting: the launcher checks it before Play and sets it with its author's script on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove puts it back).",
       "windowsOnly": true,
       "install": "release",
       "releaseTag": "2.0.0",
@@ -764,7 +809,65 @@
             {"label": "8", "value": "8"}
           ],
           "variable": "LARP_SUBRENDER_WORKERS"
+        },
+        {
+          "key": "cardBudget",
+          "label": "Card memory budget",
+          "description": "--card-budget: the video memory larp goes by, in place of the card's own where that is more: for a card other programs share, or to play as a smaller card. Default: the card's own.",
+          "choices": [
+            {"label": "Default (the card's)", "value": ""},
+            {"label": "4 GB", "value": "4096"},
+            {"label": "6 GB", "value": "6144"},
+            {"label": "8 GB", "value": "8192"},
+            {"label": "10 GB", "value": "10240"},
+            {"label": "12 GB", "value": "12288"}
+          ],
+          "runnerArguments": ["--card-budget", "{value}"]
         }
+      ],
+      "setup": [
+        {
+          "key": "nvidiaProfile",
+          "label": "NVIDIA driver profile",
+          "description": "The driver setting larp (GIMZZY) needs on an NVIDIA card (0x001ABC0F with bit 0x40000000, a larger heap for shaders), which its author's notes call needed against crashes. Its own nvidia-profile.ps1 puts it into a driver profile for larp.exe as administrator, and keeps the old value so Remove can put it back.",
+          "action": "Set NVIDIA driver profile",
+          "undoAction": "Remove NVIDIA driver profile",
+          "gpu": "nvidia",
+          "program": "Gimzzy-Larp1/bin/nvidia-profile.ps1",
+          "check": {"args": ["-Status"], "exitCodes": {"0": "done", "1": "notDone"}},
+          "apply": {"args": [], "exitCodes": {"0": "done", "2": "needsAdmin"}},
+          "undo": {"args": ["-Remove"], "exitCodes": {"0": "done", "2": "needsAdmin"}},
+          "elevate": "always"
+        }
+      ],
+      "keys": [
+        {
+          "keys": "F10",
+          "action": "The settings menu: the upscaler (DLSS or FSR) with its mode and sharpening, frame generation and Reflex, kept for the next launch"
+        },
+        {"keys": "F9", "action": "The performance panel: frame rate, frame time and memory"},
+        {"keys": "F2", "action": "Frees the mouse pointer and cuts the mouse from the game"},
+        {"keys": "Alt+Enter", "action": "Borderless window"},
+        {
+          "keys": "W A S D",
+          "action": "Move (with mouse and keyboard on; bin\\bindings.ini in the runner's folder holds every key)"
+        },
+        {"keys": "Left Shift", "action": "Sprint, while moving"},
+        {"keys": "Space", "action": "Jump"},
+        {"keys": "Left Ctrl or C", "action": "Crouch"},
+        {"keys": "Q", "action": "Cover"},
+        {"keys": "Right mouse button", "action": "Aim, lock on"},
+        {"keys": "Left mouse button", "action": "Fire, melee"},
+        {"keys": "R", "action": "Reload, melee"},
+        {"keys": "G", "action": "Grenade"},
+        {"keys": "Tab or mouse wheel", "action": "Weapon wheel"},
+        {"keys": "F", "action": "Enter or leave a vehicle"},
+        {"keys": "E", "action": "Interact, horn"},
+        {"keys": "V", "action": "Camera view"},
+        {"keys": "Middle click", "action": "Look behind"},
+        {"keys": "Arrow keys", "action": "Phone, radio"},
+        {"keys": "Esc", "action": "Pause"},
+        {"keys": "Enter, Backspace", "action": "Menus: confirm, back"}
       ],
       "cacheDir": "{runnerDir}/cache",
       "clearOnVersionChange": ["{runnerDir}/cache/shaders", "{runnerDir}/cache/pipelines"],

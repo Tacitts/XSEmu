@@ -63,6 +63,7 @@ public:
         Game game;
         qint64 playedSeconds = 0;
         QDateTime at;
+        QString hint;        // what may help, known outside the run (a runner's setup step not set); said after the message
     };
 
     struct LaunchCheck {
