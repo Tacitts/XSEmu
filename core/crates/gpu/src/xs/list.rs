@@ -428,7 +428,8 @@ impl Recorder {
         Some(lifted(s.list(), r.predication.as_ref(), || self.timed(r.allocator.as_ref(), s.list(), work, f)))
     }
 
-    /// `f`'s commands on `l`, between two timestamps of `allocator`'s as the Core's `work` while `gpu.time_calls` is on.
+    /// `f`'s commands on `l`, between two timestamps of `allocator`'s as the Core's `work` while `gpu.time_calls` is on;
+    /// a DMA list's are not timed, since its copy queue takes no direct-queue timestamps.
     fn timed<R>(
         &self,
         allocator: Option<&ComPtr<Allocator>>,
@@ -436,7 +437,7 @@ impl Recorder {
         work: super::call_times::Kind,
         f: impl FnOnce(&ID3D12GraphicsCommandList) -> R,
     ) -> R {
-        let Some(a) = allocator.filter(|_| super::call_times::on()) else { return f(l) };
+        let Some(a) = allocator.filter(|_| super::call_times::on() && self.kind != Kind::Dma) else { return f(l) };
         let mut out = None;
         let call = super::call_times::Call::new(work, []);
         a.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).around(&self.device.inner.gpu.device, l, call, || {

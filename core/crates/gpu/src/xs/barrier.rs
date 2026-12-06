@@ -231,7 +231,9 @@ unsafe extern "system" fn barrier(p: *mut Com<GraphicsList>, count: u32, groups:
     let legacy: Vec<Barrier> = textures.iter().flat_map(|t| texture(t, compute)).chain(buffers.iter().flat_map(buffer)).collect();
     let filled = filled_transitions(legacy.len() as u32, legacy.as_ptr());
     let rec = rec(p);
-    let noted = rec.record_as(super::call_times::Kind::Barriers, |l| {
+    let Some(mut host) = rec.record(|_| barriers(legacy.len() as u32, legacy.as_ptr())) else { return };
+    host.for_queue(kind);
+    let noted = rec.record_as(host.work(), |l| {
         if !globals.is_empty() {
             match enhanced(l) {
                 Some(l7) => {
@@ -247,8 +249,6 @@ unsafe extern "system" fn barrier(p: *mut Com<GraphicsList>, count: u32, groups:
                 None => legacy_global(l),
             }
         }
-        let mut host = barriers(legacy.len() as u32, legacy.as_ptr());
-        host.for_queue(kind);
         host.record_for(l, rec);
         buffer_states(kind, legacy.len() as u32, legacy.as_ptr())
     });

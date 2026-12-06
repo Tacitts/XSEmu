@@ -20,9 +20,8 @@ use xsemu_telemetry::alloc::owner_scope;
 static ON: AtomicBool = AtomicBool::new(false);
 /// The host's timestamp ticks a second, from the first timed queue.
 static FREQUENCY: AtomicU64 = AtomicU64::new(0);
-static SUMS: Mutex<BTreeMap<Call, Sum>> = Mutex::new(BTreeMap::new());
-/// Calls and nanoseconds by the queue they ran on and their kind.
-static QUEUES: Mutex<ByQueue> = Mutex::new(BTreeMap::new());
+/// The calls' sums, and their calls and nanoseconds by the queue they ran on and their kind, taken together.
+static SUMS: Mutex<(BTreeMap<Call, Sum>, ByQueue)> = Mutex::new((BTreeMap::new(), BTreeMap::new()));
 
 type ByQueue = BTreeMap<(&'static str, Kind), (u64, u64)>;
 
@@ -144,14 +143,13 @@ pub fn add(queue: &'static str, timed: impl IntoIterator<Item = (Call, Shape, u6
     if local.is_empty() {
         return;
     }
-    let mut queues = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut both = SUMS.lock().unwrap_or_else(|e| e.into_inner());
+    let (sums, queues) = &mut *both;
     for (call, s) in &local {
         let q = queues.entry((queue, call.kind)).or_default();
         q.0 += s.calls;
         q.1 += s.ns;
     }
-    drop(queues);
-    let mut sums = SUMS.lock().unwrap_or_else(|e| e.into_inner());
     for (call, s) in local {
         sums.entry(call).or_default().take(s.calls, s.ns, s.longest_ns, s.longest_shape);
     }
@@ -214,8 +212,7 @@ fn programs_text(c: &Call) -> String {
 /// The log line for the calls timed since the last one, or None when there were none.
 pub fn take_line() -> Option<String> {
     let _scope = owner_scope(Owner::GpuObjects);
-    let sums = std::mem::take(&mut *SUMS.lock().unwrap_or_else(|e| e.into_inner()));
-    let queues = std::mem::take(&mut *QUEUES.lock().unwrap_or_else(|e| e.into_inner()));
+    let (sums, queues) = std::mem::take(&mut *SUMS.lock().unwrap_or_else(|e| e.into_inner()));
     line(sums, queues)
 }
 
