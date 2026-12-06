@@ -689,7 +689,7 @@ impl Recorder {
         }
         let direct: Vec<(u64, u64, u64)> = binds::addresses(&args)
             .into_iter()
-            .map(|a| super::resource::buffer_at(a).map_or((a, a, a + 1), |b| (a, b.inner.address, b.inner.address + b.inner.desc.Width)))
+            .filter_map(|a| super::resource::buffer_at(a).map(|b| (a, b.inner.address, b.inner.address + b.inner.desc.Width)))
             .collect();
         let dropped = r.as_ref().err().map(|e| e.1.as_str());
         binds::note("dispatch", pipeline.inner.programs_named(), &buffers, &direct, dropped);

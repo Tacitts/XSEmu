@@ -1,7 +1,7 @@
 //! `gpu.binds_diag` (diagnostics, off by default): which dispatches reach a watched buffer through their root
 //! arguments, and whether each one ran or was dropped and why, so a run shows which pass that should drain or reset
 //! a buffer never reaches the GPU. A call reaches a buffer when a root address lies in it (the live buffer holding
-//! the address), or when a V# over it sits in the readable part of the first [`SCANNED`] bytes at an address its root arguments name: a table, a root address, or a root constant
+//! the address; a root address in no live buffer reaches none), or when a V# over it sits in the readable part of the first [`SCANNED`] bytes at an address its root arguments name: a table, a root address, or a root constant
 //! or pair of constants read as one (user data the program loads descriptors through). The setting is the buffer's
 //! title GPU address, or, below 2^32, the first 32 bits of a program's id (as `gpu.time_calls` and frame.txt show it):
 //! the buffers that program's calls reach are then watched from its first call on. Each program and outcome is logged
