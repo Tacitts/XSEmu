@@ -820,6 +820,11 @@ fn flags(m: &Module, resources: &[Resource]) -> (u64, u64) {
 /// Scratch lever (never merge): `XSEMU_ABLATE=a-b` (dwords from the program's start) leaves out the instructions in
 /// that window of `XSEMU_ABLATE_KIND` (salu, valu, smem, buf, mimg, ds, global; all by default), never a branch or wait.
 fn ablated(at: u32, inst: &Inst) -> bool {
+    if let Fields::Sopp { simm16 } = inst.fields {
+        if inst.op.name().contains("branch") && (simm16 as i16) < 0 && std::env::var_os("XSEMU_ABLATE_LOG").is_some() {
+            eprintln!("loop: {}-{at} {}", i64::from(at) + 1 + i64::from(simm16 as i16), inst.op.name());
+        }
+    }
     let Ok(w) = std::env::var("XSEMU_ABLATE") else { return false };
     let Some((a, b)) = w.split_once('-').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))) else { return false };
     if at < a || at >= b || matches!(inst.fields, Fields::Sopp { .. }) {
