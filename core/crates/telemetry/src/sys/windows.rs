@@ -363,6 +363,24 @@ fn read_process() -> ProcessMemory {
     ProcessMemory { private_bytes: c.PrivateUsage as u64, working_set: c.WorkingSetSize as u64, ..Default::default() }
 }
 
+/// The committed private bytes in `[base, base + len)`.
+pub(crate) fn private_in(base: u64, len: u64) -> u64 {
+    let (mut at, end, mut private) = (base, base + len, 0);
+    while at < end {
+        let mut m = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: queries this process's own address space into `m`.
+        if unsafe { VirtualQuery(Some(at as *const c_void), &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+            break;
+        }
+        let next = (m.BaseAddress as u64 + m.RegionSize as u64).min(end);
+        if m.State == MEM_COMMIT && m.Type == MEM_PRIVATE {
+            private += next - at.max(m.BaseAddress as u64);
+        }
+        at = next;
+    }
+    private
+}
+
 /// Whether an image page with this protection is charged to the process's commit: a writable or
 /// copy-on-write page of a DLL's data.
 fn private_image(protect: u32) -> bool {
