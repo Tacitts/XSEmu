@@ -1017,7 +1017,12 @@ fn compute_refusal_key(s: &StageRecipe, known: &Known) -> [u8; 16] {
 /// `refusal` on the calling thread's stack: the key a refusal is kept and looked up under, as the host's compiler gives
 /// up with E_OUTOFMEMORY when it runs out of stack.
 pub(super) fn on_this_stack(refusal: &[u8; 16]) -> [u8; 16] {
-    pipeline_cache::key(&[b"refused on a stack of", refusal, &compile::this_thread_stack().to_le_bytes()])
+    on_stack(refusal, compile::this_thread_stack())
+}
+
+/// `refusal` on a thread of `stack` bytes ([`on_this_stack`]).
+fn on_stack(refusal: &[u8; 16], stack: usize) -> [u8; 16] {
+    pipeline_cache::key(&[b"refused on a stack of", refusal, &stack.to_le_bytes()])
 }
 
 /// The refusal key of the compute build whose translation key is `program`.
@@ -1355,7 +1360,8 @@ fn compiled(
         compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
+    let pool_refused = refusal.is_some_and(|k| pipeline_cache::refused(&on_stack(&k, compile::stack_bytes())));
+    let gated = if pool_refused || key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
     Ok(Pending::make_gated_next(gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
         compile::job_at(Progress::MemoryGate);
