@@ -149,7 +149,7 @@ pub fn compile<T>(programs: &str, dxil: usize, work: impl FnOnce() -> T) -> T {
         let kept = m.kept();
         let all = KEPT.fetch_add(kept, Ordering::Relaxed) + kept;
         let made = MADE.fetch_add(1, Ordering::Relaxed) + 1;
-        if took >= Duration::from_secs(1) || made % 50 == 0 {
+        if took >= Duration::from_secs(1) || made.is_multiple_of(50) {
             const MB: f64 = 1024.0 * 1024.0;
             let peak = m.peak();
             eprintln!(
