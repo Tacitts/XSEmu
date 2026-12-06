@@ -1087,9 +1087,46 @@ fn gate() -> String {
     format!("{running} compiling{longest}, {large} of them large; {held} large held by the memory gate{why}")
 }
 
+/// The values `held` refers to, while every one is alive; else `again`'s, which `held` refers to from then on, so the
+/// next ask takes them while anything still holds them. Values are kept only by those using them.
+pub fn alive_or<K: Copy, T, E>(
+    held: &Mutex<Vec<(K, Weak<T>)>>,
+    again: impl FnOnce() -> Result<Vec<(K, Arc<T>)>, E>,
+) -> Result<Vec<(K, Arc<T>)>, E> {
+    let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(alive) = held.iter().map(|(k, w)| w.upgrade().map(|t| (*k, t))).collect::<Option<Vec<_>>>() {
+        return Ok(alive);
+    }
+    let made = again()?;
+    *held = made.iter().map(|(k, t)| (*k, Arc::downgrade(t))).collect();
+    Ok(made)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_are_kept_only_while_used_and_made_again_once_for_the_next_users() {
+        let first = vec![(1u8, Arc::new(vec![7u8]))];
+        let held = Mutex::new(first.iter().map(|(k, t)| (*k, Arc::downgrade(t))).collect::<Vec<_>>());
+        let made = AtomicU32::new(0);
+        let again = || {
+            made.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, ()>(vec![(1u8, Arc::new(vec![7u8]))])
+        };
+        let taken = alive_or(&held, again).unwrap();
+        assert!(Arc::ptr_eq(&taken[0].1, &first[0].1), "alive, so taken, not made");
+        assert_eq!(made.load(Ordering::Relaxed), 0);
+        drop((first, taken));
+        let recovered = alive_or(&held, again).unwrap();
+        assert_eq!((made.load(Ordering::Relaxed), &recovered[0].1[..]), (1, &[7u8][..]), "let go, so made again");
+        let shared = alive_or(&held, again).unwrap();
+        assert!(Arc::ptr_eq(&shared[0].1, &recovered[0].1), "the made-again values are taken while they're used");
+        assert_eq!(made.load(Ordering::Relaxed), 1);
+        drop((recovered, shared));
+        assert_eq!(alive_or(&held, || Err::<Vec<(u8, Arc<Vec<u8>>)>, _>("refused")), Err("refused"));
+    }
     use std::sync::atomic::AtomicU32;
     use std::sync::mpsc;
 

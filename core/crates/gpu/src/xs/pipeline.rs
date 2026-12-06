@@ -151,7 +151,7 @@ struct Stages {
 }
 
 /// One shape's build of a pipeline's stages, made once: what they bind, and their DXIL while a compile holds it.
-type StagesOnce = Arc<OnceLock<Result<(Arc<[(Stage, Bound)]>, Vec<(Stage, Weak<Vec<u8>>)>), Refusal>>>;
+type StagesOnce = Arc<OnceLock<Result<(Arc<[(Stage, Bound)]>, Mutex<Vec<(Stage, Weak<Vec<u8>>)>>), Refusal>>>;
 
 /// What the stages bind, and each one's DXIL for the host pipelines compiled from them.
 type BuiltStages = (Arc<[(Stage, Bound)]>, Vec<(Stage, Arc<Vec<u8>>)>);
@@ -192,7 +192,7 @@ impl Stages {
             }
             let dxil: Vec<(Stage, Arc<Vec<u8>>)> = programs.iter_mut().map(|(s, p)| (*s, std::mem::take(&mut p.dxil))).collect();
             let stages = programs.into_iter().map(|(s, p)| Ok((s, bound(device, p)?))).collect::<Result<Vec<_>, Refusal>>()?;
-            let held = dxil.iter().map(|(s, d)| (*s, Arc::downgrade(d))).collect();
+            let held = Mutex::new(dxil.iter().map(|(s, d)| (*s, Arc::downgrade(d))).collect());
             fresh = Some(dxil);
             Ok((stages.into(), held))
         });
@@ -200,14 +200,11 @@ impl Stages {
         if let Some(dxil) = fresh {
             return Ok((stages.clone(), dxil));
         }
-        if let Some(dxil) = held.iter().map(|(s, d)| d.upgrade().map(|d| (*s, d))).collect::<Option<Vec<_>>>() {
-            return Ok((stages.clone(), dxil));
-        }
-        STATS.dxil_again.fetch_add(1, Ordering::Relaxed);
-        let mut dxil = Vec::new();
-        for (k, (stage, s)) in self.programs.iter().enumerate() {
-            dxil.push((*stage, translated(device, s, shape.get(k).unwrap_or(&Known::default()))?.dxil));
-        }
+        let dxil = compile::alive_or(held, || {
+            STATS.dxil_again.fetch_add(1, Ordering::Relaxed);
+            let again = self.programs.iter().enumerate();
+            again.map(|(k, (stage, s))| Ok((*stage, translated(device, s, shape.get(k).unwrap_or(&Known::default()))?.dxil))).collect()
+        })?;
         Ok((stages.clone(), dxil))
     }
 }
