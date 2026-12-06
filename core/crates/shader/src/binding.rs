@@ -40,9 +40,10 @@
 //! - Looked up by its words, for an image or sampler descriptor that reaches the program in SGPRs from anywhere else
 //!   (loaded from an address the program works out, built or changed by scalar ALU, chosen between definitions): the
 //!   shader looks its words up in the [`dynamic`] table, whose entry names a remap position the host mirrored the
-//!   descriptor into, and reads that remap entry as for a table's. A descriptor the table doesn't hold reads the
-//!   shared null pair (or a null sampler), and its first lane asks the host for it ([`dynamic::REQUESTS`]); the host
-//!   mirrors what was asked for at its next sync, so the next draw or dispatch with those words finds it.
+//!   descriptor into, and reads that remap entry as for a table's. A descriptor the table doesn't hold reads remap
+//!   position 0, which the host keeps null in both remaps for the device's life (the null pair, a sampler of its
+//!   own), and its first lane asks the host for it ([`dynamic::REQUESTS`]); the host mirrors what was asked for at a
+//!   later sync, so the draws and dispatches after it with those words find it.
 //! - A known run, for a buffer access whose V# a pipeline was built knowing (`translate::Known::buffer_runs`): its
 //!   whole range in one directory run, whose views and offset the binder puts in [`Bindings::known_runs`] entry `k`.
 //!   The access keeps the V#'s own range check and reads no directory entry: where the check passes, address `a` is at
@@ -147,15 +148,16 @@ pub const PLAIN_SAMPLERS: u32 = 1024;
 /// The table descriptors looked up by their words are found in ([`Bindings::dynamic`]): one buffer the host writes the
 /// entries of and shaders write their requests into, in this byte layout.
 pub mod dynamic {
-    /// Dword 0 counts the requests written ([`REQUESTS`]); dword 1 is the resource remap position a T# the table doesn't
-    /// hold reads (an entry naming the shared null pair), dword 2 the sampler remap position of an S# it doesn't hold.
+    /// Dword 0 counts every request ever written ([`REQUESTS`]), wrapping; the rest is zero.
     pub const HEADER: u32 = 0;
-    /// One bit per hash value modulo `REQUESTED_BITS`: set by the first request of words with that hash since the host
-    /// last took the requests, so a wave asks again only for words whose bit another's request hasn't set.
+    /// One bit per hash value modulo `REQUESTED_BITS`: set by the first request of words with that hash, cleared by the
+    /// host once it took that request, so a wave asks only for words whose bit no request has set.
     pub const REQUESTED: u32 = 16;
     pub const REQUESTED_BITS: u32 = 8192;
-    /// The requests, [`RECORD`] bytes each, up to [`MAX_REQUESTS`]: dword 0 is the bank (0 a T#, 1 an S#) and the
-    /// number of words above bit 8, then the words, zero past their number.
+    /// The requests, a ring of [`MAX_REQUESTS`] records of [`RECORD`] bytes, request `n` at record `n % MAX_REQUESTS`:
+    /// dword 0 is the bank (0 a T#, 1 an S#) and the number of words above bit 8, never 0, then the words, zero past
+    /// their number. The shader writes dword 0 last and the host zeroes it once it took the request, so a record whose
+    /// dword 0 is 0 is still being written.
     pub const REQUESTS: u32 = REQUESTED + REQUESTED_BITS / 8;
     pub const RECORD: u32 = 48;
     pub const MAX_REQUESTS: u32 = 128;
