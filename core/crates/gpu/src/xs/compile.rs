@@ -318,8 +318,12 @@ impl<T> Clone for Pending<T> {
 /// or made, takes that one instead of making it again. Held weakly, so a value goes once its last holder lets it go.
 /// Each ask a held value answers counts in [`STATS`]`.shared`.
 pub struct Shared<T> {
-    held: Mutex<HashMap<[u8; 16], Weak<Slot<T>>>>,
+    /// Each key's value once its first ask has made it; an ask that comes while it is made waits for it.
+    held: Mutex<HashMap<[u8; 16], Arc<Claim<T>>>>,
 }
+
+/// A key's value, set once its first ask has made it.
+type Claim<T> = OnceLock<Weak<Slot<T>>>;
 
 impl<T> Default for Shared<T> {
     fn default() -> Self {
@@ -328,29 +332,46 @@ impl<T> Default for Shared<T> {
 }
 
 impl<T: Send + Sync + 'static> Shared<T> {
-    /// The value held under `key`, or `make`'s, held from now on. `make` runs outside the lock, since it may make its
-    /// value at once; two asks for one key at the same moment may both make it, the first held answering every later ask.
+    /// The value held under `key`, or `make`'s, held from now on. The first ask for a key claims it before `make` runs
+    /// (outside the lock, since it may make its value at once), so an ask meanwhile waits for that value, never makes
+    /// another.
     pub fn share(&self, key: [u8; 16], make: impl FnOnce() -> Pending<T>) -> Pending<T> {
-        if let Some(held) = self.get(&key) {
-            return held;
+        let (cell, mine) = {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            match held.get(&key) {
+                Some(cell) if cell.get().is_none_or(|w| w.strong_count() > 0) => (cell.clone(), false),
+                _ => {
+                    if held.len() >= 64 && held.len().is_power_of_two() {
+                        held.retain(|_, c| c.get().is_none_or(|w| w.strong_count() > 0));
+                    }
+                    let cell = Arc::new(OnceLock::new());
+                    held.insert(key, cell.clone());
+                    (cell, true)
+                }
+            }
+        };
+        if mine {
+            let unset = Unset(&cell);
+            let made = make();
+            let _ = unset.0.set(Arc::downgrade(&made.0));
+            return made;
         }
-        let made = make();
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(first) = held.get(&key).and_then(Weak::upgrade) {
-            STATS.shared.fetch_add(1, Ordering::Relaxed);
-            return Pending(first);
+        match cell.wait().upgrade() {
+            Some(slot) => {
+                STATS.shared.fetch_add(1, Ordering::Relaxed);
+                Pending(slot)
+            }
+            None => self.share(key, make),
         }
-        if held.len() >= 64 && held.len().is_power_of_two() {
-            held.retain(|_, v| v.strong_count() > 0);
-        }
-        held.insert(key, Arc::downgrade(&made.0));
-        made
     }
+}
 
-    fn get(&self, key: &[u8; 16]) -> Option<Pending<T>> {
-        let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).get(key).and_then(Weak::upgrade).map(Pending)?;
-        STATS.shared.fetch_add(1, Ordering::Relaxed);
-        Some(held)
+/// Sets a claimed key's cell to nothing if its `make` never returned, so the asks waiting on it go on and make it.
+struct Unset<'a, T>(&'a Claim<T>);
+
+impl<T> Drop for Unset<'_, T> {
+    fn drop(&mut self) {
+        let _ = self.0.set(Weak::new());
     }
 }
 
@@ -1459,6 +1480,41 @@ mod tests {
         assert_eq!(again.try_get(), None);
         go.send(()).unwrap();
         assert_eq!((made.get(), again.get()), (&9, &9));
+    }
+
+    #[test]
+    fn an_ask_that_comes_while_the_first_is_still_making_its_value_waits_for_it() {
+        let shared = Arc::new(Shared::default());
+        let (entered, in_make) = mpsc::channel::<()>();
+        let (go, gate) = mpsc::channel::<()>();
+        let first = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                shared.share([5; 16], move || {
+                    entered.send(()).unwrap();
+                    gate.recv().unwrap();
+                    Pending::ready(11)
+                })
+            })
+        };
+        in_make.recv().unwrap();
+        let second = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.share([5; 16], || unreachable!("the first ask claimed the key")))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        go.send(()).unwrap();
+        let (first, second) = (first.join().unwrap(), second.join().unwrap());
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert_eq!(second.get(), &11);
+    }
+
+    #[test]
+    fn a_make_that_never_returns_leaves_the_key_to_the_next_ask() {
+        let shared = Shared::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.share([6; 16], || panic!("no value"))));
+        assert!(unwound.is_err());
+        assert_eq!(shared.share([6; 16], || Pending::ready(3)).get(), &3);
     }
 
     #[test]
