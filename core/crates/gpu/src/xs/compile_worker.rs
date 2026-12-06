@@ -310,26 +310,31 @@ mod host {
             });
             let n = self.started.fetch_add(1, Ordering::Relaxed);
             let reading = worker.clone();
-            spawn(&format!("compile-worker-{n}"), Role::ShaderCompile, move || reading.read(stdout))?;
+            spawn(&format!("compile-worker-{n}"), Role::ShaderCompile, move || reading.read(n, stdout))?;
             Ok(worker)
         }
     }
 
     impl Worker {
-        /// Hands each answer to the job waiting on it until the worker's output ends, then ends the jobs left.
-        fn read(&self, stdout: std::process::ChildStdout) {
+        /// Hands each answer to the job waiting on it until the worker's output ends, then ends the jobs left and logs
+        /// how worker `n` exited.
+        fn read(&self, n: u64, stdout: std::process::ChildStdout) {
             let _scope = owner_scope(Owner::GpuObjects);
             let mut r = BufReader::new(stdout);
+            let mut answers = 0u64;
             while let Ok(Some(frame)) = read_frame(&mut r) {
                 let Some(a) = read_answer(&frame) else { break };
+                answers += 1;
                 if let Some(tx) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&a.id) {
                     let _ = tx.send(a);
                 }
             }
             self.ended.store(true, Ordering::Relaxed);
             self.waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            let _ = self.child.lock().unwrap_or_else(|e| e.into_inner()).wait();
-            self.private.store(0, Ordering::Relaxed);
+            let exit = self.child.lock().unwrap_or_else(|e| e.into_inner()).wait();
+            let last = self.private.swap(0, Ordering::Relaxed) >> 20;
+            let exit = exit.map_or_else(|e| e.to_string(), |s| s.to_string());
+            eprintln!("xsemu-core: compile worker {n}: {exit} after {answers} jobs, {last} MB private at its last");
             tell_ledger();
         }
     }
