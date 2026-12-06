@@ -5,7 +5,9 @@
 //! (or in the sampler remap). Plain Rust: the lists record into [`Roots`], and the gpu crate's
 //! Windows side uploads what [`user_data`] and [`bindings`] give.
 
-use xsemu_shader::binding::{Bindings, ConstantTable, KnownRun, MAX_TABLES, MAX_USER_SGPRS, RESOURCE_STRIDE, TABLES, UNRESOLVED};
+use xsemu_shader::binding::{
+    Bindings, ConstantTable, KNOWN_RUNS, KnownRun, MAX_TABLES, MAX_USER_SGPRS, RESOURCE_STRIDE, TABLES, UNRESOLVED,
+};
 use xsemu_shader::container::native::{HwStage, RootParam, RootType};
 use xsemu_shader::translate::{BufferPlace, ImagePair, Known};
 
@@ -230,6 +232,183 @@ pub fn known(
         }
     }
     known
+}
+
+/// Where a program's analysis found it reads descriptors (`pipeline::Found`): its V#s' places, its image read and
+/// store pairs, its T#s' places and its tables' scalar loads.
+#[derive(Clone, Copy, Debug)]
+pub struct Sought<'a> {
+    pub places: &'a [BufferPlace],
+    pub pairs: &'a [ImagePair],
+    pub images: &'a [(u32, i64)],
+    pub tables: &'a [(u32, u32, Option<u32>)],
+}
+
+/// The bind state a shape is derived from: the root arguments of the bind point, the list's roots (for the resource
+/// heap's console address), which root slots' tables are static while set, whether volatile tables' descriptors may
+/// be read (guarded) and whether the program may be built for its images' common case.
+#[derive(Clone, Copy, Debug)]
+pub struct State<'a> {
+    pub args: &'a RootArgs,
+    pub roots: &'a Roots,
+    pub static_tables: &'a [bool],
+    pub volatile: bool,
+    pub images_common: bool,
+}
+
+/// What a bind gives a program of root layout `layout` that reads `sought` as `state` stands, `read` giving a word of
+/// a shader-visible heap and `run` a known run's entry for a range ([`known`], [`table_runs`], [`classes`],
+/// [`images_apart`]); volatile words read go into `checks`. The run's bind and a warm-up's (from [`Facts`]) both take
+/// their shapes from it.
+pub fn shape(
+    layout: &[RootParam],
+    sought: Sought<'_>,
+    state: State<'_>,
+    read: impl Fn(u64) -> Option<u32>,
+    mut run: impl FnMut(u64, u64, Option<Guarded>) -> Option<u8>,
+    checks: &mut Vec<WordCheck>,
+) -> Known {
+    let State { args, roots, static_tables, volatile, images_common } = state;
+    let Sought { places, pairs, images, tables } = sought;
+    if places.is_empty() && pairs.is_empty() && images.is_empty() && tables.is_empty() {
+        return Known { images_common, ..Known::default() };
+    }
+    let table_runs = table_runs(layout, args, tables, &mut run);
+    let mut known = self::known(layout, args, static_tables, places, &read, run, volatile.then_some(&mut *checks));
+    known.table_runs = table_runs;
+    (known.image_classes, known.image_guarded) =
+        classes(layout, args, roots, static_tables, images, &read, volatile.then_some(&mut *checks));
+    known.images_apart = !pairs.is_empty() && images_apart(layout, args, roots, pairs);
+    known.images_common = images_common;
+    known
+}
+
+/// What a bind read to give a program its shape ([`shape`]): the tables its root arguments set, the bind state, each
+/// descriptor's words at the places it reads them and how far one directory run reaches from each address a known run
+/// can start at. The pipeline record keeps it, so a warm-up derives the shape a run would from what the run read, with
+/// the Core's derivation as it is then; a V# or T# is kept whole, so a derivation that reads more of one than it does
+/// now still finds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// Each root slot holding a descriptor table, with the table's console heap address.
+    pub tables: Vec<(u32, u64)>,
+    pub resource_heap: u64,
+    pub static_tables: Vec<bool>,
+    pub volatile: bool,
+    pub images_common: bool,
+    /// Each descriptor dword read, by its console heap address, ascending.
+    pub words: Vec<(u64, u32)>,
+    /// From each address a known run can start at, the bytes one directory run holds ([`super::bindless::Directory::run_extent`]),
+    /// ascending.
+    pub extents: Vec<(u64, u64)>,
+}
+
+/// The facts a bind of a program of root layout `layout` that reads `sought` finds as `state` stands: `read` gives a
+/// word of a shader-visible heap, `extent` the bytes one directory run holds from an address.
+pub fn facts(
+    layout: &[RootParam],
+    sought: Sought<'_>,
+    state: State<'_>,
+    read: impl Fn(u64) -> Option<u32>,
+    extent: impl Fn(u64) -> u64,
+) -> Facts {
+    let mut f = Facts {
+        resource_heap: state.roots.resource_heap,
+        static_tables: state.static_tables.to_vec(),
+        volatile: state.volatile,
+        images_common: state.images_common,
+        ..Facts::default()
+    };
+    let table = |slot: u32| match (layout.iter().find(|p| u32::from(p.slot) == slot)?.root, state.args.get(slot as usize)) {
+        (RootType::Table, &Arg::Table(t)) => Some(t),
+        (RootType::ResourceHeap, _) if state.roots.resource_heap != 0 => Some(state.roots.resource_heap),
+        _ => None,
+    };
+    for p in layout {
+        if let (RootType::Table, &Arg::Table(t)) = (p.root, state.args.get(usize::from(p.slot))) {
+            f.tables.push((u32::from(p.slot), t));
+        }
+    }
+    let mut words = |at: u64, n: u64| {
+        let got: Vec<Option<u32>> = (0..n).map(|i| at.checked_add(4 * i).and_then(&read)).collect();
+        for (i, w) in got.iter().enumerate() {
+            if let Some(w) = w {
+                f.words.push((at + 4 * i as u64, *w));
+            }
+        }
+        got.into_iter().collect::<Option<Vec<u32>>>()
+    };
+    let mut starts = Vec::new();
+    for place in sought.places {
+        let Some(at) = sought_table(layout, state.args, place.param).and_then(|t| t.checked_add(u64::from(place.offset))) else { continue };
+        if let Some(v) = words(at, 4) {
+            starts.push(u64::from(v[0]) | u64::from(v[1] & 0xFFFF) << 32);
+        }
+    }
+    for &(slot, offset) in sought.images {
+        if let Some(at) = table(slot).and_then(|base| base.checked_add_signed(offset)) {
+            words(at, 8);
+        }
+    }
+    for &(param, ..) in sought.tables {
+        if let Some(t) = sought_table(layout, state.args, param) {
+            starts.push(t);
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    f.extents = starts.into_iter().map(|a| (a, extent(a))).collect();
+    f.words.sort_unstable();
+    f.words.dedup();
+    f.tables.sort_unstable();
+    f.tables.dedup();
+    f
+}
+
+/// The table root parameter `param` of `layout` names, where the root arguments set one.
+fn sought_table(layout: &[RootParam], args: &RootArgs, param: u32) -> Option<u64> {
+    let p = layout.get(param as usize).filter(|p| p.root == RootType::Table)?;
+    match args.get(usize::from(p.slot)) {
+        &Arg::Table(t) => Some(t),
+        _ => None,
+    }
+}
+
+impl Facts {
+    /// The word at `address` the bind read, if it read one there.
+    pub fn word(&self, address: u64) -> Option<u32> {
+        self.words.binary_search_by_key(&address, |&(a, _)| a).ok().map(|i| self.words[i].1)
+    }
+
+    /// Whether one directory run held `[base, base + bytes)` when the bind read it.
+    pub fn covers(&self, base: u64, bytes: u64) -> bool {
+        self.extents.binary_search_by_key(&base, |&(a, _)| a).is_ok_and(|i| bytes.max(1) <= self.extents[i].1)
+    }
+
+    /// The shape [`shape`] gives a program of root layout `layout` that reads `sought` from these facts, each known
+    /// run taking the next of `runs` (the pipeline's, shared by its programs in order) while there is one.
+    pub fn shape(&self, layout: &[RootParam], sought: Sought<'_>, runs: &mut Vec<(u64, u64)>) -> Known {
+        let mut args = RootArgs::default();
+        for &(slot, t) in &self.tables {
+            args.set_table(slot, t);
+        }
+        let roots = Roots { resource_heap: self.resource_heap, ..Roots::default() };
+        let state = State {
+            args: &args,
+            roots: &roots,
+            static_tables: &self.static_tables,
+            volatile: self.volatile,
+            images_common: self.images_common,
+        };
+        let run = |base: u64, bytes: u64, _: Option<Guarded>| {
+            if runs.len() >= KNOWN_RUNS as usize || !self.covers(base, bytes) {
+                return None;
+            }
+            runs.push((base, bytes));
+            Some(runs.len() as u8 - 1)
+        };
+        shape(layout, sought, state, |at| self.word(at), run, &mut Vec::new())
+    }
 }
 
 /// Under `gpu.frame_diag`: the T# at each of `places` (a root slot and an offset in its table, or in the resource heap),
