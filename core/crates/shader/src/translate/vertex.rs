@@ -2,9 +2,9 @@
 //! [`Layout::Lower`] as a pixel program does (the host wave holding its lower half), a 32-lane one in [`Layout::Wave32`];
 //! EXEC starts as the host wave's lanes.
 //!
-//! What the hardware hands the program: its user SGPRs, and in VGPRs v0 the vertex's index (`SV_VertexID` plus the
-//! draw's first vertex from `b1`, which the console adds and D3D doesn't), v3 its instance (`SV_InstanceID`, without the
-//! start instance), and 0 in v1 and v2 (the VS primitive id and an unused VGPR, which the host doesn't hand a vertex
+//! What the hardware hands the program: its user SGPRs, and in VGPRs v0 the vertex's index (`SV_VertexID`, without the
+//! draw's first vertex, which the program adds from its base-vertex SGPR or the fetch subroutine adds), v3 its instance
+//! (`SV_InstanceID`, without the start instance), and 0 in v1 and v2 (the VS primitive id and an unused VGPR, which the host doesn't hand a vertex
 //! shader). Vertex inputs are loaded as the console's fetch subroutine would load them ([`super::fetch`]).
 //!
 //! What it exports: `exp pos0` as `SV_Position`, and `exp param<n>` as the pixel program's input it links to:
@@ -268,8 +268,6 @@ impl Ctx<'_, '_> {
             self.set(EXEC + 1, zero);
         }
         let (vertex, instance) = (self.vertex_input(0), self.vertex_input(1));
-        let first = self.first_vertex();
-        let vertex = self.b.bin(BinOp::Add, vertex, first);
         let zero = self.i32(0);
         for (k, v) in [vertex, zero, zero, instance].into_iter().enumerate() {
             self.set(super::VGPR + k as Slot, v);
