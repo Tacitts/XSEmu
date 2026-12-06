@@ -1191,6 +1191,14 @@ mod tests {
     }
 
     #[test]
+    fn a_compile_is_taken_to_peak_at_its_dxil_times_the_most_measured_and_small_ones_start_without_waiting() {
+        assert_eq!(peak_of(0), PEAK_LEAST);
+        assert_eq!(peak_of(100 << 10), 540 * (100 << 10));
+        let _gate = gate_state();
+        assert!(try_admit(LARGE_DXIL - 1).is_some_and(|a| !a.large), "no sampler in tests, so its peak fits");
+    }
+
+    #[test]
     fn large_compiles_take_at_most_half_the_compile_threads() {
         let _gate = gate_state();
         let was = CONFIGURED.swap(4, Ordering::Relaxed);
