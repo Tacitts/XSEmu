@@ -203,6 +203,7 @@ impl QueueState {
                     writing: None,
                     view: None,
                     prepared: false,
+                    retries: 0,
                 }),
                 Err(hr) => failed.push((n, hr, e)),
             }
@@ -224,6 +225,11 @@ impl QueueState {
 
     /// Completes request `n`, which never reached the I/O threads, as failed with `hresult`.
     fn fail_now(&self, g: &mut Inner, n: u64, hresult: i32, enqueued: Instant, request: Request, file: Option<&Arc<FileState>>) {
+        let path = file.map_or_else(|| "no file".to_owned(), |f| String::from_utf16_lossy(&f.path));
+        eprintln!(
+            "xsemu-core: DirectStorage: request {n} ({path} at {:#x}, {:#x} bytes, options {:#x}, to {:#x}, {:#x} bytes) refused before reading ({hresult:#010x})",
+            request.file_offset, request.source_size, request.options, request.destination, request.destination_size
+        );
         stats::COUNTERS.finished(self.priority_index(), false, true, enqueued.elapsed().as_nanos() as u64);
         let fired = g.ledger.complete(n, hresult);
         self.fail(g, hresult, COMMAND_REQUEST, Some((request, file.map(|f| f.path.clone()))));
@@ -413,11 +419,13 @@ unsafe extern "system" fn close(this: *const QueueObject) {
 }
 
 unsafe extern "system" fn get_error_event(this: *const QueueObject) -> *mut c_void {
+    stats::COUNTERS.error_events_asked.fetch_add(1, Ordering::Relaxed);
     queue(this).error_event as *mut c_void
 }
 
 unsafe extern "system" fn retrieve_error_record(this: *const QueueObject, out: *mut ErrorRecord) {
     let q = queue(this);
+    stats::COUNTERS.error_records_read.fetch_add(1, Ordering::Relaxed);
     let mut g = q.lock();
     let record = g.record.take().map(|mut r| {
         r.failure_count = g.failures;
