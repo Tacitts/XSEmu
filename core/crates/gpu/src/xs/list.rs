@@ -134,6 +134,9 @@ impl Recorder {
         if r.current.is_some() || r.stream.is_some() {
             eprintln!("xsemu-core: d3d12_xs: a {} list was reset while still open; its open work is dropped", self.kind.label());
         }
+        if let (Some(_), Some(open)) = (&r.current, &r.allocator) {
+            open.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).dropped_open();
+        }
         *r = Recording::default();
         super::frame_diag::reset(self as *const _ as usize);
         match Segment::open(&self.device, self.kind, &allocator.inner.host) {
@@ -154,6 +157,9 @@ impl Recorder {
     pub fn close(&self) -> Hresult {
         let mut r = self.lock();
         let Some(mut segment) = r.current.take() else { return E_FAIL };
+        if let Some(allocator) = &r.allocator {
+            allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).resolve(segment.list());
+        }
         if let Err(e) = segment.close() {
             r.stream = None;
             return e.code().0;
@@ -171,6 +177,7 @@ impl Recorder {
     /// Ends the segment being recorded and starts the next on the same allocator.
     fn cut(r: &mut Recording, device: &ComPtr<Device>, kind: Kind) -> windows::core::Result<Option<Segment>> {
         let (Some(mut segment), Some(allocator)) = (r.current.take(), r.allocator.as_ref()) else { return Ok(None) };
+        allocator.inner.calls.lock().unwrap_or_else(|e| e.into_inner()).resolve(segment.list());
         segment.close()?;
         let next = Segment::open(device, kind, &allocator.inner.host)?;
         if let Some((buffer, offset, op)) = &r.predication {

@@ -259,6 +259,8 @@ mod host {
     pub struct Timed {
         heaps: Vec<Heap>,
         calls: Vec<(Call, Shape)>,
+        /// The calls whose timestamps a list already resolves into the readback buffers, the first ones.
+        resolved: usize,
         /// A heap the host refused: this allocator times no more.
         refused: bool,
     }
@@ -292,11 +294,25 @@ mod host {
             unsafe { list.EndQuery(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2) };
             let groups = issue();
             // SAFETY: as above.
-            unsafe {
-                list.EndQuery(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2 + 1);
-                list.ResolveQueryData(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2, 2, &h._readback, u64::from(k) * 16);
-            }
+            unsafe { list.EndQuery(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k * 2 + 1) };
             self.calls.push((call, groups));
+        }
+
+        /// Resolves the timestamps of the calls `list` recorded into the readback buffers, at its end: one resolve a
+        /// heap per list, not one a call, so timing doesn't put a copy between every two calls.
+        pub fn resolve(&mut self, list: &ID3D12GraphicsCommandList) {
+            let per = PER_HEAP as usize;
+            while self.resolved < self.calls.len() {
+                let (heap, k) = (self.resolved / per, self.resolved % per);
+                let n = (self.calls.len() - self.resolved).min(per - k);
+                let h = &self.heaps[heap];
+                // SAFETY: a recording host list, which ended each of these queries; the heap and buffer live until the
+                // allocator's lists are done.
+                unsafe {
+                    list.ResolveQueryData(&h.queries, D3D12_QUERY_TYPE_TIMESTAMP, k as u32 * 2, n as u32 * 2, &h._readback, k as u64 * 16)
+                };
+                self.resolved += n;
+            }
         }
 
         fn heap(device: &ID3D12Device) -> windows::core::Result<Heap> {
@@ -316,11 +332,18 @@ mod host {
             }
         }
 
+        /// The list recording the calls past the resolved ones was dropped open, so the GPU never runs them: they stay
+        /// unresolved, reading as unwritten at the harvest.
+        pub fn dropped_open(&mut self) {
+            self.resolved = self.calls.len();
+        }
+
         /// The title reset the allocator, so the GPU has run its lists: their calls' times go into the sums.
         /// Each pair is cleared once read, so a call whose list was never submitted reads as unwritten
         /// instead of an earlier call's time. A list submitted more than once counts its last run.
         pub fn harvest(&mut self) {
             let calls = std::mem::take(&mut self.calls);
+            self.resolved = 0;
             let heaps = &self.heaps;
             super::add(calls.into_iter().enumerate().map(|(n, (call, shape))| {
                 let (h, k) = (&heaps[n / PER_HEAP as usize], n % PER_HEAP as usize);
