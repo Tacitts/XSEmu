@@ -433,9 +433,10 @@ fn read_place(r: &mut Reader<'_>) -> Option<BufferPlace> {
     Some(BufferPlace { param: r.u32()?, offset: r.u32()? })
 }
 
-/// Writes `k`.
+/// Writes `k`: its image flags in one byte, `images_apart` in bit 0 and `images_written` in bit 1, so a record from
+/// before `images_written` reads the same.
 pub fn known(w: &mut Writer, k: &Known) {
-    let Known { buffer_word3, buffer_runs, buffer_guarded, image_classes, image_guarded, table_runs, images_apart } = k;
+    let Known { buffer_word3, buffer_runs, buffer_guarded, image_classes, image_guarded, table_runs, images_apart, images_written } = k;
     w.list(buffer_word3, |w, (p, word)| {
         place(w, p);
         w.u32(*word);
@@ -458,19 +459,26 @@ pub fn known(w: &mut Writer, k: &Known) {
         w.u32(param);
         w.u8(run);
     });
-    w.bool(*images_apart);
+    w.u8(u8::from(*images_apart) | u8::from(*images_written) << 1);
 }
 
 /// What [`known`] wrote.
 pub fn read_known(r: &mut Reader<'_>) -> Option<Known> {
+    let (buffer_word3, buffer_runs) = (r.list(12, |r| Some((read_place(r)?, r.u32()?)))?, r.list(9, |r| Some((read_place(r)?, r.u8()?)))?);
+    let buffer_guarded = r.list(8, read_place)?;
+    let image_classes = r.list(13, |r| Some(((r.u32()?, r.u64()? as i64), r.u8()?)))?;
+    let image_guarded = r.list(12, |r| Some((r.u32()?, r.u64()? as i64)))?;
+    let table_runs = r.list(5, |r| Some((r.u32()?, r.u8()?)))?;
+    let images = r.u8().filter(|&bits| bits <= 3)?;
     Some(Known {
-        buffer_word3: r.list(12, |r| Some((read_place(r)?, r.u32()?)))?,
-        buffer_runs: r.list(9, |r| Some((read_place(r)?, r.u8()?)))?,
-        buffer_guarded: r.list(8, read_place)?,
-        image_classes: r.list(13, |r| Some(((r.u32()?, r.u64()? as i64), r.u8()?)))?,
-        image_guarded: r.list(12, |r| Some((r.u32()?, r.u64()? as i64)))?,
-        table_runs: r.list(5, |r| Some((r.u32()?, r.u8()?)))?,
-        images_apart: r.bool()?,
+        buffer_word3,
+        buffer_runs,
+        buffer_guarded,
+        image_classes,
+        image_guarded,
+        table_runs,
+        images_apart: images & 1 != 0,
+        images_written: images & 2 != 0,
     })
 }
 
@@ -566,6 +574,7 @@ mod tests {
             image_guarded: vec![(2, -16)],
             table_runs: vec![(1, 4)],
             images_apart: true,
+            images_written: true,
         };
         let mut w = Writer::default();
         attributes(&mut w, &a);
@@ -576,6 +585,21 @@ mod tests {
         assert_eq!(read_known(&mut r), Some(k));
         assert_eq!(read_known(&mut r), Some(Known::default()));
         assert!(r.done());
+    }
+
+    /// A shape written before `images_written` (its image byte 0 or 1) reads with it off.
+    #[test]
+    fn a_shape_from_before_images_written_reads_with_it_off() {
+        for apart in [false, true] {
+            let mut w = Writer::default();
+            known(&mut w, &Known { images_apart: apart, ..Known::default() });
+            assert_eq!(w.0.last(), Some(&u8::from(apart)));
+            assert_eq!(read_known(&mut Reader::new(&w.0)), Some(Known { images_apart: apart, ..Known::default() }));
+        }
+        let mut w = Writer::default();
+        known(&mut w, &Known::default());
+        *w.0.last_mut().expect("the image byte") = 4;
+        assert_eq!(read_known(&mut Reader::new(&w.0)), None);
     }
 
     #[test]
