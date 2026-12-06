@@ -694,10 +694,10 @@ fn failed(mut job: Job, f: Failure, read: u64) {
 /// again on its own has bad bytes, which a read again may not ([`Failure::passes`]).
 fn inflate_again(job: &Job, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
     match timed(|| inflate::zlib_apart(src, dst)) {
-        Ok(n) => {
+        Ok((n, differed)) => {
             eprintln!(
                 "xsemu-core: DirectStorage: {} inflated with a checksum that didn't match, then whole into memory of its own: \
-                 its destination changed while it was inflated",
+                 its destination changed while it was inflated ({differed})",
                 described(job)
             );
             Ok(n)
@@ -718,7 +718,7 @@ fn timed_inflate(src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
 }
 
 /// An inflate, timed under `storage.stage_times`.
-fn timed(inflate: impl FnOnce() -> Result<usize, i32>) -> Result<usize, i32> {
+fn timed<T>(inflate: impl FnOnce() -> Result<T, i32>) -> Result<T, i32> {
     let start = stats::stamp();
     let result = inflate();
     if let Some(start) = start {
