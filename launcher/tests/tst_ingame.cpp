@@ -64,6 +64,7 @@ private slots:
     void theSettingsSwitchTurnsThePlayOfferOff();
     void playChecksFirstWithoutACount();
     void aStoppedCheckIsAskedAgain();
+    void aPlayWaitingOnAStoppedCheckDoesNothing();
     void warmupFailureOffersContinueAndPlay();
     void playOffersAWarmUpWhileTheRecordHoldsUnwarmedPipelines();
     void consolePresetPinnedForDexNom();
@@ -375,6 +376,27 @@ void TestInGame::aStoppedCheckIsAskedAgain()
     qunsetenv("FAKE_XSEMU_UNWARMED");
     QTRY_VERIFY_WITH_TIMEOUT(!m_s->warmup.asked(garden.titleId()), 5000);
     QVERIFY(!m_s->warmup.unwarmed(garden.titleId()));
+}
+
+// A Play waiting on its check does nothing once that check is stopped for another game or a warm-up,
+// neither at once nor when its wait would have run out.
+void TestInGame::aPlayWaitingOnAStoppedCheckDoesNothing()
+{
+    const Game garden = fixtureGame(QStringLiteral("Signal Garden"));
+    QTRY_VERIFY_WITH_TIMEOUT(m_s->library.game(garden.titleId()).isValid(), 10000);
+    qputenv("FAKE_XSEMU_UNWARMED", "5");
+    qputenv("FAKE_XSEMU_CHECK_DELAY_MS", "3000");
+    bool played = false;
+    bool warmedUp = false;
+    LaunchErrors::confirmPlay(m_w.get(), *m_s, garden, [&] { played = true; }, [&] { warmedUp = true; });
+    QVERIFY(m_s->warmup.checking(garden.titleId()));
+    m_s->warmup.stopCheck();
+    qunsetenv("FAKE_XSEMU_CHECK_DELAY_MS");
+    qunsetenv("FAKE_XSEMU_UNWARMED");
+    QTest::qWait(6000);
+    QVERIFY(!played);
+    QVERIFY(!warmedUp);
+    QVERIFY(!QApplication::activeModalWidget());
 }
 
 // The XSEmu warm-up turned off: it can't start, Play never asks for it, and the Warm-up page and Game
