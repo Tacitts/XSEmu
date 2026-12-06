@@ -1028,7 +1028,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn compile_threads_reserve_the_stack_the_setting_asks_for() {
-        assert!(*Pending::make_with(true, Need::Ahead, this_thread_stack).get() >= stack_bytes());
+        assert_eq!(
+            *Pending::make_with(true, Need::Ahead, this_thread_stack).get(),
+            stack_bytes(),
+            "the stack the queue looks refusals up under"
+        );
         assert_eq!(stack_bytes(), 64 << 20, "64 MB unless gpu.compile_stack_mb says otherwise");
     }
 
