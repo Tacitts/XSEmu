@@ -212,10 +212,27 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if let Err(e) = xsemu_gpu::xs::record::open(Some(path.clone())) {
         eprintln!("xsemu-core: warm-up: the pipeline record can't be added to: {e}; samplers placed here aren't recorded");
     }
-    let record = match Record::read(&path) {
+    let mut record = match Record::read(&path) {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
     };
+    let only: Vec<u64> = std::env::var("XSEMU_WARMUP_ONLY").unwrap_or_default().split(',').filter_map(|s| u64::from_str_radix(s.trim(), 16).ok()).collect();
+    let indices: std::collections::HashSet<usize> =
+        std::env::var("XSEMU_WARMUP_PIPELINES").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    if !only.is_empty() || !indices.is_empty() {
+        let keep: std::collections::HashSet<_> = record
+            .programs
+            .iter()
+            .filter(|(_, p)| only.contains(&xsemu_gpu::xs::call_times::Program::of(&p.native.code).id))
+            .map(|(d, _)| *d)
+            .collect();
+        let mut i = 0;
+        record.pipelines.retain(|p| {
+            i += 1;
+            indices.contains(&(i - 1)) || p.programs().iter().any(|d| keep.contains(d))
+        });
+        eprintln!("xsemu-core: warm-up: filter keeps {} pipelines ({} programs by id, {} by index)", record.pipelines.len(), keep.len(), indices.len());
+    }
     drop(record_scope);
     if record.pipelines.is_empty() {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
