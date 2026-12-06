@@ -1858,3 +1858,63 @@ impl<'m, 'p> Ctx<'m, 'p> {
         self.set(slot, v);
     }
 }
+
+/// Scratch census: each memory access of `native`, how `known` places it, and whether it reads through a known run.
+pub fn access_census(native: &NativeProgram, known: &Known) -> String {
+    let code = native.code_with_exports(|_| ExportFormat::Abgr32);
+    let Ok(program) = Program::build(&code, native.stage, native.wave) else { return "no cfg\n".into() };
+    let sources = crate::ir::sources::Sources::new(&program);
+    let placed = buffers_at(&sources, native);
+    let tables: HashMap<(usize, usize), u32> = table_loads(&sources, native).into_iter().map(|(at, param, ..)| (at, param)).collect();
+    let mut counts: std::collections::BTreeMap<String, u32> = Default::default();
+    for (b, block) in sources.program.blocks.iter().enumerate() {
+        for (i, inst) in block.insts.iter().enumerate() {
+            let (kind, srsrc) = match &inst.fields {
+                Fields::Buf(buf) if matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) => ("buf", buf.srsrc),
+                Fields::Smem(s) if memory::buffer_load_dwords(inst.op).is_some() => ("s_buffer", s.sbase),
+                Fields::Smem(s) if memory::scalar_load_dwords(inst.op).is_some() => ("s_load", s.sbase),
+                _ => continue,
+            };
+            let class = if kind == "s_load" {
+                match tables.get(&(b, i)) {
+                    Some(p) if known.table_runs.iter().any(|(q, _)| q == p) => "table, run known".to_string(),
+                    Some(_) => "table, no run".to_string(),
+                    None => format!("not a table: {}", origin_kind(&descriptors::trace(&sources, native, b as u32, i, srsrc, 2))),
+                }
+            } else {
+                match placed.get(&(b, i)) {
+                    Some(p) => format!(
+                        "placed, word3 {}, run {}, guarded {}",
+                        known.buffer_word3.iter().any(|(q, _)| q == p),
+                        known.buffer_runs.iter().any(|(q, _)| q == p),
+                        known.buffer_guarded.contains(p)
+                    ),
+                    None => format!("unplaced: {}", origin_kind(&descriptors::trace(&sources, native, b as u32, i, srsrc, 4))),
+                }
+            };
+            *counts.entry(format!("{kind} {} | {class}", inst.op.name())).or_default() += 1;
+        }
+    }
+    let mut out = format!(
+        "known: word3 {} runs {} guarded {} tables {:?} images {}\n",
+        known.buffer_word3.len(),
+        known.buffer_runs.len(),
+        known.buffer_guarded.len(),
+        known.table_runs,
+        known.image_classes.len()
+    );
+    for (k, n) in counts {
+        out += &format!("{n:5} {k}\n");
+    }
+    out
+}
+
+fn origin_kind(o: &descriptors::Origin) -> String {
+    match o {
+        descriptors::Origin::Indexed { root, soffset, address, offset, .. } => {
+            format!("indexed {root:?} soffset {} address {} offset<0 {}", soffset.is_some(), address.is_some(), *offset < 0)
+        }
+        descriptors::Origin::Followed { loads, .. } => format!("followed {}", loads.len()),
+        descriptors::Origin::Other(s) => format!("other {}", s.chars().take(60).collect::<String>()),
+    }
+}

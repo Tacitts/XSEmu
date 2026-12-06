@@ -102,6 +102,8 @@ impl Warmer {
                 if let Some(dir) = std::env::var_os("XSEMU_DXIL_DUMP") {
                     let id = crate::xs::call_times::Program::of(&programs[0].native.code).id;
                     let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:016x}-{}.dxil", dxil.len())), dxil.as_slice());
+                    let census = xsemu_shader::translate::access_census(&programs[0].native, &known(0));
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:016x}-{}.census", dxil.len())), census);
                 }
                 let key = compute_key(&dxil);
                 let refusal = compute_refusal_key(&programs[0], &known(0));
