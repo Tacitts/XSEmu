@@ -8,8 +8,8 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
@@ -109,6 +109,13 @@ fn buffer_desc(bytes: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
     }
 }
 
+/// The shader-visible console heaps of resources and of samplers, by start address.
+#[derive(Default)]
+struct Heaps {
+    tables: Tables,
+    samplers: Tables,
+}
+
 struct State {
     /// The heap's lower half: raw view pairs for the directory, and the read view of each console
     /// slot's pair, whose write twin is `uav_offset` above it.
@@ -127,8 +134,6 @@ struct State {
     /// The host samplers the console's sampler slots name.
     samplers_pool: SamplerPool,
     remap_ranges: Ranges,
-    tables: Tables,
-    samplers: Tables,
     directory: Directory,
     dependents: Dependents,
 }
@@ -167,6 +172,9 @@ pub struct Bindless {
     /// The formats the host takes typed UAVs of and loads through them, for the binder and the shader translator.
     pub uav_formats: UavFormats,
     state: Mutex<State>,
+    /// The shader-visible console heaps, apart from `state` so a bind's reads of descriptor words and slot lookups
+    /// don't wait on a sync's view creation. A heap leaves it, under its write lock, before its memory is freed.
+    heaps: RwLock<Heaps>,
     top: Upload,
     blocks: Upload,
     remap: Upload,
@@ -330,11 +338,10 @@ impl Bindless {
                 kinds: HashMap::new(),
                 starved: BTreeSet::new(),
                 freed: false,
-                tables: Tables::default(),
-                samplers: Tables::default(),
                 directory: Directory::new(BLOCKS),
                 dependents: Dependents::default(),
             }),
+            heaps: RwLock::default(),
             _charges: [
                 charge(Owner::GpuDescriptors, Domain::Ram, top_bytes + block_bytes + remap_bytes + resource_remap_bytes),
                 charge(Owner::GpuDescriptors, Domain::Vram, u64::from(descriptors) * stride as u64),
@@ -357,6 +364,16 @@ impl Bindless {
 
     pub fn cpu_handle(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.cpu_start + index as usize * self.stride }
+    }
+
+    /// The registered heaps, to change; taken with no `state` lock held.
+    fn heaps(&self) -> std::sync::RwLockWriteGuard<'_, Heaps> {
+        self.heaps.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The registered heaps, to read; after `state` where both are held.
+    fn read_heaps(&self) -> std::sync::RwLockReadGuard<'_, Heaps> {
+        self.heaps.read().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -391,21 +408,28 @@ impl Bindless {
     /// resource remap (or, for a sampler heap, of the sampler remap); `None` when the remap is used up.
     pub fn add_heap(&self, start: u64, count: u32, stride: u32, sampler: bool) -> Option<u32> {
         let _scope = owner_scope(Owner::GpuObjects);
-        let mut s = self.lock();
-        let base = if sampler { s.remap_ranges.alloc(count)? } else { s.slot_ranges.alloc(count)? };
+        let base = {
+            let mut s = self.lock();
+            if sampler { s.remap_ranges.alloc(count)? } else { s.slot_ranges.alloc(count)? }
+        };
         let table = Table { bytes: u64::from(count) * u64::from(stride), stride, base };
+        let mut h = self.heaps();
         if sampler {
-            s.samplers.insert(start, table)
+            h.samplers.insert(start, table)
         } else {
-            s.tables.insert(start, table)
+            h.tables.insert(start, table)
         }
         Some(base)
     }
 
     pub fn remove_heap(&self, start: u64, sampler: bool) {
         let _scope = owner_scope(Owner::GpuObjects);
+        let removed = {
+            let mut h = self.heaps();
+            if sampler { h.samplers.remove(start) } else { h.tables.remove(start) }
+        };
+        let Some(t) = removed else { return };
         let mut s = self.lock();
-        let Some(t) = (if sampler { s.samplers.remove(start) } else { s.tables.remove(start) }) else { return };
         let count = (t.bytes / u64::from(t.stride)) as u32;
         if sampler {
             s.remap_ranges.free(t.base, count);
@@ -485,20 +509,20 @@ impl Bindless {
 
     /// The resource remap index of the CBV/SRV/UAV descriptor at `address`, or `UNRESOLVED`.
     pub fn resolve(&self, address: u64) -> u32 {
-        self.lock().tables.resolve(address)
+        self.read_heaps().tables.resolve(address)
     }
 
     /// The dword at `address` inside a shader-visible console heap of resources, read under the lock a heap leaves the
     /// registered ones by before its memory is freed; `None` outside every one.
     pub fn heap_word(&self, address: u64) -> Option<u32> {
-        let s = self.lock();
+        let h = self.read_heaps();
         // SAFETY: the 4 bytes are inside a registered heap, whose memory lives while it is registered.
-        s.tables.holds(address, 4).then(|| unsafe { std::ptr::read_unaligned(address as *const u32) })
+        h.tables.holds(address, 4).then(|| unsafe { std::ptr::read_unaligned(address as *const u32) })
     }
 
     /// The remap index of the sampler at `address`, or `UNRESOLVED`.
     pub fn resolve_sampler(&self, address: u64) -> u32 {
-        self.lock().samplers.resolve(address)
+        self.read_heaps().samplers.resolve(address)
     }
 
     /// Raw read and write views over the first `bytes` of `host`, at most 4 GiB each, in no
@@ -1092,11 +1116,12 @@ impl Bindless {
         }
         let null = KnownRun { srv: NULL_PAIR, uav: NULL_PAIR + self.uav_offset, delta: 0, reserved: 0 };
         let s = self.lock();
+        let h = self.read_heaps();
         for c in checks {
             if let Some((guard, _)) = &mut c.guard {
                 // SAFETY: each dword is inside a registered heap, whose memory lives while it is registered.
                 let word = |i: u64| {
-                    s.tables.holds(guard.at + 4 * i, 4).then(|| unsafe { std::ptr::read_unaligned((guard.at + 4 * i) as *const u32) })
+                    h.tables.holds(guard.at + 4 * i, 4).then(|| unsafe { std::ptr::read_unaligned((guard.at + 4 * i) as *const u32) })
                 };
                 if let Some(words) = (|| Some([word(0)?, word(1)?, word(2)?, word(3)?]))().filter(|w| *w != guard.words) {
                     (c.base, c.bytes) = KnownRun::range(words).unwrap_or((0, 0));
