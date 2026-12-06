@@ -93,8 +93,8 @@ pub(super) struct Bound {
     /// For a read through the read view whose T# is chosen as the program runs beside stores it may be one of, without
     /// [`super::Known::images_common`]: the stores' places (root slot and byte offset), which the read reports reaching.
     pub report: Vec<(u32, i64)>,
-    /// Whether its class is taken as float only because no bind gave one, with [`super::Known::images_common`]: another
-    /// class found as it runs is reported.
+    /// Whether, a read, its class is taken as float only because no bind gave one, with [`super::Known::images_common`]:
+    /// another class found as it runs is reported.
     pub speculative: bool,
 }
 
