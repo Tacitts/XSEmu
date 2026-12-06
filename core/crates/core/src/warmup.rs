@@ -22,13 +22,6 @@ pub const ANOTHER_CORE: u8 = 3;
 pub const NO_DEVICE: u8 = 2;
 
 #[cfg(windows)]
-/// Compile threads when none are asked for, at most the PC's hardware threads. On the RTX 3080 (33 pipelines,
-/// 2026-12-05): 518 s on one thread, 186 s on 4, 157 s on 8, each compile 15.7, 17.4 and 18.9 s on average; the same
-/// 33 split over 4 or 8 processes cost each compile the same (17.8 and 17.5 s), so threads, which share one queue,
-/// win. The compile memory gate holds the large ones back when RAM runs short.
-pub const DEFAULT_THREADS: usize = 8;
-
-#[cfg(windows)]
 /// DXIL bytes from which a compile counts among the giants the progress lines name.
 const GIANT_DXIL: usize = 1 << 20;
 
@@ -44,10 +37,33 @@ pub struct Counts {
     pub kept: AtomicU64,
     pub same: AtomicU64,
     pub rays_off: AtomicU64,
+    /// Driver compiles running, past the compile memory gate, and those of them of at least `GIANT_DXIL` bytes.
     pub in_flight: AtomicU64,
     pub giants: AtomicU64,
     /// Milliseconds the driver compiles took, summed over the threads.
     pub compile_ms: AtomicU64,
+}
+
+#[cfg(windows)]
+impl Counts {
+    /// Counts a driver compile of `dxil` bytes in flight until the guard drops.
+    fn running(&self, dxil: usize) -> Running<'_> {
+        let giant = u64::from(dxil >= GIANT_DXIL);
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+        self.giants.fetch_add(giant, Ordering::Relaxed);
+        Running(self, giant)
+    }
+}
+
+#[cfg(windows)]
+struct Running<'a>(&'a Counts, u64);
+
+#[cfg(windows)]
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+        self.0.giants.fetch_sub(self.1, Ordering::Relaxed);
+    }
 }
 
 fn get(n: &AtomicU64) -> u64 {
@@ -154,12 +170,13 @@ fn say(json_out: bool, line: &str, human: impl FnOnce() -> String) {
 
 #[cfg(windows)]
 pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
+    use std::collections::VecDeque;
     use std::process::ExitCode;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use xsemu_gpu::xs::record::Record;
-    use xsemu_gpu::xs::warm::{Built, Warmer};
+    use xsemu_gpu::xs::warm::{Built, Translated, Warmer};
     use xsemu_settings::Store;
     use xsemu_telemetry::Owner;
     use xsemu_telemetry::alloc::owner_scope;
@@ -252,7 +269,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         }
     );
 
-    let threads = if opts.threads == 0 { DEFAULT_THREADS.min(xsemu_gpu::xs::compile::hardware_threads()) } else { opts.threads };
+    let threads = if opts.threads == 0 { xsemu_gpu::xs::compile::threads() } else { opts.threads };
     xsemu_gpu::xs::compile::set_threads(threads);
     let total = record.pipelines.len() as u64;
     let pipelines = Arc::new(record.pipelines);
@@ -266,29 +283,61 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     let next = Arc::new(AtomicU64::new(0));
     let keys = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let said = Arc::new(AtomicU64::new(0));
+    let waiting: Arc<Mutex<VecDeque<usize>>> = Arc::default();
     let phase_started = Instant::now();
     let workers: Vec<_> = (0..threads)
         .filter_map(|k| {
-            let (warmer, pipelines, counts, next, keys, cancel, said) =
-                (warmer.clone(), pipelines.clone(), counts.clone(), next.clone(), keys.clone(), cancel.clone(), said.clone());
+            let (warmer, pipelines, counts, next, keys, cancel, said, waiting) = (
+                warmer.clone(),
+                pipelines.clone(),
+                counts.clone(),
+                next.clone(),
+                keys.clone(),
+                cancel.clone(),
+                said.clone(),
+                waiting.clone(),
+            );
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
+                let compile = |t: Translated, wait: bool| warmer.compile(t, &cancel, wait, |dxil| counts.running(dxil));
+                let held = || waiting.lock().unwrap_or_else(|e| e.into_inner());
+                let attempt = |n: usize, again: bool, wait: bool| match warmer.translate(&pipelines[n]) {
+                    Err(why) => Some(Err(why)),
+                    Ok(Err(built)) => Some(Ok(Some(built))),
+                    Ok(Ok(t)) if !again && !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Some(Ok(None)),
+                    Ok(Ok(t)) => match compile(t, wait) {
+                        Ok(Err(_)) => None,
+                        built => Some(built.map(|b| b.ok())),
+                    },
+                };
                 while !cancel.load(Ordering::Relaxed) {
-                    let n = next.fetch_add(1, Ordering::Relaxed) as usize;
-                    let Some(p) = pipelines.get(n) else { break };
-                    let outcome = warmer.translate(p).and_then(|t| match t {
-                        Err(built) => Ok(Some(built)),
-                        Ok(t) if !keys.lock().unwrap_or_else(|e| e.into_inner()).insert(t.key) => Ok(None),
-                        Ok(t) => {
-                            let giant = t.dxil >= GIANT_DXIL;
-                            counts.in_flight.fetch_add(1, Ordering::Relaxed);
-                            counts.giants.fetch_add(u64::from(giant), Ordering::Relaxed);
-                            let built = warmer.compile(t, &cancel);
-                            counts.giants.fetch_sub(u64::from(giant), Ordering::Relaxed);
-                            counts.in_flight.fetch_sub(1, Ordering::Relaxed);
-                            built.map(Some)
+                    let mut outcome = None;
+                    let first_held = held().pop_front();
+                    if let Some(n) = first_held {
+                        match attempt(n, true, false) {
+                            None => held().push_front(n),
+                            Some(o) => outcome = Some((n, o)),
                         }
-                    });
+                    }
+                    if outcome.is_none() {
+                        let n = next.fetch_add(1, Ordering::Relaxed) as usize;
+                        outcome = if n < pipelines.len() {
+                            match attempt(n, false, false) {
+                                None => {
+                                    held().push_back(n);
+                                    None
+                                }
+                                Some(o) => Some((n, o)),
+                            }
+                        } else {
+                            let last_held = held().pop_front();
+                            match last_held {
+                                Some(n) => attempt(n, true, true).map(|o| (n, o)),
+                                None => break,
+                            }
+                        };
+                    }
+                    let Some((n, outcome)) = outcome else { continue };
                     match outcome {
                         Ok(Some(Built::Cancelled)) => break,
                         Ok(None) => counts.same.fetch_add(1, Ordering::Relaxed),
