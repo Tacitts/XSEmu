@@ -97,6 +97,10 @@ impl Warmer {
         match &p.of {
             record::Of::Compute { .. } => {
                 let dxil = translated(device, &programs[0], &known(0)).map_err(why)?.dxil;
+                if let Some(dir) = std::env::var_os("XSEMU_DXIL_DUMP") {
+                    let id = crate::xs::call_times::Program::of(&programs[0].native.code).id;
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:016x}-{}.dxil", dxil.len())), dxil.as_slice());
+                }
                 let key = compute_key(&dxil);
                 let dxil_bytes = dxil.len();
                 let compile = Box::new(move |device: &Device| {
