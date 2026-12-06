@@ -862,7 +862,8 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             );
             let site = "ID3D12Device::CreateComputePipelineState (its compile)";
             let programs = format!("compute {}, built for {}", compiled_program(program_recipe, dxil.len()), built_for(shape));
-            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), move |d| {
+            let key = Some(compute_key(&dxil));
+            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, move |d| {
                 compute_pipeline(d, &root, &dxil).map_err(|e| (e.code().0, refused))
             })?;
             Ok(Built { programs: Programs::Compute { program: bound(&device.inner, program)?, threads: *threads }, host })
@@ -1103,7 +1104,11 @@ fn compile_graphics(
     let stages = dxil.iter().map(|(s, _)| s.name()).collect::<Vec<_>>().join(" and ");
     let site = "ID3D12Device::CreatePipelineState (a graphics pipeline's compile)";
     let bytes = dxil.iter().map(|(_, code)| code.len()).sum();
-    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, move |d| {
+    let key = {
+        let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
+        graphics_key(&g, &shaders).ok().map(|(_, key)| key)
+    };
+    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, key, move |d| {
         let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
         stream_pipeline(d, &root, &g, &shaders)
     })
@@ -1196,7 +1201,10 @@ unsafe fn derive_graphics(
 /// The host pipeline `compile` makes on `device`'s host device, its time added to the driver compiles and logged with
 /// its `programs` when slow ([`pipeline_stats::set_slow_compiles`]): on the `gpu.compile` pool when `on_pool`, where a refusal can no
 /// longer reach the title and is logged at `site` with `what` it compiles and counted, else now, a refusal returned.
-/// It starts once [`compile::admit`] lets its `dxil` bytes.
+/// It starts once [`compile::admit`] lets its `dxil` bytes, unless the pipeline cache holds its compiled form under
+/// `key`: that one is the driver reading a blob back, not a compile, so the memory gate doesn't hold it behind large
+/// compiles.
+#[allow(clippy::too_many_arguments)]
 fn compiled(
     device: &ComPtr<Device>,
     on_pool: bool,
@@ -1204,17 +1212,19 @@ fn compiled(
     what: String,
     programs: String,
     dxil: usize,
+    key: Option<[u8; 16]>,
     compile: impl FnOnce(&ID3D12Device) -> Result<ID3D12PipelineState, Refusal> + Send + 'static,
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
+    let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| compile::admit(dxil));
     if !on_pool {
-        let _admitted = compile::admit(dxil);
+        let _admitted = admit();
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
     Ok(Pending::make(Need::Ahead, move || {
         let _scope = owner_scope(Owner::GpuObjects);
-        let _admitted = compile::admit(dxil);
+        let _admitted = admit();
         let made = timed(&host);
         if let Err((hr, why)) = &made {
             STATS.late_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
