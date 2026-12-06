@@ -30,7 +30,7 @@ use xsemu_telemetry::alloc::owner_scope;
 use super::abi::{Guid, IID_BLOB, Iface};
 use super::capture;
 use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, Hresult, S_OK, Unknown, hand_out};
-use super::compile::{self, Need, Pending};
+use super::compile::{self, Need, Pending, Progress};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
 use super::failures::{failed, failed_each};
@@ -429,8 +429,9 @@ impl PipelineState {
             Some(shape) => self.variant(shape),
             None => self.generic(),
         };
-        let built = ready(built)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
-        let host = ready(&built.host)?.as_ref().map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
+        let built = ready(built, Waits::Translation)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
+        let host =
+            ready(&built.host, Waits::Compile)?.as_ref().map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
         Ok((&built.programs, host))
     }
 
@@ -441,7 +442,7 @@ impl PipelineState {
         let Some(recipe) = self.recipe.as_ref().filter(|_| self.specialize) else { return Ok(None) };
         let mut shape = Vec::new();
         for s in recipe.programs() {
-            let found = ready(s.places())?;
+            let found = ready(s.places(), Waits::Analysis)?;
             if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
@@ -567,16 +568,36 @@ fn rays_off() {
     });
 }
 
-/// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made;
-/// else once it is made.
-fn ready<T: Send + Sync + 'static>(pending: &Pending<T>) -> Result<&T, Refusal> {
+/// What a bind's [`ready`] waits for.
+#[derive(Clone, Copy)]
+enum Waits {
+    /// Where a program reads its V#s, found before its build is asked for.
+    Analysis,
+    /// The build: the programs translated.
+    Translation,
+    /// The host pipeline's driver compile.
+    Compile,
+}
+
+/// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made,
+/// saying what it `waits` for and whether that job is still queued; else once it is made.
+fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits) -> Result<&T, Refusal> {
     if !compile::skips() {
         return Ok(pending.get());
     }
     pending.try_get().ok_or_else(|| {
         STATS.skipped.fetch_add(1, Ordering::Relaxed);
         super::activity::add(super::activity::Count::SkippedCompiling, 1);
-        (compile::COMPILING, "its pipeline is still compiling".to_string())
+        let why = match (waits, pending.progress()) {
+            (Waits::Analysis, Progress::Queued) => "compiling: analysis queued",
+            (Waits::Analysis, _) => "compiling: analysis running",
+            (Waits::Translation, Progress::Queued) => "compiling: translation queued",
+            (Waits::Translation, Progress::Running) => "compiling: translation running",
+            (Waits::Compile, Progress::Queued) => "compiling: driver compile queued",
+            (_, Progress::MemoryGate) => "compiling: driver compile held by the memory gate",
+            (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
+        };
+        (compile::COMPILING, why.to_string())
     })
 }
 
@@ -1286,13 +1307,17 @@ fn compiled(
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
     let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
     if !on_pool {
+        compile::job_at(Progress::MemoryGate);
         let _admitted = admit();
+        compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
     let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
     Ok(Pending::make_gated(Need::Ahead, gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
+        compile::job_at(Progress::MemoryGate);
         let _admitted = admit();
+        compile::job_at(Progress::DriverCompile);
         let made = timed(&host);
         if let Err((hr, why)) = &made {
             STATS.late_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -8,8 +8,8 @@
 //! a draw or dispatch is blocked on first, then the ones a skipped draw bound, then the ones a creation call made
 //! ahead; within each kind, the one a draw or dispatch was last skipped for most recently first (to the second), so the
 //! pipelines the frame on screen keeps skipping go before ones bound once while loading, then first come first served. Under `gpu.analysis_lane` (on by default) the analysis a bind waits on
-//! before it can ask for a build (where a program reads its V#s) runs on one `gpu.analyze` thread of its own, in the
-//! same order, so it never queues behind a driver compile. Plain Rust.
+//! before it can ask for a build (where a program reads its V#s) runs on `gpu.analyze` threads of its own (`gpu.analysis_threads`), in
+//! the same order, so it never queues behind a driver compile. Plain Rust.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -136,11 +136,20 @@ struct Slot<T> {
     need: AtomicU8,
     /// When a draw or dispatch was last skipped for it, as [`now_s`]; 0 before any was. The pool's queue reads it.
     wanted: Arc<AtomicU32>,
+    /// Where its job is, as a [`Progress`]: the job reports its memory gate and driver compile through [`job_at`].
+    progress: Arc<AtomicU8>,
 }
 
 impl<T> Slot<T> {
     fn new(value: OnceLock<T>, lane: Lane, need: Need) -> Self {
-        Slot { value, lane, then: Mutex::new(Vec::new()), need: AtomicU8::new(need as u8), wanted: Arc::default() }
+        Slot {
+            value,
+            lane,
+            then: Mutex::new(Vec::new()),
+            need: AtomicU8::new(need as u8),
+            wanted: Arc::default(),
+            progress: Arc::default(),
+        }
     }
 
     /// The job's name in the pool's queue.
@@ -189,6 +198,7 @@ impl<T: Send + Sync + 'static> Pending<T> {
         let job: Job = {
             let slot = slot.clone();
             Box::new(move || {
+                let _in_job = InJob::enter(&slot.progress);
                 let _need = Needed::enter(&slot.need);
                 let _ = slot.value.set(make());
                 let value = slot.value.get().expect("just set");
@@ -202,6 +212,16 @@ impl<T: Send + Sync + 'static> Pending<T> {
             None => job(),
         }
         Pending(slot)
+    }
+
+    /// Where its job is: still in the pool's queue, running, at the memory gate, or in a driver compile.
+    pub fn progress(&self) -> Progress {
+        match self.0.progress.load(Ordering::Relaxed) {
+            0 if self.0.value.get().is_none() => Progress::Queued,
+            2 => Progress::MemoryGate,
+            3 => Progress::DriverCompile,
+            _ => Progress::Running,
+        }
     }
 
     /// The value, waiting for it while it's being made, its job first in the pool's queue; a wait is timed.
@@ -253,6 +273,48 @@ impl<T: Send + Sync + 'static> Pending<T> {
 }
 
 type Job = Box<dyn FnOnce() + Send>;
+
+/// Where a job on the pool is ([`Pending::progress`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Progress {
+    Queued,
+    Running,
+    /// Running, waiting for the compile memory gate to let its driver compile start ([`admit`]).
+    MemoryGate,
+    /// Running, in a driver compile.
+    DriverCompile,
+}
+
+thread_local! {
+    /// The [`Slot::progress`] of the job this thread runs.
+    static PROGRESS: std::cell::RefCell<Option<Arc<AtomicU8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The job a thread runs, for [`job_at`], from when it starts until it ends.
+struct InJob(Option<Arc<AtomicU8>>);
+
+impl InJob {
+    fn enter(progress: &Arc<AtomicU8>) -> InJob {
+        progress.store(Progress::Running as u8, Ordering::Relaxed);
+        InJob(PROGRESS.with(|s| s.replace(Some(progress.clone()))))
+    }
+}
+
+impl Drop for InJob {
+    fn drop(&mut self) {
+        PROGRESS.with(|s| *s.borrow_mut() = self.0.take());
+    }
+}
+
+/// Tells the job this thread runs, if any, that it is at `now`: its memory gate or its driver compile.
+pub fn job_at(now: Progress) {
+    PROGRESS.with(|s| {
+        if let Some(progress) = &*s.borrow() {
+            progress.store(now as u8, Ordering::Relaxed);
+        }
+    });
+}
 
 /// Whole seconds since the first call, from 1.
 fn now_s() -> u32 {
@@ -654,6 +716,7 @@ fn below_normal() {
 static CONFIGURED: AtomicUsize = AtomicUsize::new(0);
 static POOL: OnceLock<Option<&'static Pool>> = OnceLock::new();
 static ANALYSIS: OnceLock<Option<&'static Pool>> = OnceLock::new();
+static ANALYSIS_CONFIGURED: AtomicUsize = AtomicUsize::new(0);
 
 /// How many times a large compile has been held back for memory so far ([`admit`]).
 pub fn held_for_memory() -> usize {
@@ -685,6 +748,27 @@ pub fn set_threads(n: usize) {
     }
 }
 
+/// How many threads the analysis lane has: `gpu.analysis_threads`, or with it 0 as many as [`threads`] gives the
+/// compile pool with `gpu.compile_threads` 0. Analysis is short CPU work at below normal priority, so a burst of first
+/// binds is read in parallel and the threads wait idle otherwise.
+pub fn analysis_threads() -> usize {
+    match ANALYSIS_CONFIGURED.load(Ordering::Relaxed) {
+        0 => hardware_threads().saturating_sub(RESERVE).max(1),
+        n => n,
+    }
+}
+
+/// Sets `gpu.analysis_threads` (0 for the PC's hardware threads less [`RESERVE`]), resizing the lane if it runs and was
+/// sized otherwise.
+pub fn set_analysis_threads(n: usize) {
+    ANALYSIS_CONFIGURED.store(n, Ordering::Relaxed);
+    if let Some(Some(pool)) = ANALYSIS.get()
+        && pool.target.load(Ordering::Relaxed) != analysis_threads()
+    {
+        pool.resize(analysis_threads());
+    }
+}
+
 /// The pool, its threads started the first time; `None` when none would start.
 fn pool() -> Option<&'static Pool> {
     *POOL.get_or_init(|| {
@@ -693,14 +777,15 @@ fn pool() -> Option<&'static Pool> {
     })
 }
 
-/// The threads of `lane`, started the first time: the analysis lane is one thread, else its jobs run on the pool.
+/// The threads of `lane`, started the first time: the analysis lane's [`analysis_threads`], else its jobs run on the
+/// pool.
 fn pool_of(lane: Lane) -> Option<&'static Pool> {
     match lane {
         Lane::Compile => pool(),
         Lane::Analysis => ANALYSIS
             .get_or_init(|| {
                 let pool: &'static Pool = Box::leak(Box::new(Pool::new("gpu.analyze")));
-                (pool.resize(1) > 0).then_some(pool)
+                (pool.resize(analysis_threads()) > 0).then_some(pool)
             })
             .or_else(pool),
     }
@@ -728,7 +813,15 @@ pub fn describe() -> String {
     };
     let queued = ahead + bound + blocking;
     let analysis = match ANALYSIS.get() {
-        Some(Some(pool)) => format!("; analysis lane {} queued", pool.lock().jobs.iter().map(VecDeque::len).sum::<usize>()),
+        Some(Some(pool)) => {
+            let q = pool.lock();
+            format!(
+                "; analysis lane {} threads, {} busy, {} queued",
+                q.threads.min(q.target),
+                pool.busy.load(Ordering::Relaxed),
+                q.jobs.iter().map(VecDeque::len).sum::<usize>()
+            )
+        }
         _ => String::new(),
     };
     let times = HELD.load(Ordering::Relaxed);
@@ -1019,11 +1112,31 @@ mod tests {
             assert!(started.elapsed().as_secs() < 10, "the analysis waited behind the compile threads");
             std::thread::yield_now();
         }
-        assert_eq!(found.get().as_deref(), Some("gpu.analyze-0"));
+        assert!(found.get().as_deref().is_some_and(|name| name.starts_with("gpu.analyze-")), "{:?}", found.get());
         busy.iter().for_each(|_| go.send(()).unwrap());
         for b in &busy {
             b.get();
         }
+    }
+
+    #[test]
+    fn a_burst_of_analyses_runs_side_by_side_on_the_lanes_threads() {
+        set_analysis_threads(3);
+        let _ = pool_of(Lane::Analysis);
+        set_analysis_threads(3);
+        let met = Arc::new(std::sync::Barrier::new(3));
+        let found: Vec<_> = (0..3)
+            .map(|_| {
+                let met = met.clone();
+                Pending::make_on(true, Lane::Analysis, Need::Bound, move || met.wait())
+            })
+            .collect();
+        let started = Instant::now();
+        while found.iter().any(|f| f.try_get().is_none()) {
+            assert!(started.elapsed().as_secs() < 10, "the analyses ran one after another");
+            std::thread::yield_now();
+        }
+        set_analysis_threads(0);
     }
 
     #[test]
@@ -1095,6 +1208,33 @@ mod tests {
     fn the_setting_names_the_reserve() {
         let def = crate::SETTINGS.iter().find(|d| d.id == "gpu.compile_threads").expect("the setting");
         assert!(def.help.contains(&format!("less {RESERVE} ")), "{}", def.help);
+    }
+
+    #[test]
+    fn a_job_reports_where_it_is_and_its_driver_compile() {
+        let (step, steps) = mpsc::channel::<()>();
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let made = Pending::make_with(true, Need::Ahead, move || {
+            step.send(()).unwrap();
+            gate.lock().unwrap().recv().unwrap();
+            job_at(Progress::DriverCompile);
+            step.send(()).unwrap();
+            gate.lock().unwrap().recv().unwrap();
+            7
+        });
+        steps.recv().unwrap();
+        assert_eq!(made.progress(), Progress::Running);
+        go.send(()).unwrap();
+        steps.recv().unwrap();
+        assert_eq!(made.progress(), Progress::DriverCompile);
+        go.send(()).unwrap();
+        while made.try_get().is_none() {
+            std::thread::yield_now();
+        }
+        job_at(Progress::MemoryGate);
+        assert_eq!(made.progress(), Progress::DriverCompile, "a thread outside a job tells no job");
+        assert_eq!(Pending::ready(1).progress(), Progress::Running, "made already");
     }
 
     #[test]
