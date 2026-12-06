@@ -292,6 +292,41 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         Ok(r) => r,
         Err(e) => return fail(1, format!("the pipeline record: {e}")),
     };
+    if let Ok(only) = std::env::var("XSEMU_WARMUP_ONLY") {
+        let ids: Vec<String> = only.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+        let keep: std::collections::HashSet<_> = record
+            .programs
+            .iter()
+            .filter(|(_, p)| {
+                let id = format!("{:016x}", xsemu_gpu::xs::call_times::Program::of(&p.native.code).id);
+                ids.iter().any(|i| id.starts_with(i.as_str()))
+            })
+            .map(|(d, _)| *d)
+            .collect();
+        record.pipelines.retain(|p| p.programs().iter().any(|d| keep.contains(d)));
+        if let Some(dir) = std::env::var_os("XSEMU_DXIL_DUMP") {
+            for d in &keep {
+                let native = &record.programs[d].native;
+                let id = xsemu_gpu::xs::call_times::Program::of(&native.code).id;
+                let mut text = format!("{:?} {:?} vgprs {} sgprs {} lds {}\n", native.stage, native.wave, native.vgprs, native.sgprs, native.lds_bytes);
+                let mut at = 0;
+                while at < native.code.len() {
+                    match xsemu_shader::isa::decode::decode(&native.code, at) {
+                        Ok(inst) => {
+                            text += &format!("{at:6}: {inst}\n");
+                            at += usize::from(inst.words.max(1));
+                        }
+                        Err(e) => {
+                            text += &format!("{at:6}: {e}\n");
+                            at += 1;
+                        }
+                    }
+                }
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:016x}.s")), text);
+            }
+        }
+        eprintln!("xsemu-core: warm-up: XSEMU_WARMUP_ONLY keeps {} pipelines of {} programs", record.pipelines.len(), keep.len());
+    }
     drop(record_scope);
     if record.pipelines.is_empty() {
         return nothing("the title has no pipeline record yet: one run of it records what it builds");
