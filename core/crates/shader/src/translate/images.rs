@@ -105,6 +105,9 @@ pub(super) enum Place {
     /// register `shadow`, from loads through root slots `ks`, at the root slots and byte offsets `at` where no load
     /// has an SGPR offset.
     Followed { shadow: Slot, ks: Vec<u32>, at: Option<Vec<(u32, i64)>> },
+    /// In SGPRs from `first`, `dwords` of them, from no table or heap load the program can be traced to: its remap
+    /// position is looked up by its words as the program runs ([`super::dynamic`]).
+    Dynamic { first: u8, dwords: u8 },
 }
 
 impl Place {
@@ -113,6 +116,7 @@ impl Place {
         match self {
             Place::At { k, .. } => vec![*k],
             Place::Followed { ks, .. } => ks.clone(),
+            Place::Dynamic { .. } => Vec::new(),
         }
     }
 
@@ -128,7 +132,7 @@ impl Place {
     fn candidates(&self) -> Option<Vec<(u32, i64)>> {
         match self {
             Place::At { k, offset, load: None } => Some(vec![(*k, *offset)]),
-            Place::At { .. } => None,
+            Place::At { .. } | Place::Dynamic { .. } => None,
             Place::Followed { at, .. } => at.clone(),
         }
     }
@@ -288,7 +292,10 @@ pub(super) fn reads_sampler(op: Op) -> bool {
 }
 
 /// The T# of every image instruction this module takes, by block and index, and what following the descriptors chosen
-/// as the program runs takes; refuses one that isn't heap-indexed. A load goes through the write view when every place
+/// as the program runs takes. A descriptor no table or heap load reaches is looked up by its words
+/// ([`Place::Dynamic`]); it is never at a table's console slot, so a load through one beside a store through a table,
+/// or through a table beside a store through one, reads the read view as a different slot does, and one beside a store
+/// through another, which may hold the same words, is refused by name. A load goes through the write view when every place
 /// its T# may be is a constant offset of a root slot one store's may be at, and through the read view when every place the
 /// load's may be is a different constant offset of the root slot of every place each store's may be. Otherwise
 /// (another root slot, which may reach the same heap, an SGPR offset or a T# followed as the program runs) the two are
@@ -301,8 +308,8 @@ pub(super) fn reads_sampler(op: Op) -> bool {
 /// ([`Filter`]), so it must be `image_sample_lz`, `image_sample_l`, `image_sample` or `image_sample_b` (whose level is
 /// the one its derivatives pick from the read view), `image_sample_d` (at the level [`derived_level`] works out from
 /// the derivatives it gives), or `image_sample_c_lz`, `image_sample_c_l` or `image_sample_c`;
-/// others are refused by name. Its S# is constant (a static sampler, which `statics` places on the host) or read from a
-/// table or a sampler heap, by one load or followed. A T# or S# may be read from a table whose address the program
+/// others are refused by name. Its S# is constant (a static sampler, which `statics` places on the host), read from a
+/// table or a sampler heap, by one load or followed, or looked up by its words. A T# or S# may be read from a table whose address the program
 /// takes from root constants: those are returned too, each once ([`ConstantTable`]).
 pub(super) fn bind(
     sources: &Sources,
@@ -351,7 +358,8 @@ fn bind_with(
                 let why = if words.iter().all(|&w| w == 0) { NULL_T } else { CONSTANT_T };
                 return Err(Refusal::Form(inst.op, why));
             }
-            let place = place_of(native, origin, m.srsrc, Bank::Resource, traced).map_err(|why| Refusal::Form(inst.op, why))?;
+            let place = place_of(native, origin, m.srsrc, if m.r128 { 4 } else { 8 }, Bank::Resource, traced)
+                .map_err(|why| Refusal::Form(inst.op, why))?;
             let view = if writes(inst.op) { View::Write } else { View::Read };
             let sampler = match reads_sampler(inst.op) {
                 true => Some(sampler_of(sources, native, (b, i), inst.op, m.ssamp, statics, traced)?),
@@ -365,12 +373,19 @@ fn bind_with(
         if writes(*op) {
             continue;
         }
+        if matches!(at.place, Place::Dynamic { .. }) {
+            if stores.iter().any(|s| matches!(s.place, Place::Dynamic { .. })) {
+                return Err(Refusal::Form(*op, "a load through a T# looked up by its words beside a store through one"));
+            }
+            at.view = View::Read;
+            continue;
+        }
         let mine = at.place.candidates();
         let differ = |s: &Bound| match (&mine, s.place.candidates()) {
             (Some(mine), Some(theirs)) => mine.iter().all(|&(k, o)| theirs.iter().all(|&(tk, to)| tk == k && to != o)),
             _ => false,
         };
-        let maybe: Vec<&Bound> = stores.iter().filter(|s| !differ(s)).collect();
+        let maybe: Vec<&Bound> = stores.iter().filter(|s| !differ(s) && !matches!(s.place, Place::Dynamic { .. })).collect();
         let among = |s: &Bound| match (&mine, s.place.candidates()) {
             (Some(mine), Some(theirs)) => mine.iter().all(|m| theirs.contains(m)),
             _ => false,
@@ -477,18 +492,19 @@ fn entry_of(several: &[u32], slot: u32, dword: u8) -> u32 {
     }
 }
 
-/// Where a descriptor of `bank` whose first dword is SGPR `first` is, from its origin, with what it takes added to
-/// `traced`. A table whose address is read from root constants is reached through the entry of the constant it's read
+/// Where a descriptor of `bank` in `dwords` SGPRs from `first` is, from its origin, with what it takes added to
+/// `traced`: looked up by its words where no table or heap load reaches it. A table whose address is read from root constants is reached through the entry of the constant it's read
 /// from ([`ConstantTable::entry`]); two at the same constant of different parameters are refused by name.
 fn place_of(
     native: &NativeProgram,
     origin: Origin,
     first: u8,
+    dwords: u8,
     bank: Bank,
     traced: &mut Traced,
 ) -> std::result::Result<Place, &'static str> {
     let Traced { follows, tables, several } = traced;
-    let [untraced, other_heap, past, between] = refusals(bank);
+    let [_, other_heap, past, between] = refusals(bank);
     let (heap, stride) = match bank {
         Bank::Resource => (RootType::SamplerHeap, RESOURCE_STRIDE),
         Bank::Sampler => (RootType::ResourceHeap, SAMPLER_STRIDE),
@@ -541,7 +557,7 @@ fn place_of(
             ks.dedup();
             Ok(Place::Followed { shadow, ks, at })
         }
-        Origin::Other(shape) => Err(super::interned(&format!("{untraced}: {shape}"))),
+        Origin::Other(_) => Ok(Place::Dynamic { first, dwords }),
     }
 }
 
@@ -563,7 +579,7 @@ fn sampler_of(
         return statics(&words).map(|i| SamplerAt::Static(i, words)).ok_or(Refusal::Form(op, UNPLACED));
     }
     let origin = trace(sources, native, at.0 as u32, at.1, ssamp, 4);
-    place_of(native, origin, ssamp, Bank::Sampler, traced).map(SamplerAt::Heap).map_err(|why| Refusal::Form(op, why))
+    place_of(native, origin, ssamp, 4, Bank::Sampler, traced).map(SamplerAt::Heap).map_err(|why| Refusal::Form(op, why))
 }
 
 /// An image instruction, for the console lane being written.
@@ -2473,6 +2489,10 @@ fn position(cx: &mut Ctx<'_, '_>, place: &Place, stride: u32) -> Value {
     let (k, offset, load) = match *place {
         Place::At { k, offset, load } => (k, offset, load),
         Place::Followed { shadow, .. } => return cx.get(shadow),
+        Place::Dynamic { first, dwords } => {
+            let bank = if stride == SAMPLER_STRIDE { Bank::Sampler } else { Bank::Resource };
+            return super::dynamic::position(cx, first, dwords, bank);
+        }
     };
     let mut offset = cx.i32(offset);
     if let Some(load) = load {

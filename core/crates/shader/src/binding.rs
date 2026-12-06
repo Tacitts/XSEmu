@@ -37,6 +37,13 @@
 //!   reaches the memory it names through the [`directory`]. Every table and heap a draw or dispatch can reach is in the
 //!   directory while its lists can run: shader-visible heaps for their lifetime, other tables until their allocator's
 //!   reset.
+//! - Looked up by its words, for an image or sampler descriptor that reaches the program in SGPRs from anywhere else
+//!   (loaded from an address the program works out, built or changed by scalar ALU, chosen between definitions): the
+//!   shader looks its words up in the [`dynamic`] table, whose entry names a remap position the host mirrored the
+//!   descriptor into, and reads that remap entry as for a table's. A descriptor the table doesn't hold reads remap
+//!   position 0, which the host keeps null in both remaps for the device's life (the null pair, a sampler of its
+//!   own), and its first lane asks the host for it ([`dynamic::REQUESTS`]); the host mirrors what was asked for at a
+//!   later sync, so the draws and dispatches after it with those words find it.
 //! - A known run, for a buffer access whose V# a pipeline was built knowing (`translate::Known::buffer_runs`): its
 //!   whole range in one directory run, whose views and offset the binder puts in [`Bindings::known_runs`] entry `k`.
 //!   The access keeps the V#'s own range check and reads no directory entry: where the check passes, address `a` is at
@@ -138,6 +145,43 @@ pub const SAMPLER_STRIDE: u32 = 16;
 /// to the `_c` samples and a host comparison sampler takes only comparison samples. Half the host's sampler heap.
 pub const PLAIN_SAMPLERS: u32 = 1024;
 
+/// The table descriptors looked up by their words are found in ([`Bindings::dynamic`]): one buffer the host writes the
+/// entries of and shaders write their requests into, in this byte layout.
+pub mod dynamic {
+    /// Dword 0 counts every request ever written ([`REQUESTS`]), wrapping; the rest is zero.
+    pub const HEADER: u32 = 0;
+    /// One bit per hash value modulo `REQUESTED_BITS`: set by the first request of words with that hash, all cleared by
+    /// the host at each take, so a wave asks only for words whose bit no request has set since then.
+    pub const REQUESTED: u32 = 16;
+    pub const REQUESTED_BITS: u32 = 8192;
+    /// The requests, a ring of [`MAX_REQUESTS`] records of [`RECORD`] bytes, request `n` at record `n % MAX_REQUESTS`:
+    /// dword 0 is `n + 1`, dword 1 the bank (0 a T#, 1 an S#) and the number of words above bit 8, then the words,
+    /// zero past their number. The shader writes dword 0 last, behind a fence over device memory, so request `n` is
+    /// written once record `n % MAX_REQUESTS` holds `n + 1`.
+    pub const REQUESTS: u32 = REQUESTED + REQUESTED_BITS / 8;
+    pub const RECORD: u32 = 48;
+    pub const MAX_REQUESTS: u32 = 128;
+    /// The T# entries, [`RESOURCE_BUCKET`] bytes each: eight words (zero past the descriptor's), then one more than the
+    /// resource remap position mirroring them (0 for an empty bucket).
+    pub const RESOURCES: u32 = 8192;
+    pub const RESOURCE_BUCKETS: u32 = 4096;
+    pub const RESOURCE_BUCKET: u32 = 48;
+    /// The S# entries, [`SAMPLER_BUCKET`] bytes each: four words, then one more than the sampler remap position.
+    pub const SAMPLERS: u32 = RESOURCES + RESOURCE_BUCKETS * RESOURCE_BUCKET;
+    pub const SAMPLER_BUCKETS: u32 = 1024;
+    pub const SAMPLER_BUCKET: u32 = 32;
+    pub const BYTES: u32 = SAMPLERS + SAMPLER_BUCKETS * SAMPLER_BUCKET;
+    /// Buckets a lookup tries: the hash's, then the next ones, wrapping. The host puts words in the first empty one of
+    /// these and holds no more that hash there.
+    pub const PROBES: u32 = 4;
+
+    /// The hash words are found by: FNV-1a over the words as dwords, folded.
+    pub fn hash(words: &[u32]) -> u32 {
+        let h = words.iter().fold(0x811C_9DC5u32, |h, &w| (h ^ w).wrapping_mul(0x0100_0193));
+        h ^ h >> 15
+    }
+}
+
 /// [`Bindings::known_runs`] entries a draw or dispatch has: one per V# place a pipeline knows a run for, over all its
 /// stages.
 pub const KNOWN_RUNS: u32 = 32;
@@ -215,8 +259,10 @@ pub struct Bindings {
     /// what a memory access the directory doesn't map, or a lane that doesn't take part, reads 0 from and writes
     /// nothing through, so it needs no branch.
     pub null_view: u32,
+    /// `ResourceDescriptorHeap` index of the [`dynamic`] table's raw write view (a `RWByteAddressBuffer`).
+    pub dynamic: u32,
     /// Zero: keeps [`Bindings::vertex_buffers`] on a 16-byte row.
-    pub reserved: [u32; 2],
+    pub reserved: u32,
     /// A draw's [`VERTEX_BUFFER_SLOTS`] V#s, one per input-assembler slot ([`vertex_buffer`]), each in a 16-byte row of
     /// `b1` so a fetch reads one with a single constant-buffer load; all zero for a dispatch.
     pub vertex_buffers: [[u32; 4]; VERTEX_BUFFER_SLOTS as usize],
@@ -231,13 +277,14 @@ impl Bindings {
     /// The dword where [`Bindings::tables`] starts.
     pub const TABLES_DWORD: u32 = 5;
     /// The dword of [`Bindings::start_instance`], then [`Bindings::clock`]'s two (low, then high), then
-    /// [`Bindings::first_vertex`], [`Bindings::null_view`], and where [`Bindings::vertex_buffers`] starts, at the next
-    /// 16-byte row.
+    /// [`Bindings::first_vertex`], [`Bindings::null_view`], [`Bindings::dynamic`], and where [`Bindings::vertex_buffers`]
+    /// starts, at the next 16-byte row.
     pub const START_INSTANCE_DWORD: u32 = Self::TABLES_DWORD + TABLES as u32;
     pub const CLOCK_DWORD: u32 = Self::START_INSTANCE_DWORD + 1;
     pub const FIRST_VERTEX_DWORD: u32 = Self::CLOCK_DWORD + 2;
     pub const NULL_VIEW_DWORD: u32 = Self::FIRST_VERTEX_DWORD + 1;
-    pub const VERTEX_BUFFERS_DWORD: u32 = (Self::NULL_VIEW_DWORD + 1).next_multiple_of(4);
+    pub const DYNAMIC_DWORD: u32 = Self::NULL_VIEW_DWORD + 1;
+    pub const VERTEX_BUFFERS_DWORD: u32 = (Self::DYNAMIC_DWORD + 2).next_multiple_of(4);
     pub const KNOWN_RUNS_DWORD: u32 = Self::VERTEX_BUFFERS_DWORD + 4 * VERTEX_BUFFER_SLOTS;
     pub const KNOWN_WORDS_DWORD: u32 = Self::KNOWN_RUNS_DWORD + 4 * KNOWN_RUNS;
     pub const DWORDS: u32 = Self::KNOWN_WORDS_DWORD + 4 * KNOWN_RUNS;
@@ -252,6 +299,7 @@ impl Bindings {
         out[Self::CLOCK_DWORD as usize + 1] = (self.clock >> 32) as u32;
         out[Self::FIRST_VERTEX_DWORD as usize] = self.first_vertex as u32;
         out[Self::NULL_VIEW_DWORD as usize] = self.null_view;
+        out[Self::DYNAMIC_DWORD as usize] = self.dynamic;
         out[Self::VERTEX_BUFFERS_DWORD as usize..Self::KNOWN_RUNS_DWORD as usize].copy_from_slice(self.vertex_buffers.as_flattened());
         for (k, r) in self.known_runs.iter().enumerate() {
             let at = Self::KNOWN_RUNS_DWORD as usize + 4 * k;
@@ -412,7 +460,8 @@ mod tests {
             clock: 0x1234_5678_9ABC_DEF0,
             first_vertex: -3,
             null_view: 6,
-            reserved: [0; 2],
+            dynamic: 7,
+            reserved: 0,
             vertex_buffers: [[0; 4]; VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
             known_words: Default::default(),
@@ -426,7 +475,7 @@ mod tests {
         assert_eq!(d[Bindings::TABLES_DWORD as usize], UNRESOLVED);
         assert_eq!(
             d[Bindings::START_INSTANCE_DWORD as usize..Bindings::VERTEX_BUFFERS_DWORD as usize],
-            [9, 0x9ABC_DEF0, 0x1234_5678, -3i32 as u32, 6, 0, 0]
+            [9, 0x9ABC_DEF0, 0x1234_5678, -3i32 as u32, 6, 7, 0]
         );
         assert_eq!(d[264..268], [0x2345_6780, 24 << 16 | 1, 4096, 0x3100_0FAC]);
         assert_eq!(d[268..296], [0; 28]);
