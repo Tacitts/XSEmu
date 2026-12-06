@@ -26,7 +26,8 @@ static LAZY: AtomicBool = AtomicBool::new(false);
 static SPECIALIZE: AtomicBool = AtomicBool::new(true);
 static ANALYSIS_LANE: AtomicBool = AtomicBool::new(true);
 
-/// Runs the analysis a bind waits on on its own thread from now on (`gpu.analysis_lane`), or on the compile pool.
+/// Runs the analysis and translations a bind waits on on threads of their own from now on (`gpu.analysis_lane`), or on
+/// the compile pool.
 pub fn set_analysis_lane(on: bool) {
     ANALYSIS_LANE.store(on, Ordering::Relaxed);
 }
@@ -287,8 +288,10 @@ impl<T: Send + Sync + 'static> Pending<T> {
         Self::make_with(is_async(), need, make)
     }
 
-    /// `make`'s value as [`Pending::make`] makes it, on the `gpu.analyze` thread under `gpu.analysis_lane`: analysis a
-    /// bind waits on before it can ask for a build.
+    /// `make`'s value as [`Pending::make`] makes it, on the `gpu.analyze` threads under `gpu.analysis_lane`: CPU work a
+    /// bind waits on before its pipeline can compile, the analysis it needs before it asks for a build and the build's
+    /// translation, so neither waits behind the driver compiles. A driver compile the job comes to
+    /// ([`Pending::make_gated_next`]) goes to the compile pool, first among its need.
     pub fn analyze(need: Need, make: impl FnOnce() -> T + Send + 'static) -> Self {
         let lane = if ANALYSIS_LANE.load(Ordering::Relaxed) { Lane::Analysis } else { Lane::Compile };
         Self::make_on(is_async(), lane, need, make)

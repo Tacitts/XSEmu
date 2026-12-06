@@ -523,14 +523,14 @@ impl PipelineState {
         self.built.get_or_init(|| self.build_later(Vec::new()))
     }
 
-    /// The pipeline's build for `shape` as a job on the compile pool, named as the title named the pipeline; a refusal is
-    /// counted and logged once.
+    /// The pipeline's build for `shape` as a job on the analysis lane ([`Pending::analyze`]), whose driver compile then
+    /// queues on the compile pool, named as the title named the pipeline; a refusal is counted and logged once.
     fn build_later(&self, shape: Shape) -> Pending<Result<Built, Refusal>> {
         let device = self.device.clone();
         let recipe = self.recipe.clone().expect("only the tests' pipelines have no recipe, and they are built");
         STATS.asked.fetch_add(1, Ordering::Relaxed);
         note(&recipe, &shape);
-        let pending = Pending::make(Need::Bound, move || {
+        let pending = Pending::analyze(Need::Bound, move || {
             let _scope = owner_scope(Owner::GpuObjects);
             let built = build(&device, &recipe, true, &shape);
             if let Err((compile::RAYS_OFF, _)) = &built {
