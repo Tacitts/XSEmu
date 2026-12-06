@@ -23,8 +23,24 @@ fn shapes(r: &Record, part: &dyn Fn(&Known) -> String) -> Shapes {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let a = Record::read(args[1].as_ref()).unwrap();
-    let b = Record::read(args[2].as_ref()).unwrap();
+    let mut a = Record::read(args[1].as_ref()).unwrap();
+    let mut b = Record::read(args[2].as_ref()).unwrap();
+    if std::env::var_os("NORMALIZE").is_some() {
+        for r in [&mut a, &mut b] {
+            let tagged: std::collections::HashSet<Digest> =
+                r.programs.iter().filter(|(_, p)| xsemu_shader::translate::report_tag(&p.native).is_some()).map(|(&d, _)| d).collect();
+            for p in &mut r.pipelines {
+                let programs = p.programs();
+                if p.shape.is_empty() && programs.iter().any(|d| tagged.contains(d)) {
+                    p.shape = vec![Known::default(); programs.len()];
+                }
+                for (k, d) in p.shape.iter_mut().zip(&programs) {
+                    k.images_common = tagged.contains(d);
+                }
+            }
+        }
+        println!("shapes normalized as a run and a warm-up build them (images_common on every tagged program)");
+    }
     let mask: u32 = args.get(3).and_then(|m| u32::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(!0);
     println!("A: {} pipelines, {} programs; B: {} pipelines, {} programs", a.pipelines.len(), a.programs.len(), b.pipelines.len(), b.programs.len());
     let parts: Vec<(&str, Box<dyn Fn(&Known) -> String>)> = vec![
