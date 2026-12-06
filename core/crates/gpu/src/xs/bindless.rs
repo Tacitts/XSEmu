@@ -201,6 +201,11 @@ impl Directory {
 
     /// Unmaps the pages of `[address, address + bytes)`.
     pub fn unmap(&mut self, address: u64, bytes: u64) {
+        self.unmap_where(address, bytes, |_| true);
+    }
+
+    /// Unmaps the pages of `[address, address + bytes)` whose entries name a view `owns` says is its.
+    pub fn unmap_where(&mut self, address: u64, bytes: u64, owns: impl Fn(u32) -> bool) {
         let pages = bytes.div_ceil(1 << PAGE_SHIFT);
         for i in 0..pages {
             let (top, page) = split(address + (i << PAGE_SHIFT));
@@ -209,7 +214,8 @@ impl Directory {
                 continue;
             }
             let b = b as usize;
-            if self.blocks[b][page].srv != NONE {
+            let srv = self.blocks[b][page].srv;
+            if srv != NONE && owns(srv) {
                 self.blocks[b][page] = Entry::UNMAPPED;
                 self.dirty.push(b * BLOCK_PAGES + page);
                 self.mapped[b] -= 1;
@@ -727,6 +733,21 @@ mod tests {
         assert_eq!(page_changes(&old, &new), (vec![4 * P..5 * P, 6 * P..7 * P], vec![0..P, 2 * P..3 * P]));
         assert_eq!(page_changes(&old, &old), (vec![], vec![]), "nothing changes");
         assert_eq!(page_changes(&[], &new), (new.to_vec(), vec![]));
+    }
+
+    #[test]
+    fn an_unmap_by_owner_leaves_the_pages_another_view_took() {
+        const P: u64 = 1 << PAGE_SHIFT;
+        let mut d = Directory::new(4);
+        assert!(d.map(0, 4 * P, 10, 11, 0));
+        assert!(d.map(2 * P, 2 * P, 20, 21, 0), "another heap's views take two pages");
+        d.unmap_where(0, 4 * P, |srv| srv == 10);
+        assert_eq!(d.lookup(0), Entry::UNMAPPED);
+        assert_eq!(d.lookup(P), Entry::UNMAPPED);
+        assert_eq!(d.lookup(2 * P).srv, 20, "the other views' pages stay");
+        assert_eq!(d.lookup(3 * P).srv, 20);
+        d.unmap(0, 4 * P);
+        assert_eq!(d.lookup(3 * P), Entry::UNMAPPED, "an unmap takes any");
     }
 
     #[test]

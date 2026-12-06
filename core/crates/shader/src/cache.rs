@@ -568,7 +568,10 @@ mod tests {
         set_folder(Some(folder.clone())).unwrap();
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
         let mut program = sampling(0x0009_0002);
-        program.stage = crate::container::HwStage::Ms;
+        let mut a = crate::testing::Asm::new();
+        a.smem("s_load_dwordx8", 8, 4, 32, None);
+        a.image("image_load", 4, 0, 8, 0, 0xF, 3);
+        program.code = a.finish();
         let refused = || translate(&program, None, &[], &mut |_| Some(1), &Known::default()).map(|_| ()).unwrap_err().to_string();
         let (made, kept) = (get(&STATS.refused), get(&STATS.kept));
         let first = refused();

@@ -512,7 +512,7 @@ extern "system" fn virtual_free(address: *mut c_void, size: usize, free_type: u3
             reservations().remove(&base);
             gpu_visible::set(base..base + len, false);
             let freed = physical::release(base, len);
-            xsemu_memory::released();
+            xsemu_memory::released_at(base);
             return i32::from(freed);
         }
         if free_type & MEM_DECOMMIT.0 != 0 {
@@ -549,7 +549,7 @@ extern "system" fn virtual_free(address: *mut c_void, size: usize, free_type: u3
                 gpu_visible::set(address as u64..address as u64 + len, false);
             }
             watch::titles_own_log_released(address as u64);
-            xsemu_memory::released();
+            xsemu_memory::released_at(address as u64);
         }
     }
     let held = holding(&reservations(), address as u64);

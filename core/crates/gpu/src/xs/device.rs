@@ -253,12 +253,15 @@ impl Device {
         for heap in &heaps {
             heap.sync(&self.bindless, &stale, &mut pages);
         }
+        self.bindless.sync_dynamic(&stale);
         let starved = self.bindless.take_starved();
         if !starved.is_empty() {
             for heap in &heaps {
                 heap.sync(&self.bindless, &starved, &mut pages);
             }
+            self.bindless.sync_dynamic(&starved);
         }
+        self.bindless.take_dynamic();
         let now = self.submitted_now();
         let released = {
             let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());

@@ -891,34 +891,6 @@ mod resources {
         }
     }
 
-    /// Title memory some of whose pages write tracking holds read-only opens as a heap all the same: the host opens only
-    /// an allocation that is writable with one protection throughout.
-    #[test]
-    fn title_memory_with_watched_pages_opens_as_a_heap() {
-        use crate::xs::device::Device;
-        let Some(d) = crate::xs::entry::tests::private_device() else { return };
-        // SAFETY: the device is ours.
-        let device = unsafe { crate::xs::com::downcast::<Device>(d.as_raw()) }.unwrap();
-        let size = 0x20000;
-        let commit = || {
-            let mut region = xsemu_memory::Region::reserve(None, size, xsemu_telemetry::Owner::TitleGraphics).unwrap();
-            region.commit(0, size, xsemu_memory::Protect::ReadWrite).unwrap();
-            region
-        };
-        let probe = commit();
-        if device.inner.chunks.open(&device.inner.gpu.device, &device.inner.bindless, probe.base(), size as u64).is_err() {
-            skip("this host's D3D12 cannot open title memory as a heap");
-            return;
-        }
-        let region = commit();
-        xsemu_memory::watch::arm(region.base(), 0x1000);
-        let opened = device.inner.chunks.open(&device.inner.gpu.device, &device.inner.bindless, region.base(), size as u64);
-        xsemu_memory::watch::disarm(region.base(), 0x1000);
-        let (chunk, into) = opened.expect("opened with one page watched");
-        assert_eq!(into, 0);
-        assert!(chunk.size >= size as u64);
-    }
-
     /// A texture placed on title memory holds the title's tiled bytes, untiled, by the time the
     /// title's first submit after placing it runs: every subresource, each element where the
     /// console's layout put it.
@@ -4388,6 +4360,57 @@ mod device_family {
         assert_eq!(unsafe { ((region.base() + 0x100) as *const u64).read_volatile() }, 0xabcd_0000_1234);
     }
 
+    /// An allocation made again at the base of one released while something still holds the chunk opened over it
+    /// opens as a chunk of its own, never the released allocation's heap.
+    #[test]
+    fn an_allocation_made_again_at_a_released_base_opens_as_a_chunk_of_its_own() {
+        use xsemu_memory::{Protect, Region};
+        use xsemu_telemetry::Owner;
+        let Some(_d) = title_device() else { return };
+        let dev = &crate::xs::entry::device().unwrap().inner;
+        let mut first = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        first.commit(0, 0x20000, Protect::ReadWrite).unwrap();
+        let base = first.base();
+        let Ok((held, _)) = dev.chunks.open(&dev.gpu.device, &dev.bindless, base, 8) else {
+            skip("this host's D3D12 cannot open title memory as a heap");
+            return;
+        };
+        drop(first);
+        let Ok(mut again) = Region::reserve(Some(base), 0x10000, Owner::TitleGraphics) else { return };
+        again.commit(0, 0x10000, Protect::ReadWrite).unwrap();
+        let opened = dev.chunks.open(&dev.gpu.device, &dev.bindless, base, 8);
+        let fresh = opened.as_ref().ok().map(|(c, _)| !std::sync::Arc::ptr_eq(c, &held));
+        let size = opened.as_ref().ok().map(|(c, _)| c.size);
+        let mapped_before = dev.bindless.lookup(base) != crate::xs::bindless::Entry::UNMAPPED;
+        drop(held);
+        let mapped_after = dev.bindless.lookup(base) != crate::xs::bindless::Entry::UNMAPPED;
+        drop(opened);
+        drop(again);
+        assert_eq!(fresh, Some(true), "a chunk of its own, not the released allocation's");
+        assert_eq!(size, Some(0x10000));
+        assert!(mapped_before, "the new chunk's pages are in the directory");
+        assert!(mapped_after, "and stay there once the released allocation's chunk goes");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
+    /// Title memory the host can't open as a heap, an allocation partly reserved or with a page of another protection,
+    /// is refused before the host is asked, so the host reports no error.
+    #[test]
+    fn an_allocation_not_committed_and_writable_throughout_is_refused_before_the_host_is_asked() {
+        use xsemu_memory::{Protect, Region};
+        use xsemu_telemetry::Owner;
+        let Some(_d) = title_device() else { return };
+        let dev = &crate::xs::entry::device().unwrap().inner;
+        let mut partly = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        partly.commit(0, 0x1_1000, Protect::ReadWrite).unwrap();
+        assert!(dev.chunks.open(&dev.gpu.device, &dev.bindless, partly.base(), 8).is_err(), "partly reserved");
+        let mut mixed = Region::reserve(None, 0x20000, Owner::TitleGraphics).unwrap();
+        mixed.commit(0, 0x20000, Protect::ReadWrite).unwrap();
+        mixed.protect(0x1_0000, 0x1000, Protect::Read).unwrap();
+        assert!(dev.chunks.open(&dev.gpu.device, &dev.bindless, mixed.base(), 8).is_err(), "a read-only page");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
     /// Title memory an open chunk's allocation holds is found in that chunk, without asking the host
     /// where the allocation starts; past its end, after the title releases address space until the
     /// host is asked again, and once it's closed, there's none.
@@ -6417,6 +6440,95 @@ mod compute {
 
         let got = dispatch_with(Some(&heap));
         let want = colors[1].map(|c| (c * 255.0).round() / 255.0);
+        for (t, texel) in got.chunks(4).enumerate() {
+            assert!(texel.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-6), "thread {t}: {texel:?}, not {want:?}");
+        }
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
+
+    /// A program that changes the T# it read from the heap with scalar ALU reaches the image through the dynamic table:
+    /// the first dispatch finds the words in no entry, reads 0 and asks for them; the host mirrors them at the next
+    /// submission, and the dispatch after it reads the texture.
+    #[test]
+    fn a_descriptor_the_program_changes_is_looked_up_by_its_words() {
+        let Some(d) = title_device() else { return };
+        if let Some(lacks) = host_lacks() {
+            super::skip(&format!("the host can't run translated programs ({lacks})"));
+            return;
+        }
+        use xsemu_shader::isa::Fields;
+        use xsemu_shader::testing::op;
+        let mut a = Asm::new();
+        a.sop1("s_mov_b32", Sgpr(3), Int(0));
+        a.smem("s_load_dwordx8", 8, 2, 32, None);
+        a.inst(op("s_waitcnt"), Fields::Sopp { simm16: 0 });
+        a.sop2("s_or_b32", Sgpr(15), Sgpr(15), Int(0));
+        a.v("v_and_b32", 1, &[Int(7), Vgpr(0)]);
+        a.v("v_lshrrev_b32", 2, &[Int(3), Vgpr(0)]);
+        a.image("image_load", 4, 1, 8, 0, 0xF, 1);
+        a.inst(op("s_waitcnt"), Fields::Sopp { simm16: 0 });
+        a.v("v_lshlrev_b32", 3, &[Int(4), Vgpr(0)]);
+        a.global("global_store_dwordx4", 0, 4, 3, Some(Sgpr(0)), 0);
+        let program = NativeProgram { code: a.finish(), ..load_from_the_heap() };
+        let cs = container(&program);
+        let root = signature(&d);
+        let create: Create = call(d.as_raw(), "CreateComputePipelineState");
+        let mut out = std::ptr::null_mut();
+        // SAFETY: the method's shape.
+        let pipeline = take(unsafe { create(d.as_raw(), &desc(&root, &cs), &IID_PIPELINE_STATE, &mut out) }, out);
+
+        let memory = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &buffer_uav(1024), 0x8);
+        let at = gpu_address(&memory);
+        let back = committed(&d, D3D12_HEAP_TYPE_READBACK, &buffer(1024), 0x400);
+        let color = [0.25f32, 0.5, 0.75, 1.0];
+        let texture = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &target(8), 0x4);
+        let (_rtv_heap, rtv) = rtv_heap(&d);
+        let make_rtv: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u64) = call(d.as_raw(), "CreateRenderTargetView");
+        let (heap, first) = descriptor_heap(&d, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2);
+        let make_srv: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u64) =
+            call(d.as_raw(), "CreateShaderResourceView");
+        // SAFETY: the methods' shapes; the texture's views land in its RTV heap and in slot 1 of the heap.
+        unsafe {
+            make_rtv(d.as_raw(), texture.as_raw(), std::ptr::null(), rtv);
+            make_srv(d.as_raw(), texture.as_raw(), std::ptr::null(), first + 32);
+        }
+        let dispatch = || {
+            run(&d, DIRECT, |l| {
+                let raw = l.as_raw();
+                let clear: unsafe extern "system" fn(*mut c_void, u64, *const [f32; 4], u32, *const c_void) =
+                    call(raw, "ClearRenderTargetView");
+                let set_signature: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetComputeRootSignature");
+                let set_heaps: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) = call(raw, "SetDescriptorHeaps");
+                let set_constants: unsafe extern "system" fn(*mut c_void, u32, u32, *const u32, u32) =
+                    call(raw, "SetComputeRoot32BitConstants");
+                let set_pipeline: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetPipelineState");
+                let dispatch: unsafe extern "system" fn(*mut c_void, u32, u32, u32) = call(raw, "Dispatch");
+                let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, u64, *mut c_void, u64, u64) = call(raw, "CopyBufferRegion");
+                // SAFETY: ClearRenderTargetView's shape, through the texture's view.
+                unsafe { clear(raw, rtv, &color, 0, std::ptr::null()) };
+                transition(l, &texture, 0x4, 0x40);
+                // SAFETY: the methods' shapes, with the test's objects.
+                unsafe {
+                    set_signature(raw, root.as_raw());
+                    set_heaps(raw, 1, [heap.as_raw()].as_ptr());
+                    set_constants(raw, 0, 2, [at as u32, (at >> 32) as u32].as_ptr(), 0);
+                    set_pipeline(raw, pipeline.as_raw());
+                    dispatch(raw, 1, 1, 1);
+                }
+                transition(l, &texture, 0x40, 0x4);
+                transition(l, &memory, 0x8, 0x800);
+                // SAFETY: CopyBufferRegion's shape.
+                unsafe { copy(raw, back.as_raw(), 0, memory.as_raw(), 0, 1024) };
+                transition(l, &memory, 0x800, 0x8);
+            });
+            // SAFETY: a mapped readback buffer of 1024 bytes the GPU is done with.
+            unsafe { std::slice::from_raw_parts(map(&back).cast::<f32>(), 256) }.to_vec()
+        };
+
+        let asked = dispatch();
+        assert!(asked.iter().all(|&x| x == 0.0), "words in no entry read the null descriptor: {:?}", &asked[..4]);
+        let got = dispatch();
+        let want = color.map(|c| (c * 255.0).round() / 255.0);
         for (t, texel) in got.chunks(4).enumerate() {
             assert!(texel.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-6), "thread {t}: {texel:?}, not {want:?}");
         }

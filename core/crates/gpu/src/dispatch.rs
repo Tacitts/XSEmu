@@ -425,7 +425,8 @@ impl Warp {
             clock: 0,
             first_vertex: 0,
             null_view: NULL_VIEW,
-            reserved: [0; 2],
+            dynamic: NULL_VIEW + UAV_OFFSET,
+            reserved: 0,
             vertex_buffers,
             known_runs: Default::default(),
             known_words: Default::default(),
@@ -721,7 +722,8 @@ struct Dispatch<'a> {
 
 /// What a dispatch's `b1` resolves its descriptor tables to: `tables` as [`Bindings::tables`] has them, indexing
 /// `remap`, the resource remap, whose entries are [`MEMORY_VIEW`], [`NULL_VIEW`] or [`IMAGES`] plus an image's index
-/// in `images`. With no remap, the remap is one entry naming the null pair. `samplers` are the S#s of the program's
+/// in `images`. With no remap, the remap is one entry naming the null pair; entry 0 is what a descriptor looked up by
+/// its words reads (`Bindings::dynamic` is the null write view here, so every lookup misses). `samplers` are the S#s of the program's
 /// static samplers (`Translated::samplers`), sampler `i` made at `SamplerDescriptorHeap[i]` and its twin without a
 /// depth comparison `PLAIN_SAMPLERS` above it; with none, both places hold a point sampler. `vertex_buffers` are a
 /// draw's V#s, slot by slot from 0, in `b1` (`Bindings::vertex_buffers`). `known_runs` are the ranges of `b1`'s known
