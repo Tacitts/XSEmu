@@ -257,6 +257,7 @@ fn main_loop(
                 store.get(store.key::<i64>("gpu.wait_small_dispatches").map_err(invalid)?).max(0) as u32
             );
             xsemu_gpu::xs::compile::set_wait_limit(store.get(store.key::<i64>("gpu.wait_limit_ms").map_err(invalid)?).max(0) as u32);
+            xsemu_gpu::xs::compile::set_wait_budget(store.get(store.key::<i64>("gpu.wait_budget_ms").map_err(invalid)?).max(0) as u32);
             xsemu_gpu::xs::feeds::set(store.get(store.key::<bool>("gpu.wait_feeding_passes").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_lazy(store.get(store.key::<bool>("gpu.lazy_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize(store.get(store.key::<bool>("gpu.specialize_buffers").map_err(invalid)?));

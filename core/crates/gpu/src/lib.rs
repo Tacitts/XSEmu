@@ -276,6 +276,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.wait_budget_ms",
+        group: "GPU",
+        label: "Pipeline waits a frame",
+        help: "With gpu.wait_limit_ms set, how long the draws and dispatches that wait for their pipeline (small dispatches, draws into a presented plane, passes that feed it) may wait in all between two presents. Once a frame's budget is spent the rest are skipped like any other, their compiles still first, so a burst of new pipelines fills in over a few frames without stalling the title. 0 for no budget.",
+        kind: Kind::Int { min: 0, max: 1000, default: 8, unit: "ms" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.wait_feeding_passes",
         group: "GPU",
         label: "Passes that make the shown frame wait for their pipeline",

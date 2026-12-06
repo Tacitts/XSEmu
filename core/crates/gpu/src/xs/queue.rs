@@ -641,6 +641,7 @@ unsafe extern "system" fn present_x(p: This, count: u32, planes: *const PlanePar
         let fence = q.present_fence.clone();
         let diagnosed: Option<Vec<_>> = super::frame_diag::armed().then(|| planes.iter().map(|p| p.resource.clone()).collect());
         frames.presented(token, called);
+        super::compile::new_frame();
         q.send(Op::Present(ScreenFrame { token, planes, fence: fence.clone(), value }, q.device.clone()));
         if let Some(resources) = diagnosed {
             super::frame_diag::present(&q.device.inner.gpu.device, p as usize, &resources, &fence, value);

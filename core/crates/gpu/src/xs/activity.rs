@@ -164,11 +164,17 @@ pub enum Count {
     /// resource; and raw pages that took a new mapping (remapped, or mapped or unmapped by xmem).
     RawPages,
     RawPagesFollowed,
+    /// Draws and dispatches that waited for their pipeline (`gpu.wait_limit_ms`): the time waited (in microseconds,
+    /// logged as milliseconds), the frames whose wait budget ran out (`gpu.wait_budget_ms`), and the waits skipped
+    /// once it had.
+    PipelineWaitUs,
+    WaitBudgetSpent,
+    SkippedForBudget,
 }
 
-const COUNTS: usize = Count::RawPagesFollowed as usize + 1;
+const COUNTS: usize = Count::SkippedForBudget as usize + 1;
 /// The counters kept in microseconds and logged in milliseconds.
-const MICROS: [Count; 11] = [
+const MICROS: [Count; 12] = [
     Count::FillTakeUs,
     Count::FillUntileUs,
     Count::FillUs,
@@ -180,6 +186,7 @@ const MICROS: [Count; 11] = [
     Count::FillGpuUntileUs,
     Count::FillGpuCopyUs,
     Count::SyncUs,
+    Count::PipelineWaitUs,
 ];
 /// The counters kept in nanoseconds and logged in milliseconds.
 const NANOS: [Count; 15] = [
@@ -286,6 +293,9 @@ const NAMES: [&str; COUNTS] = [
     "ms mirroring other slots",
     "raw-view pages",
     "raw-view pages remapped",
+    "ms waiting for pipelines",
+    "frames whose wait budget ran out",
+    "waits skipped for the frame's budget",
 ];
 /// How often the counters are logged.
 pub const PERIOD: Duration = Duration::from_secs(10);
