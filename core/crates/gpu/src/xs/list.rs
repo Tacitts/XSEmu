@@ -795,7 +795,7 @@ impl Recorder {
                     diag_buffers.borrow_mut().extend(self.diag_ranges(true, layout, &found.places));
                     diag_images.borrow_mut().extend(self.diag_images(true, layout, &found.images));
                 }
-                if super::feeds::any() {
+                if super::feeds::backwards() && super::feeds::any() {
                     let mut images = images.borrow_mut();
                     images.extend(self.image_addresses(true, layout, &found.images));
                     if let Some(d) = super::feeds::nearest(images.iter().copied()) {
@@ -910,7 +910,7 @@ impl Recorder {
                     diag_buffers.borrow_mut().extend(self.diag_ranges(false, layout, &found.places));
                     diag_images.borrow_mut().extend(self.diag_images(false, layout, &found.images));
                 }
-                if feeds.is_some() {
+                if feeds.is_some() && super::feeds::backwards() {
                     images.borrow_mut().extend(self.image_addresses(false, layout, &found.images));
                 }
                 self.known(false, &pipeline.inner, layout, found, &runs, &words)

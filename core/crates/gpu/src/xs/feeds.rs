@@ -40,6 +40,12 @@ pub fn any() -> bool {
     ANY.load(Ordering::Relaxed)
 }
 
+/// Whether what feeds the present is followed back from the planes (`gpu.wait_feeding_passes`): else only draws into a
+/// presented plane wait, and nothing a dispatch binds makes it wait.
+pub fn backwards() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
 /// The texture at `address` is presented as a plane.
 pub fn presented(address: u64) {
     if address != 0 {
@@ -77,7 +83,7 @@ pub fn wrote(depth: u8, reads: &[u64], programs: &[Program]) {
 }
 
 /// Marks each of `addresses` one pass further back than `from` (`None` for a presented plane), unless it is marked
-/// already, too far back or the marks are full.
+/// already or too far back, or, but for a presented plane, the marks are full.
 fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
     let depth = from.map_or(0, |d| d.saturating_add(1));
     if depth > DEEPEST {
@@ -85,7 +91,7 @@ fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
     }
     let new = {
         let marked = MARKED.read().unwrap_or_else(|e| e.into_inner());
-        let full = marked.as_ref().is_some_and(|m| m.len() >= MOST);
+        let full = from.is_some() && marked.as_ref().is_some_and(|m| m.len() >= MOST);
         !full && addresses.iter().any(|a| *a != 0 && !marked.as_ref().is_some_and(|m| m.contains_key(a)))
     };
     if !new {
@@ -95,7 +101,7 @@ fn mark(addresses: &[u64], from: Option<u8>, programs: &[Program]) {
     let mut marked = MARKED.write().unwrap_or_else(|e| e.into_inner());
     let marked = marked.get_or_insert_with(HashMap::new);
     for &a in addresses {
-        if a == 0 || marked.contains_key(&a) || marked.len() >= MOST {
+        if a == 0 || marked.contains_key(&a) || (from.is_some() && marked.len() >= MOST) {
             continue;
         }
         marked.insert(a, depth);
@@ -153,6 +159,8 @@ mod tests {
         wrote(0, &many, &[]);
         assert_eq!(MARKED.read().unwrap().as_ref().unwrap().len(), MOST);
         assert_eq!(nearest([*many.last().unwrap()]), None);
+        presented(0x7);
+        assert_eq!(nearest([0x7]), Some(0), "a presented plane is marked however full the marks are");
         reset();
     }
 }
