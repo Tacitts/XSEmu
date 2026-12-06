@@ -1086,7 +1086,7 @@ impl State {
             }
             r *= [1.0, 2.0, 4.0, 0.5][usize::from(v.omod & 3)];
             if v.clamp {
-                r = if r.is_nan() { 0.0 } else { r.clamp(0.0, 1.0) };
+                r = hf::saturate(f64::from(r)) as f32;
             }
             self.v[l][d] = if p2 {
                 let h = u32::from(hf::round(f64::from(r), round));
