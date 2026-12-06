@@ -35,11 +35,6 @@ pub struct Counters {
     pub synchronous: AtomicU64,
     /// Destinations the CPU can't write: not committed, read-only, or a GPU-only resource's range.
     pub unwritable: AtomicU64,
-    /// Requests started again after a failure that can pass, and the title's reads of its queues' error records and
-    /// asks for their error events: how it learns of a failure.
-    pub retried: AtomicU64,
-    pub error_records_read: AtomicU64,
-    pub error_events_asked: AtomicU64,
     pub files_open: AtomicU64,
     pub files_max: AtomicU64,
     pub files_opened: AtomicU64,
@@ -205,9 +200,6 @@ impl Counters {
             read_call_max_ns: Z,
             synchronous: Z,
             unwritable: Z,
-            retried: Z,
-            error_records_read: Z,
-            error_events_asked: Z,
             files_open: Z,
             files_max: Z,
             files_opened: Z,
@@ -274,6 +266,11 @@ impl Counters {
 
     pub fn started(&self) {
         add(&self.in_flight, 1);
+    }
+
+    /// A started request went back to wait for its next try: no longer in flight until it starts again.
+    pub fn requeued(&self) {
+        self.in_flight.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// A request at priority `p` finished, started or not, `latency_ns` after it was enqueued.
@@ -356,15 +353,11 @@ impl Counters {
         let queues: u64 = self.queues.iter().map(get).sum();
         let mut lines = vec![
             format!(
-                "DirectStorage: {} queues, {} files open, {} requests, {} failed, {} tried again, {} unwritable; the title read the error record {} times and asked for the error event {} times",
+                "DirectStorage: {} queues, {} files open, {} requests, {} failed",
                 queues,
                 get(&self.files_open),
                 get(&self.requests),
-                get(&self.failures),
-                get(&self.retried),
-                get(&self.unwritable),
-                get(&self.error_records_read),
-                get(&self.error_events_asked)
+                get(&self.failures)
             ),
             format!(
                 "read {:.1} MB, wrote {:.1} MB, {} in flight, latency {:.2} ms avg, {:.2} ms max",
@@ -503,10 +496,7 @@ mod tests {
         c.refuse(refused);
         c.finished(1, false, true, 0);
         let lines = c.summary();
-        assert_eq!(
-            lines[0],
-            "DirectStorage: 1 queues, 1 files open, 2 requests, 1 failed, 0 tried again, 0 unwritable; the title read the error record 0 times and asked for the error event 0 times"
-        );
+        assert_eq!(lines[0], "DirectStorage: 1 queues, 1 files open, 2 requests, 1 failed");
         assert_eq!(lines[1], "read 2.0 MB, wrote 4.0 MB, 0 in flight, latency 1.00 ms avg, 2.00 ms max");
         assert_eq!(lines[2], "refused: BCPack BC7 x1");
         let s = c.stats();

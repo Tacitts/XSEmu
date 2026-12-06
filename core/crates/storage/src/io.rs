@@ -655,7 +655,7 @@ fn described(job: &Job) -> String {
 fn failed(mut job: Job, f: Failure, read: u64) {
     if f.passes() && job.retries < RETRIES && !job.queue.is_closed() {
         job.retries += 1;
-        stats::COUNTERS.retried.fetch_add(1, Ordering::Relaxed);
+        stats::COUNTERS.requeued();
         eprintln!(
             "xsemu-core: DirectStorage: {} failed ({:?}, {:#010x}); trying again ({} of {RETRIES})",
             described(&job),

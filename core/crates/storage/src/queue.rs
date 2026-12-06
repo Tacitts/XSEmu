@@ -419,13 +419,15 @@ unsafe extern "system" fn close(this: *const QueueObject) {
 }
 
 unsafe extern "system" fn get_error_event(this: *const QueueObject) -> *mut c_void {
-    stats::COUNTERS.error_events_asked.fetch_add(1, Ordering::Relaxed);
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| eprintln!("xsemu-core: DirectStorage: the title asked for a queue's error event"));
     queue(this).error_event as *mut c_void
 }
 
 unsafe extern "system" fn retrieve_error_record(this: *const QueueObject, out: *mut ErrorRecord) {
     let q = queue(this);
-    stats::COUNTERS.error_records_read.fetch_add(1, Ordering::Relaxed);
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(|| eprintln!("xsemu-core: DirectStorage: the title read a queue's error record"));
     let mut g = q.lock();
     let record = g.record.take().map(|mut r| {
         r.failure_count = g.failures;
