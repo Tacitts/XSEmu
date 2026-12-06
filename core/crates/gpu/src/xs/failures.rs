@@ -146,7 +146,9 @@ mod tests {
         assert_eq!(failed(1, "test::B", &mut ask), 1);
         assert_eq!(asked, 2, "success never logs; a repeat doesn't");
         assert_eq!((count("test::A", -1), count("test::A", -2), count("test::B", 0)), (2, 1, 0));
-        let elsewhere = std::thread::spawn(|| failed(-1, "test::A", String::new));
+        let elsewhere =
+            xsemu_telemetry::thread::spawn("failures test", xsemu_telemetry::thread::Role::Other, || failed(-1, "test::A", String::new))
+                .unwrap();
         assert_eq!(elsewhere.join().unwrap(), -1);
         assert_eq!((count("test::A", -1), count_here("test::A", -1)), (3, 2), "another thread's failure isn't this one's");
         let ours: Vec<_> = sites().into_iter().filter(|s| s.0.starts_with("test::")).collect();
