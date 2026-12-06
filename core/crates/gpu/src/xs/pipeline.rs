@@ -907,7 +907,8 @@ fn stream_pipeline(
     let gs = geometry.as_ref().map(|gs| (gs.as_ptr() as u64, gs.len() as u64));
     let words = graphics::host_stream(g, root.as_raw() as u64, &at, gs);
     let host: ID3D12Device2 = device.cast().map_err(|e| (e.code().0, "the host has no pipeline-state streams".to_string()))?;
-    with_kept(&key, |kept| {
+    let dxil: usize = shaders.iter().map(|(_, d)| d.len()).sum();
+    with_kept(&key, dxil, |kept| {
         let mut words = words.clone();
         if let Some(blob) = kept {
             words.extend([CACHED_PSO, blob.as_ptr() as u64, blob.len() as u64]);
@@ -952,7 +953,7 @@ fn compute_key(dxil: &[u8]) -> [u8; 16] {
 /// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one.
 fn compute_pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, dxil: &[u8]) -> windows::core::Result<ID3D12PipelineState> {
     let key = compute_key(dxil);
-    with_kept(&key, |kept| {
+    with_kept(&key, dxil.len(), |kept| {
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             // SAFETY: a bitwise copy of the interface pointer without AddRef, used while `root` is alive and never dropped.
             pRootSignature: unsafe { std::mem::transmute_copy(root) },
@@ -977,12 +978,15 @@ fn cached(kept: Option<&[u8]>) -> D3D12_CACHED_PIPELINE_STATE {
 }
 
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
-/// the driver turns down is compiled again. A pipeline compiled here is kept under `key`.
+/// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
+/// a kept one). A pipeline compiled here is kept under `key`.
 fn with_kept(
     key: &[u8; 16],
+    dxil: usize,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use std::sync::atomic::Ordering::Relaxed;
+    let mut turned_down = false;
     if let Some(blob) = pipeline_cache::load(key) {
         match create(Some(&blob)) {
             Ok(made) => {
@@ -990,11 +994,14 @@ fn with_kept(
                 return Ok(made);
             }
             Err(e) => {
+                turned_down = true;
                 pipeline_cache::STATS.turned_down.fetch_add(1, Relaxed);
                 pipeline_cache::STATS.turned_down_with.store(e.code().0 as u32, Relaxed);
             }
         }
     }
+    // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
+    let _admitted = turned_down.then(|| compile::admit(dxil));
     let made = create(None)?;
     if pipeline_cache::enabled() {
         // SAFETY: a plain query on a live pipeline.
