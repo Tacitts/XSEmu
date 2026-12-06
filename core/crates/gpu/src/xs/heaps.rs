@@ -1059,7 +1059,7 @@ impl Bindless {
             }
             None => {
                 st.samplers_pool.release(index);
-                0
+                NULL_SAMPLER
             }
         };
         // SAFETY: the remap holds every remap index; written under the state lock, after the
