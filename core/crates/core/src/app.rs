@@ -237,6 +237,7 @@ fn main_loop(
             xsemu_gpu::xs::compile::set_lazy(store.get(store.key::<bool>("gpu.lazy_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize(store.get(store.key::<bool>("gpu.specialize_buffers").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize_volatile(store.get(store.key::<bool>("gpu.specialize_volatile").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_ray_misses(store.get(store.key::<bool>("gpu.ray_misses").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_analysis_lane(store.get(store.key::<bool>("gpu.analysis_lane").map_err(invalid)?));
             xsemu_gpu::xs::binder::set_spill(store.get(store.key::<bool>("gpu.spill_user_data").map_err(invalid)?));
             xsemu_gpu::xs::pages::set_queued(store.get(store.key::<bool>("gpu.queued_remaps").map_err(invalid)?));

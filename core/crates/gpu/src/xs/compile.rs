@@ -61,6 +61,18 @@ pub fn specializes_volatile() -> bool {
     VOLATILE.load(Ordering::Relaxed)
 }
 
+static RAY_MISSES: AtomicBool = AtomicBool::new(true);
+
+/// With `gpu.raytracing` off, runs programs that trace rays with every ray missing, as the translator lowers their
+/// intersections, rather than skipping their draws and dispatches (`gpu.ray_misses`).
+pub fn set_ray_misses(on: bool) {
+    RAY_MISSES.store(on, Ordering::Relaxed);
+}
+
+pub fn ray_misses() -> bool {
+    RAY_MISSES.load(Ordering::Relaxed)
+}
+
 /// What a pipeline whose programs trace rays is built as while `gpu.raytracing` is off, and what each draw or dispatch
 /// that binds it fails with: it is skipped and counted (`pipeline_stats::STATS.rays_skipped`), not logged as a failure.
 /// A customer HRESULT, so no host call answers with it.

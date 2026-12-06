@@ -89,7 +89,7 @@ impl Warmer {
             .collect::<Option<Vec<_>>>()
             .ok_or("a program the record doesn't hold")?;
         let device = &self.device.inner;
-        if !device.raytracing && programs.iter().any(|s| s.traces_rays()) {
+        if !device.raytracing && programs.iter().any(|s| s.skipped_without_rays()) {
             return Ok(Err(Built::RaysOff));
         }
         let known = |k: usize| p.shape.get(k).cloned().unwrap_or_else(Known::default);

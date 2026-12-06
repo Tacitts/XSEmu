@@ -204,15 +204,27 @@ struct StageRecipe {
     named: String,
     /// Where its V#s are read from, found on the compile pool at its first bind under `gpu.specialize_buffers`.
     places: OnceLock<Pending<Found>>,
-    /// Whether it traces rays ([`translate::traces_rays`]), found at its first build.
+    /// Whether it traces rays ([`translate::traces_rays`]) or comes from the acceleration-structure builder, found at its
+    /// first build.
     rays: OnceLock<bool>,
+    /// Whether its code intersects rays itself ([`translate::traces_rays`]), found the first time it's asked.
+    intersects: OnceLock<bool>,
     /// Its digest in the pipeline record, once recorded; `None` while no record is open.
     recorded: OnceLock<Option<record::Digest>>,
 }
 
 impl StageRecipe {
     fn new(native: Arc<NativeProgram>, params: Option<Vec<(u8, u8)>>, attributes: Vec<translate::Attribute>, named: String) -> Self {
-        StageRecipe { native, params, attributes, named, places: OnceLock::new(), rays: OnceLock::new(), recorded: OnceLock::new() }
+        StageRecipe {
+            native,
+            params,
+            attributes,
+            named,
+            places: OnceLock::new(),
+            rays: OnceLock::new(),
+            intersects: OnceLock::new(),
+            recorded: OnceLock::new(),
+        }
     }
 
     /// The program recorded in the pipeline record the first time a pipeline running it is, and its digest there.
@@ -223,10 +235,22 @@ impl StageRecipe {
     }
 
     fn traces_rays(&self) -> bool {
-        *self.rays.get_or_init(|| {
+        *self.rays.get_or_init(|| self.intersects())
+    }
+
+    fn intersects(&self) -> bool {
+        *self.intersects.get_or_init(|| {
             let _scope = owner_scope(Owner::GpuObjects);
             translate::traces_rays(&self.native)
         })
+    }
+
+    /// Whether a pipeline running it is skipped while `gpu.raytracing` is off: it comes from the acceleration-structure
+    /// builder, whose structures nothing reads then, or it traces rays and `gpu.ray_misses` is off. Under
+    /// `gpu.ray_misses` a program that traces rays runs with every ray missing, so its other work (counters, queues,
+    /// clears) still happens.
+    fn skipped_without_rays(&self) -> bool {
+        skipped_without_rays(self.traces_rays(), compile::ray_misses(), || self.intersects())
     }
 
     /// Where the program's V#s are read from ([`translate::buffer_places`]), its image pairs ([`translate::image_pairs`])
@@ -357,13 +381,10 @@ impl PipelineState {
         self.named.get_or_init(|| named)
     }
 
-    /// Whether one of its programs traces rays, or comes from the acceleration-structure builder, worked out once each.
-    fn traces_rays(&self) -> bool {
-        match &self.recipe {
-            Some(Recipe::Compute { program, .. }) => program.traces_rays(),
-            Some(Recipe::Graphics(r)) => r.stages.programs.iter().any(|(_, s)| s.traces_rays()),
-            None => false,
-        }
+    /// Whether one of its programs is skipped while `gpu.raytracing` is off ([`StageRecipe::skipped_without_rays`]),
+    /// worked out once each.
+    fn skipped_without_rays(&self) -> bool {
+        self.recipe.as_ref().is_some_and(|r| r.programs().iter().any(|s| s.skipped_without_rays()))
     }
 
     /// What each of its root signature's parameters spans as a descriptor table; nothing without one.
@@ -398,7 +419,7 @@ impl PipelineState {
                 note(recipe, &[]);
             }
         }
-        if !self.device.inner.raytracing && self.traces_rays() {
+        if !self.device.inner.raytracing && self.skipped_without_rays() {
             if first {
                 rays_off();
             }
@@ -421,7 +442,7 @@ impl PipelineState {
         let mut shape = Vec::new();
         for s in recipe.programs() {
             let found = ready(s.places())?;
-            if found.rays && !self.device.inner.raytracing {
+            if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
             shape.push(read(&s.native.layout, found));
@@ -523,13 +544,26 @@ fn compiled_program(s: &StageRecipe, dxil: usize) -> String {
     format!("{:016x}/{} ({} KiB of DXIL, {} VGPRs)", p.id, p.dwords, dxil.div_ceil(1024), s.native.vgprs)
 }
 
+/// [`StageRecipe::skipped_without_rays`] for a program marked as tracing rays or building structures (`marked`), under
+/// `gpu.ray_misses` (`misses`), whose code intersects rays itself when `intersects` says so.
+fn skipped_without_rays(marked: bool, misses: bool, intersects: impl FnOnce() -> bool) -> bool {
+    marked && (!misses || !intersects())
+}
+
 /// Counts a pipeline built as nothing because its programs trace rays with `gpu.raytracing` off, and says once that
 /// such pipelines are skipped.
 fn rays_off() {
     STATS.rays_off.fetch_add(1, Ordering::Relaxed);
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!("xsemu-core: d3d12_xs: gpu.raytracing is off: pipelines whose programs trace rays are skipped, and each draw and dispatch with one")
+        if compile::ray_misses() {
+            eprintln!(
+                "xsemu-core: d3d12_xs: gpu.raytracing is off: the acceleration-structure builder's pipelines are skipped, and \
+                 each draw and dispatch with one; programs that trace rays run with every ray missing (gpu.ray_misses)"
+            )
+        } else {
+            eprintln!("xsemu-core: d3d12_xs: gpu.raytracing is off: pipelines whose programs trace rays are skipped, and each draw and dispatch with one")
+        }
     });
 }
 
@@ -845,7 +879,7 @@ fn translated(device: &Device, s: &StageRecipe, known: &Known) -> Result<Program
 /// `recipe` built on `device` for the V# words `shape` holds: each program translated and its code placed, and the host
 /// pipeline compiled, on the compile pool when `on_pool`.
 fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known]) -> Result<Built, Refusal> {
-    if !device.inner.raytracing && recipe.programs().iter().any(|s| s.traces_rays()) {
+    if !device.inner.raytracing && recipe.programs().iter().any(|s| s.skipped_without_rays()) {
         return Err((compile::RAYS_OFF, "its programs trace rays, and gpu.raytracing is off".into()));
     }
     match recipe {
@@ -1823,6 +1857,15 @@ mod tests {
             built_for(&[none.clone(), Known { images_apart: true, ..none }]),
             "0 V# words bound, 0 T# classes, 0 tables in known runs, its images apart"
         );
+    }
+
+    #[test]
+    fn with_ray_misses_only_the_structure_builder_is_skipped() {
+        assert!(!skipped_without_rays(false, true, || unreachable!("an unmarked program isn't decoded")));
+        assert!(!skipped_without_rays(true, true, || true), "a program that traces rays runs with every ray missing");
+        assert!(skipped_without_rays(true, true, || false), "the builder's program, which intersects nothing itself");
+        assert!(skipped_without_rays(true, false, || true), "gpu.ray_misses off skips every marked program");
+        assert!(skipped_without_rays(true, false, || false));
     }
 
     #[test]

@@ -63,8 +63,16 @@ pub const SETTINGS: &[Def] = &[
         id: "gpu.raytracing",
         group: "GPU",
         label: "Ray tracing",
-        help: "Off: the title is told there's no ray tracing, builds and ray dispatches are dropped (the acceleration-structure builder's compute pipelines with them), and traversal finds an empty structure.",
+        help: "Off: the title is told there's no ray tracing, builds are dropped (the acceleration-structure builder's compute pipelines with them), and traversal finds an empty structure: under gpu.ray_misses programs that trace rays run with every ray missing, else their draws and dispatches are dropped too.",
         kind: Kind::Bool { default: false },
+        apply: Apply::Restart,
+    },
+    Def {
+        id: "gpu.ray_misses",
+        group: "GPU",
+        label: "Rays miss with ray tracing off",
+        help: "With gpu.raytracing off, run each draw and dispatch whose programs trace rays with every ray missing, as the translator lowers their intersections, so their other work (counters, queues, clears the frame relies on) still happens. Off drops those draws and dispatches.",
+        kind: Kind::Bool { default: true },
         apply: Apply::Restart,
     },
     Def {
