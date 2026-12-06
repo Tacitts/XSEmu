@@ -541,15 +541,15 @@ fn copy_planes(
     Some((f.clone(), *n))
 }
 
-/// The copy's bytes, or why there are none. A copy whose list hadn't run is waited for a while; one that still
-/// hasn't is kept alive for the rest of the process, since its list may run later and write it.
-fn read(c: &Copy) -> Result<Vec<u8>, &'static str> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+/// The copy's bytes, or why there are none. A copy whose list hasn't run is waited for until `deadline`, shared by the
+/// whole drain; one that still hasn't is kept alive, and charged, for the rest of the process, since its list may run
+/// later and write it.
+fn read(c: &Copy, deadline: Instant) -> Result<Vec<u8>, &'static str> {
     loop {
         match read_once(c) {
             Err(NOT_RUN) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
             Err(NOT_RUN) => {
-                std::mem::forget(c.buffer.clone());
+                std::mem::forget((c.buffer.clone(), charge(Owner::Telemetry, Domain::Ram, c.bytes)));
                 return Err(NOT_RUN);
             }
             r => return r,
@@ -557,28 +557,30 @@ fn read(c: &Copy) -> Result<Vec<u8>, &'static str> {
     }
 }
 
-const NOT_RUN: &str = "not run (its list hadn't executed 10 s after the drain began; its buffer is kept)";
+const NOT_RUN: &str = "not run (its list hadn't executed by the drain's deadline; its buffer is kept)";
 
+/// The copy's bytes once both its first and last words have been written over.
 fn read_once(c: &Copy) -> Result<Vec<u8>, &'static str> {
     let mut p = std::ptr::null_mut();
-    // SAFETY: a readback buffer of `c.bytes` bytes the GPU is done with, mapped for reading and unmapped.
+    let n = c.bytes as usize;
+    // SAFETY: a readback buffer of `c.bytes` (8 or more) bytes, mapped for reading and unmapped; the GPU is done with
+    // it once neither end holds the sentinel.
     unsafe {
-        c.buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: c.bytes as usize }), Some(&mut p)).map_err(|_| "map failed")?;
-        let bytes = std::slice::from_raw_parts(p.cast::<u8>(), c.bytes as usize).to_vec();
+        c.buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: n }), Some(&mut p)).map_err(|_| "map failed")?;
+        let base = p.cast::<u8>();
+        let first = base.cast::<u32>().read_unaligned();
+        let last = base.add(n / 4 * 4 - 4).cast::<u32>().read_unaligned();
+        let bytes = (first != SENTINEL && last != SENTINEL).then(|| std::slice::from_raw_parts(base, n).to_vec());
         c.buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
-        let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-        if word(0) == SENTINEL && word(bytes.len() / 4 * 4 - 4) == SENTINEL {
-            return Err(NOT_RUN);
-        }
-        Ok(bytes)
+        bytes.ok_or(NOT_RUN)
     }
 }
 
 /// One copy as a line, its thumbnail written as `name`.png.
-fn describe(c: &Copy, folder: &std::path::Path, name: &str) -> String {
+fn describe(c: &Copy, folder: &std::path::Path, name: &str, deadline: Instant) -> String {
     let fmt = c.footprint.Footprint.Format.0 as u32;
     let mut line = format!("{name}: {:#x} {}x{} format {} (footprint {fmt})", c.resource, c.width, c.height, c.format);
-    let bytes = match read(c) {
+    let bytes = match read(c, deadline) {
         Ok(b) => b,
         Err(why) => return line + &format!(": {why}"),
     };
@@ -619,7 +621,7 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    std::thread::sleep(Duration::from_secs(4));
+    let deadline = Instant::now() + Duration::from_secs(15);
     if let Err(e) = std::fs::create_dir_all(&folder) {
         eprintln!("xsemu-core: gpu.frame_diag: {}: {e}", folder.display());
         return;
@@ -639,11 +641,11 @@ fn drain(c: Capture, folder: PathBuf, planes_done: Option<(ID3D12Fence, u64)>) {
     let _ = writeln!(out, "\n== presented planes");
     let mut black_planes = 0;
     for (k, p) in c.planes.iter().enumerate() {
-        let line = describe(p, &folder, &format!("plane-{k}"));
+        let line = describe(p, &folder, &format!("plane-{k}"), deadline);
         black_planes += usize::from(line.contains("BLACK"));
         let _ = writeln!(out, "{line}");
     }
-    let lines: Vec<String> = c.copies.iter().enumerate().map(|(k, cp)| describe(cp, &folder, &format!("copy-{k:03}"))).collect();
+    let lines: Vec<String> = c.copies.iter().enumerate().map(|(k, cp)| describe(cp, &folder, &format!("copy-{k:03}"), deadline)).collect();
     let mut totals = std::collections::BTreeMap::<String, u64>::new();
 
     let _ = writeln!(out, "\n== submits, in order");
