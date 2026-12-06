@@ -417,7 +417,9 @@ void TestRunners::percyScarlett()
 
 // larp starts the way its author's release does (its launch.ps1): only its own LARP_* variables, a
 // Series S named, the stream budget before "--" (a switch listed ahead of Skip intro videos, so every
-// launcher puts it there), and the title's own -skipToIIS after it, last.
+// launcher puts it there), and the title's own -skipToIIS after it, last. Mouse and keyboard read the
+// package's bindings.ini, an output size is passed only when one is chosen, and the add-ons the
+// script would call owned (LARP_OWNED) never reach it, even from the launcher's own environment.
 void TestRunners::larpLaunchesAsItsRelease()
 {
     const RunnerSpec* l = Runners::find(QStringLiteral("larp"));
@@ -434,18 +436,33 @@ void TestRunners::larpLaunchesAsItsRelease()
 
     qputenv("LARP_SHADER_REPLACE", "C:/elsewhere");
     qputenv("LARP_FRAME_RATE", "30");
+    qputenv("LARP_OWNED", "9PN4LLBR8RCH");
+    qputenv("LARP_RESOLUTION", "3840x2160");
     const QProcessEnvironment defaults = l->processEnvironment(lockhart, {}, false);
-    const QProcessEnvironment thirty = l->processEnvironment(lockhart, {}, false, {{QStringLiteral("frameRate"), QStringLiteral("30")}});
+    const QProcessEnvironment chosen = l->processEnvironment(lockhart, {{QStringLiteral("keyboard"), false}}, false,
+                                                             {{QStringLiteral("frameRate"), QStringLiteral("30")}, {QStringLiteral("resolution"), QStringLiteral("2560x1440")}});
     qunsetenv("LARP_SHADER_REPLACE");
     qunsetenv("LARP_FRAME_RATE");
-    QStringList larp;
-    for (const QString& name : defaults.keys())
-        if (name.startsWith(QLatin1String("LARP_")))
-            larp << name;
-    larp.sort();
-    QCOMPARE(larp, (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_PATH")}));
+    qunsetenv("LARP_OWNED");
+    qunsetenv("LARP_RESOLUTION");
+    auto larpNames = [](const QProcessEnvironment& env) {
+        QStringList names;
+        for (const QString& name : env.keys())
+            if (name.startsWith(QLatin1String("LARP_")))
+                names << name;
+        names.sort();
+        return names;
+    };
+    QCOMPARE(larpNames(defaults), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FRAME_RATE"),
+                                               QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_MNK_BINDINGS")}));
     QCOMPARE(defaults.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("60"));
-    QCOMPARE(thirty.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("30"));
+    QCOMPARE(defaults.value(QStringLiteral("LARP_MNK_BINDINGS")).replace(QLatin1Char('\\'), QLatin1Char('/')),
+             QDir(l->installDir()).filePath(QStringLiteral("bindings.ini")).replace(QLatin1Char('\\'), QLatin1Char('/')));
+    QCOMPARE(larpNames(chosen), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FRAME_RATE"),
+                                             QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_RESOLUTION")}));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("30"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_RESOLUTION")), QStringLiteral("2560x1440"));
+    QVERIFY(l->clearEnvironment.contains(QStringLiteral("LARP_OWNED")));
 }
 
 // larp (AMD) starts the way its package's bin/launch.ps1 does: larp's launch, plus the options.ini
