@@ -74,8 +74,9 @@ struct Diag {
     taken: u32,
     /// Textures whose width and height are both under this many texels aren't copied (`gpu.frame_diag_min_size`).
     min_size: u32,
-    /// The first 32 bits of the program ids whose calls' buffers are copied (`gpu.frame_diag_buffers_of`; 0, none).
-    buffers_of: u32,
+    /// The first 32 bits of the program ids whose calls' buffers are copied (`gpu.frame_diag_buffers_of` and
+    /// `gpu.frame_diag_buffers_also`; 0, none).
+    buffers_of: [u32; 2],
     /// The most bytes of each such buffer copied (`gpu.frame_diag_buffer_bytes`).
     buffer_bytes: u64,
     /// Title memory read at each `ExecuteCommandLists`: its address and bytes (`gpu.frame_diag_watch_at`).
@@ -209,6 +210,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Diag>> {
 pub struct Reads {
     pub min_size: u32,
     pub buffers_of: u32,
+    pub buffers_also: u32,
     pub buffer_bytes: u32,
     pub watch_at: u64,
     pub watch_bytes: u32,
@@ -227,7 +229,7 @@ pub fn set(folder: Option<PathBuf>, at: u64, every: u64, count: u32, reads: Read
         left: count,
         taken: 0,
         min_size: reads.min_size,
-        buffers_of: reads.buffers_of,
+        buffers_of: [reads.buffers_of, reads.buffers_also],
         buffer_bytes: u64::from(reads.buffer_bytes.clamp(16, MOST_BUFFER_BYTES) & !3),
         watch: (reads.watch_at != 0).then_some((reads.watch_at, reads.watch_bytes.clamp(4, 4096) & !3)),
         capture: None,
@@ -336,8 +338,8 @@ pub fn wants_buffers(programs: impl IntoIterator<Item = u64>) -> bool {
     if !recording() {
         return false;
     }
-    let of = lock().as_ref().map_or(0, |d| d.buffers_of);
-    of != 0 && programs.into_iter().any(|p| (p >> 32) as u32 == of)
+    let of = lock().as_ref().map_or([0; 2], |d| d.buffers_of);
+    of != [0; 2] && programs.into_iter().any(|p| of.iter().any(|&o| o != 0 && (p >> 32) as u32 == o))
 }
 
 /// A buffer a call binds, for [`buffers`]: its title address and size, and the host buffer pieces under its first

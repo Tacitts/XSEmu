@@ -76,6 +76,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "gpu.frame_diag_buffers_also",
+        group: "GPU",
+        label: "Frame diagnosis buffers also of",
+        help: "Diagnostics (0, off, by default): a second program, as gpu.frame_diag_buffers_of, whose calls' buffers are read back too.",
+        kind: Kind::Int { min: 0, max: 0xFFFF_FFFF, default: 0, unit: "" },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "gpu.frame_diag_buffer_bytes",
         group: "GPU",
         label: "Frame diagnosis buffer bytes",
