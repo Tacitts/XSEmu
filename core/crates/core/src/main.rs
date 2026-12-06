@@ -60,6 +60,14 @@ pub const SETTINGS: &[Def] = &[
         apply: Apply::Restart,
     },
     Def {
+        id: "telemetry.memory_sites",
+        group: "Telemetry",
+        label: "Memory by call site",
+        help: "Counts the memory each place in the Core's code charged (every owner scope and charge, with its owner), and writes the 24 holding the most beside the memory books at each grab and when the run stops. A diagnostic: each owner scope and heap block costs a little more while it's on.",
+        kind: Kind::Bool { default: false },
+        apply: Apply::Restart,
+    },
+    Def {
         id: "telemetry.grab",
         group: "Telemetry",
         label: "Frame grabs",
