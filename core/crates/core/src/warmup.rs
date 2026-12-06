@@ -232,6 +232,7 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
     if let Err(e) = caches {
         return fail(1, format!("the caches: {e}"));
     }
+    xsemu_gpu::xs::compile::set_ray_misses(on("gpu.ray_misses"));
     let warmer = match Warmer::new(gpu, on("gpu.raytracing"), &record) {
         Ok(w) => Arc::new(w),
         Err(hr) => return fail(NO_DEVICE, format!("the console device: {hr:#010x}")),

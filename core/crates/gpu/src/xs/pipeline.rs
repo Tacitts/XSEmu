@@ -30,7 +30,7 @@ use xsemu_telemetry::alloc::owner_scope;
 use super::abi::{Guid, IID_BLOB, Iface};
 use super::capture;
 use super::com::{Class, Com, ComPtr, E_FAIL, E_INVALIDARG, E_NOTIMPL, Hresult, S_OK, Unknown, hand_out};
-use super::compile::{self, Need, Pending};
+use super::compile::{self, Need, Pending, Progress};
 use super::compute::{self, ComputeStream, Program, dispatch_groups};
 use super::device::{Device, name_host};
 use super::failures::{failed, failed_each};
@@ -204,15 +204,27 @@ struct StageRecipe {
     named: String,
     /// Where its V#s are read from, found on the compile pool at its first bind under `gpu.specialize_buffers`.
     places: OnceLock<Pending<Found>>,
-    /// Whether it traces rays ([`translate::traces_rays`]), found at its first build.
+    /// Whether it traces rays ([`translate::traces_rays`]) or comes from the acceleration-structure builder, found at its
+    /// first build.
     rays: OnceLock<bool>,
+    /// Whether its code intersects rays itself ([`translate::traces_rays`]), found the first time it's asked.
+    intersects: OnceLock<bool>,
     /// Its digest in the pipeline record, once recorded; `None` while no record is open.
     recorded: OnceLock<Option<record::Digest>>,
 }
 
 impl StageRecipe {
     fn new(native: Arc<NativeProgram>, params: Option<Vec<(u8, u8)>>, attributes: Vec<translate::Attribute>, named: String) -> Self {
-        StageRecipe { native, params, attributes, named, places: OnceLock::new(), rays: OnceLock::new(), recorded: OnceLock::new() }
+        StageRecipe {
+            native,
+            params,
+            attributes,
+            named,
+            places: OnceLock::new(),
+            rays: OnceLock::new(),
+            intersects: OnceLock::new(),
+            recorded: OnceLock::new(),
+        }
     }
 
     /// The program recorded in the pipeline record the first time a pipeline running it is, and its digest there.
@@ -223,10 +235,22 @@ impl StageRecipe {
     }
 
     fn traces_rays(&self) -> bool {
-        *self.rays.get_or_init(|| {
+        *self.rays.get_or_init(|| self.intersects())
+    }
+
+    fn intersects(&self) -> bool {
+        *self.intersects.get_or_init(|| {
             let _scope = owner_scope(Owner::GpuObjects);
             translate::traces_rays(&self.native)
         })
+    }
+
+    /// Whether a pipeline running it is skipped while `gpu.raytracing` is off: it comes from the acceleration-structure
+    /// builder, whose structures nothing reads then, or it traces rays and `gpu.ray_misses` is off. Under
+    /// `gpu.ray_misses` a program that traces rays runs with every ray missing, so its other work (counters, queues,
+    /// clears) still happens.
+    fn skipped_without_rays(&self) -> bool {
+        skipped_without_rays(self.traces_rays(), compile::ray_misses(), || self.intersects())
     }
 
     /// Where the program's V#s are read from ([`translate::buffer_places`]), its image pairs ([`translate::image_pairs`])
@@ -357,13 +381,10 @@ impl PipelineState {
         self.named.get_or_init(|| named)
     }
 
-    /// Whether one of its programs traces rays, or comes from the acceleration-structure builder, worked out once each.
-    fn traces_rays(&self) -> bool {
-        match &self.recipe {
-            Some(Recipe::Compute { program, .. }) => program.traces_rays(),
-            Some(Recipe::Graphics(r)) => r.stages.programs.iter().any(|(_, s)| s.traces_rays()),
-            None => false,
-        }
+    /// Whether one of its programs is skipped while `gpu.raytracing` is off ([`StageRecipe::skipped_without_rays`]),
+    /// worked out once each.
+    fn skipped_without_rays(&self) -> bool {
+        self.recipe.as_ref().is_some_and(|r| r.programs().iter().any(|s| s.skipped_without_rays()))
     }
 
     /// What each of its root signature's parameters spans as a descriptor table; nothing without one.
@@ -398,7 +419,7 @@ impl PipelineState {
                 note(recipe, &[]);
             }
         }
-        if !self.device.inner.raytracing && self.traces_rays() {
+        if !self.device.inner.raytracing && self.skipped_without_rays() {
             if first {
                 rays_off();
             }
@@ -408,8 +429,9 @@ impl PipelineState {
             Some(shape) => self.variant(shape),
             None => self.generic(),
         };
-        let built = ready(built)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
-        let host = ready(&built.host)?.as_ref().map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
+        let built = ready(built, Waits::Translation)?.as_ref().map_err(|(hr, why)| (*hr, why.clone()))?;
+        let host =
+            ready(&built.host, Waits::Compile)?.as_ref().map_err(|(hr, why)| (*hr, format!("the pipeline's compile failed: {why}")))?;
         Ok((&built.programs, host))
     }
 
@@ -420,8 +442,8 @@ impl PipelineState {
         let Some(recipe) = self.recipe.as_ref().filter(|_| self.specialize) else { return Ok(None) };
         let mut shape = Vec::new();
         for s in recipe.programs() {
-            let found = ready(s.places())?;
-            if found.rays && !self.device.inner.raytracing {
+            let found = ready(s.places(), Waits::Analysis)?;
+            if found.rays && !self.device.inner.raytracing && !compile::ray_misses() {
                 return Ok(None);
             }
             shape.push(read(&s.native.layout, found));
@@ -523,26 +545,59 @@ fn compiled_program(s: &StageRecipe, dxil: usize) -> String {
     format!("{:016x}/{} ({} KiB of DXIL, {} VGPRs)", p.id, p.dwords, dxil.div_ceil(1024), s.native.vgprs)
 }
 
+/// [`StageRecipe::skipped_without_rays`] for a program marked as tracing rays or building structures (`marked`), under
+/// `gpu.ray_misses` (`misses`), whose code intersects rays itself when `intersects` says so.
+fn skipped_without_rays(marked: bool, misses: bool, intersects: impl FnOnce() -> bool) -> bool {
+    marked && (!misses || !intersects())
+}
+
 /// Counts a pipeline built as nothing because its programs trace rays with `gpu.raytracing` off, and says once that
 /// such pipelines are skipped.
 fn rays_off() {
     STATS.rays_off.fetch_add(1, Ordering::Relaxed);
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!("xsemu-core: d3d12_xs: gpu.raytracing is off: pipelines whose programs trace rays are skipped, and each draw and dispatch with one")
+        if compile::ray_misses() {
+            eprintln!(
+                "xsemu-core: d3d12_xs: gpu.raytracing is off: the acceleration-structure builder's pipelines are skipped, and \
+                 each draw and dispatch with one; programs that trace rays run with every ray missing (gpu.ray_misses)"
+            )
+        } else {
+            eprintln!("xsemu-core: d3d12_xs: gpu.raytracing is off: pipelines whose programs trace rays are skipped, and each draw and dispatch with one")
+        }
     });
 }
 
-/// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made;
-/// else once it is made.
-fn ready<T: Send + Sync + 'static>(pending: &Pending<T>) -> Result<&T, Refusal> {
+/// What a bind's [`ready`] waits for.
+#[derive(Clone, Copy)]
+enum Waits {
+    /// Where a program reads its V#s, found before its build is asked for.
+    Analysis,
+    /// The build: the programs translated.
+    Translation,
+    /// The host pipeline's driver compile.
+    Compile,
+}
+
+/// `pending`'s value: now under [`compile::skips`] or `Err` with [`compile::COMPILING`], counted, while it is made,
+/// saying what it `waits` for and whether that job is still queued; else once it is made.
+fn ready<T: Send + Sync + 'static>(pending: &Pending<T>, waits: Waits) -> Result<&T, Refusal> {
     if !compile::skips() {
         return Ok(pending.get());
     }
     pending.try_get().ok_or_else(|| {
         STATS.skipped.fetch_add(1, Ordering::Relaxed);
         super::activity::add(super::activity::Count::SkippedCompiling, 1);
-        (compile::COMPILING, "its pipeline is still compiling".to_string())
+        let why = match (waits, pending.progress()) {
+            (Waits::Analysis, Progress::Queued) => "compiling: analysis queued",
+            (Waits::Analysis, _) => "compiling: analysis running",
+            (Waits::Translation, Progress::Queued) => "compiling: translation queued",
+            (Waits::Translation, Progress::Running) => "compiling: translation running",
+            (Waits::Compile, Progress::Queued) => "compiling: driver compile queued",
+            (_, Progress::MemoryGate) => "compiling: driver compile held by the memory gate",
+            (Waits::Compile, _) | (Waits::Translation, Progress::DriverCompile) => "compiling: driver compile running",
+        };
+        (compile::COMPILING, why.to_string())
     })
 }
 
@@ -845,7 +900,7 @@ fn translated(device: &Device, s: &StageRecipe, known: &Known) -> Result<Program
 /// `recipe` built on `device` for the V# words `shape` holds: each program translated and its code placed, and the host
 /// pipeline compiled, on the compile pool when `on_pool`.
 fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known]) -> Result<Built, Refusal> {
-    if !device.inner.raytracing && recipe.programs().iter().any(|s| s.traces_rays()) {
+    if !device.inner.raytracing && recipe.programs().iter().any(|s| s.skipped_without_rays()) {
         return Err((compile::RAYS_OFF, "its programs trace rays, and gpu.raytracing is off".into()));
     }
     match recipe {
@@ -862,7 +917,8 @@ fn build(device: &ComPtr<Device>, recipe: &Recipe, on_pool: bool, shape: &[Known
             );
             let site = "ID3D12Device::CreateComputePipelineState (its compile)";
             let programs = format!("compute {}, built for {}", compiled_program(program_recipe, dxil.len()), built_for(shape));
-            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), move |d| {
+            let key = Some(compute_key(&dxil));
+            let host = compiled(device, on_pool, site, "the compute program".into(), programs, dxil.len(), key, move |d| {
                 compute_pipeline(d, &root, &dxil).map_err(|e| (e.code().0, refused))
             })?;
             Ok(Built { programs: Programs::Compute { program: bound(&device.inner, program)?, threads: *threads }, host })
@@ -906,7 +962,8 @@ fn stream_pipeline(
     let gs = geometry.as_ref().map(|gs| (gs.as_ptr() as u64, gs.len() as u64));
     let words = graphics::host_stream(g, root.as_raw() as u64, &at, gs);
     let host: ID3D12Device2 = device.cast().map_err(|e| (e.code().0, "the host has no pipeline-state streams".to_string()))?;
-    with_kept(&key, |kept| {
+    let dxil: usize = shaders.iter().map(|(_, d)| d.len()).sum();
+    with_kept(&key, dxil, |kept| {
         let mut words = words.clone();
         if let Some(blob) = kept {
             words.extend([CACHED_PSO, blob.as_ptr() as u64, blob.len() as u64]);
@@ -951,7 +1008,7 @@ fn compute_key(dxil: &[u8]) -> [u8; 16] {
 /// The host compute pipeline of `dxil` against `root`, given its kept compiled form where the pipeline cache has one.
 fn compute_pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, dxil: &[u8]) -> windows::core::Result<ID3D12PipelineState> {
     let key = compute_key(dxil);
-    with_kept(&key, |kept| {
+    with_kept(&key, dxil.len(), |kept| {
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             // SAFETY: a bitwise copy of the interface pointer without AddRef, used while `root` is alive and never dropped.
             pRootSignature: unsafe { std::mem::transmute_copy(root) },
@@ -975,13 +1032,42 @@ fn cached(kept: Option<&[u8]>) -> D3D12_CACHED_PIPELINE_STATE {
     })
 }
 
+thread_local! {
+    /// Whether this thread holds the compile memory gate for the pipeline it makes now.
+    static GATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The compile memory gate held for one pipeline: taken once per thread, so a fallback compile inside a build that
+/// already holds it doesn't wait for room beside itself.
+struct Gate(Option<compile::Admitted>);
+
+impl Gate {
+    fn admit(dxil: usize) -> Gate {
+        if GATED.with(|g| g.replace(true)) {
+            return Gate(None);
+        }
+        Gate(Some(compile::admit(dxil)))
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        if self.0.take().is_some() {
+            GATED.with(|g| g.set(false));
+        }
+    }
+}
+
 /// The host pipeline `create` makes, given the compiled form the pipeline cache kept under `key` where it has one; one
-/// the driver turns down is compiled again. A pipeline compiled here is kept under `key`.
+/// the driver turns down is compiled again, once the compile memory gate lets its `dxil` bytes (it skipped the gate as
+/// a kept one). A pipeline compiled here is kept under `key`.
 fn with_kept(
     key: &[u8; 16],
+    dxil: usize,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use std::sync::atomic::Ordering::Relaxed;
+    let mut turned_down = false;
     if let Some(blob) = pipeline_cache::load(key) {
         match create(Some(&blob)) {
             Ok(made) => {
@@ -989,11 +1075,14 @@ fn with_kept(
                 return Ok(made);
             }
             Err(e) => {
+                turned_down = true;
                 pipeline_cache::STATS.turned_down.fetch_add(1, Relaxed);
                 pipeline_cache::STATS.turned_down_with.store(e.code().0 as u32, Relaxed);
             }
         }
     }
+    // A kept form skipped the memory gate in `compiled`; the driver turning it down makes this a full compile.
+    let _admitted = turned_down.then(|| Gate::admit(dxil));
     let made = create(None)?;
     if pipeline_cache::enabled() {
         // SAFETY: a plain query on a live pipeline.
@@ -1103,7 +1192,11 @@ fn compile_graphics(
     let stages = dxil.iter().map(|(s, _)| s.name()).collect::<Vec<_>>().join(" and ");
     let site = "ID3D12Device::CreatePipelineState (a graphics pipeline's compile)";
     let bytes = dxil.iter().map(|(_, code)| code.len()).sum();
-    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, move |d| {
+    let key = {
+        let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
+        graphics_key(&g, &shaders).ok().map(|(_, key)| key)
+    };
+    compiled(device, on_pool, site, format!("{stages} programs"), programs, bytes, key, move |d| {
         let shaders: Vec<(Stage, &[u8])> = dxil.iter().map(|(s, code)| (*s, &code[..])).collect();
         stream_pipeline(d, &root, &g, &shaders)
     })
@@ -1196,7 +1289,10 @@ unsafe fn derive_graphics(
 /// The host pipeline `compile` makes on `device`'s host device, its time added to the driver compiles and logged with
 /// its `programs` when slow ([`pipeline_stats::set_slow_compiles`]): on the `gpu.compile` pool when `on_pool`, where a refusal can no
 /// longer reach the title and is logged at `site` with `what` it compiles and counted, else now, a refusal returned.
-/// It starts once [`compile::admit`] lets its `dxil` bytes.
+/// It starts once [`compile::admit`] lets its `dxil` bytes, unless the pipeline cache holds its compiled form under
+/// `key`: that one is the driver reading a blob back, not a compile, so the memory gate doesn't hold it behind large
+/// compiles.
+#[allow(clippy::too_many_arguments)]
 fn compiled(
     device: &ComPtr<Device>,
     on_pool: bool,
@@ -1204,17 +1300,24 @@ fn compiled(
     what: String,
     programs: String,
     dxil: usize,
+    key: Option<[u8; 16]>,
     compile: impl FnOnce(&ID3D12Device) -> Result<ID3D12PipelineState, Refusal> + Send + 'static,
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
     let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
+    let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
     if !on_pool {
-        let _admitted = compile::admit(dxil);
+        compile::job_at(Progress::MemoryGate);
+        let _admitted = admit();
+        compile::job_at(Progress::DriverCompile);
         return timed(&host).map(|h| Pending::ready(Ok(h)));
     }
-    Ok(Pending::make(Need::Ahead, move || {
+    let gated = if key.is_some_and(|k| pipeline_cache::has(&k)) { 0 } else { dxil };
+    Ok(Pending::make_gated(Need::Ahead, gated, move || {
         let _scope = owner_scope(Owner::GpuObjects);
-        let _admitted = compile::admit(dxil);
+        compile::job_at(Progress::MemoryGate);
+        let _admitted = admit();
+        compile::job_at(Progress::DriverCompile);
         let made = timed(&host);
         if let Err((hr, why)) = &made {
             STATS.late_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1779,6 +1882,15 @@ mod tests {
             built_for(&[none.clone(), Known { images_apart: true, ..none }]),
             "0 V# words bound, 0 T# classes, 0 tables in known runs, its images apart"
         );
+    }
+
+    #[test]
+    fn with_ray_misses_only_the_structure_builder_is_skipped() {
+        assert!(!skipped_without_rays(false, true, || unreachable!("an unmarked program isn't decoded")));
+        assert!(!skipped_without_rays(true, true, || true), "a program that traces rays runs with every ray missing");
+        assert!(skipped_without_rays(true, true, || false), "the builder's program, which intersects nothing itself");
+        assert!(skipped_without_rays(true, false, || true), "gpu.ray_misses off skips every marked program");
+        assert!(skipped_without_rays(true, false, || false));
     }
 
     #[test]

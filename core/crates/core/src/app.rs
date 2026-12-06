@@ -33,6 +33,7 @@ struct Keys {
     frame_cap: Key<i64>,
     sample_hz: Key<i64>,
     compile_threads: Key<i64>,
+    analysis_threads: Key<i64>,
     untile_on_gpu: Key<bool>,
     fill_plans: Key<bool>,
     untile_pool_windows: Key<bool>,
@@ -158,12 +159,14 @@ fn main_loop(
         frame_cap: store.key("present.frame_cap").map_err(invalid)?,
         sample_hz: store.key("telemetry.sample_hz").map_err(invalid)?,
         compile_threads: store.key("gpu.compile_threads").map_err(invalid)?,
+        analysis_threads: store.key("gpu.analysis_threads").map_err(invalid)?,
         untile_on_gpu: store.key("gpu.untile_on_gpu").map_err(invalid)?,
         fill_plans: store.key("gpu.fill_plans").map_err(invalid)?,
         untile_pool_windows: store.key("gpu.untile_pool_windows").map_err(invalid)?,
         untile_verify: store.key("gpu.untile_verify").map_err(invalid)?,
     };
     xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
+    xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
     xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
     xsemu_gpu::xs::set_fill_plans(store.get(keys.fill_plans));
     xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
@@ -226,11 +229,22 @@ fn main_loop(
                     eprintln!("xsemu-core: gpu.capture_shaders: {e}");
                 }
             }
+            let diag_at = store.get(store.key::<i64>("gpu.frame_diag_at").map_err(invalid)?).max(0) as u64;
+            if diag_at > 0 {
+                let every = store.get(store.key::<i64>("gpu.frame_diag_every").map_err(invalid)?).max(1) as u64;
+                let count = store.get(store.key::<i64>("gpu.frame_diag_count").map_err(invalid)?).max(1) as u32;
+                let min_size = store.get(store.key::<i64>("gpu.frame_diag_min_size").map_err(invalid)?).max(0) as u32;
+                match std::path::absolute(sandbox.join("xsemu-frame-diag")) {
+                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count, min_size),
+                    Err(e) => eprintln!("xsemu-core: gpu.frame_diag: {e}"),
+                }
+            }
             xsemu_gpu::xs::compile::set_async(store.get(store.key::<bool>("gpu.async_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_skip(store.get(store.key::<bool>("gpu.skip_compiling").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_lazy(store.get(store.key::<bool>("gpu.lazy_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize(store.get(store.key::<bool>("gpu.specialize_buffers").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize_volatile(store.get(store.key::<bool>("gpu.specialize_volatile").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_ray_misses(store.get(store.key::<bool>("gpu.ray_misses").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_analysis_lane(store.get(store.key::<bool>("gpu.analysis_lane").map_err(invalid)?));
             xsemu_gpu::xs::binder::set_spill(store.get(store.key::<bool>("gpu.spill_user_data").map_err(invalid)?));
             xsemu_gpu::xs::pages::set_queued(store.get(store.key::<bool>("gpu.queued_remaps").map_err(invalid)?));
@@ -497,6 +511,7 @@ fn main_loop(
         }
 
         xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
+        xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
         xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
         xsemu_gpu::xs::set_fill_plans(store.get(keys.fill_plans));
         xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));

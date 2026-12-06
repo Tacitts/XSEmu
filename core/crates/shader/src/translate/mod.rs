@@ -37,6 +37,7 @@ mod mesh;
 mod packed;
 mod pixel;
 mod rect;
+mod rt;
 mod scalar;
 mod ssa;
 mod swizzle;

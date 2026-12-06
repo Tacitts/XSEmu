@@ -574,6 +574,9 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
     if op == Op::ImageGetLod {
         return lod_query(cx, m);
     }
+    if matches!(op, Op::ImageBvhIntersectRay | Op::ImageBvh64IntersectRay) {
+        return super::rt::intersect(cx, m);
+    }
     if !taken(op) {
         return Err(Refusal::Op(op));
     }

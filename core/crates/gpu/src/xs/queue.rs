@@ -374,14 +374,16 @@ impl Drop for Applied<'_> {
     }
 }
 
-/// Remaps `r`'s pages, and the buffers placed over them follow their mapping.
+/// Remaps `r`'s pages, and the buffers placed over them and the pages raw views named follow their mapping.
 fn apply(r: &Remapping) -> Remapped {
     let _remapping = super::resource::remapping();
     match (r.remap)(&r.remaps) {
         Ok(()) => {
+            let device = &r.device.inner;
             for m in &r.remaps {
                 super::resource::remapped_under(m.at, m.pages * PAGE);
-                r.device.inner.bindless.resource_changed(m.at, m.pages * PAGE);
+                device.chunks.follow_raw(&device.gpu.device, &device.bindless, m.at, m.at + m.pages * PAGE);
+                device.bindless.resource_changed(m.at, m.pages * PAGE);
             }
             Remapped::Done
         }
@@ -566,6 +568,11 @@ unsafe extern "system" fn execute_lists(p: This, count: u32, lists: *const *mut 
     }
     // SAFETY: the title's array of `count` list pointers.
     let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
+    if super::frame_diag::recording() {
+        // SAFETY: each is a live list pointer.
+        let ids = lists.iter().filter_map(|&l| unsafe { recorder(l) }).map(|r| r as *const _ as usize).collect();
+        super::frame_diag::execute(p as usize, q.kind.label(), ids);
+    }
     let mut batches = Vec::with_capacity(lists.len());
     for &l in lists {
         // SAFETY: each is a live list pointer.
@@ -632,8 +639,12 @@ unsafe extern "system" fn present_x(p: This, count: u32, planes: *const PlanePar
         let value = q.presents.fetch_add(1, Ordering::AcqRel) + 1;
         PRESENTS.fetch_add(1, Ordering::Relaxed);
         let fence = q.present_fence.clone();
+        let diagnosed: Option<Vec<_>> = super::frame_diag::armed().then(|| planes.iter().map(|p| p.resource.clone()).collect());
         frames.presented(token, called);
-        q.send(Op::Present(ScreenFrame { token, planes, fence, value }, q.device.clone()));
+        q.send(Op::Present(ScreenFrame { token, planes, fence: fence.clone(), value }, q.device.clone()));
+        if let Some(resources) = diagnosed {
+            super::frame_diag::present(&q.device.inner.gpu.device, p as usize, &resources, &fence, value);
+        }
         super::activity::add(super::activity::Count::Present, 1);
         S_OK
     })();

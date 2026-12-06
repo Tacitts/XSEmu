@@ -2429,6 +2429,8 @@ fn programs_that_trace_rays_are_told_apart() {
     };
     rays.inst(crate::isa::Op::ImageBvhIntersectRay, crate::isa::Fields::Mimg(m));
     assert!(!traces_rays(&cs(plain.finish(), 8)));
-    assert!(traces_rays(&cs(rays.finish(), 8)));
+    assert!(traces_rays(&cs(rays.clone().finish(), 8)));
+    let t = translate(&cs(rays.finish(), 8)).expect("a ray that misses everything");
+    check("rays-miss", &t);
     assert!(!traces_rays(&cs(vec![0xffff_ffff; 3], 8)), "code that doesn't decode traces nothing");
 }
