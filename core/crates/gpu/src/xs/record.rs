@@ -387,7 +387,7 @@ fn read_pipeline(b: &[u8]) -> Option<Pipeline> {
         _ => return None,
     };
     let shape = r.list(9, codec::read_known)?;
-    let read = if r.done() { Vec::new() } else { r.list(38, |r| Some(ReadFrom { none: r.bool()?, facts: codec::read_facts(r)? }))? };
+    let read = if r.done() { Vec::new() } else { r.list(26, |r| Some(ReadFrom { none: r.bool()?, facts: codec::read_facts(r)? }))? };
     (r.done() && (read.is_empty() || read.len() == shape.len())).then_some(Pipeline { of, shape, read })
 }
 
@@ -937,6 +937,20 @@ mod tests {
         for (w, k) in warmed.iter().zip(&bound) {
             assert_eq!(xsemu_shader::cache::key(&program, None, &[], w), xsemu_shader::cache::key(&program, None, &[], k));
         }
+    }
+
+    /// What a bind read can be the least a frame holds: no tables, words or runs, only the images' common case.
+    #[test]
+    fn a_pipeline_whose_bind_read_nothing_but_its_state_reads_back() {
+        let p = Pipeline {
+            of: Of::Compute { program: [3; 16], threads: [64, 1, 1] },
+            shape: vec![Known { images_common: true, ..Known::default() }],
+            read: vec![ReadFrom { facts: Facts { images_common: true, ..Facts::default() }, none: false }],
+        };
+        let mut file = MAGIC.to_vec();
+        file.extend(frame(PIPELINE, &pipeline_payload(0, &p)));
+        let record = Record::parse(&file);
+        assert_eq!((record.pipelines, record.unreadable), (vec![p], 0));
     }
 
     #[test]
