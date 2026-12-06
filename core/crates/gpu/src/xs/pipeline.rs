@@ -1304,7 +1304,7 @@ fn compiled(
     compile: impl FnOnce(&ID3D12Device) -> Result<ID3D12PipelineState, Refusal> + Send + 'static,
 ) -> Result<Pending<Result<ID3D12PipelineState, Refusal>>, Refusal> {
     let host = device.inner.gpu.device.clone();
-    let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, || compile(host));
+    let timed = move |host: &ID3D12Device| pipeline_stats::compile(&programs, dxil, || compile(host));
     let admit = move || (!key.is_some_and(|k| pipeline_cache::has(&k))).then(|| Gate::admit(dxil));
     if !on_pool {
         compile::job_at(Progress::MemoryGate);

@@ -132,14 +132,28 @@ pub fn set_slow_compiles(secs: u64) {
     SLOW_COMPILE_MS.store(secs.saturating_mul(1000), Ordering::Relaxed);
 }
 
-/// A driver compile of `programs`: `work`'s result, its time added to the driver compiles and logged when slow.
-pub fn compile<T>(programs: &str, work: impl FnOnce() -> T) -> T {
+/// A driver compile of `programs` from `dxil` bytes: `work`'s result, its time added to the driver compiles and logged
+/// when slow; with the heap census on, the host heap it took at its peak is logged for each compile of a second or more.
+pub fn compile<T>(programs: &str, dxil: usize, work: impl FnOnce() -> T) -> T {
+    let mark = xsemu_telemetry::sampler::host_heap_mark();
     let started = Instant::now();
     let out = work();
     let took = started.elapsed();
     STATS.compiles.add(took);
     if let Some(line) = slow_compile(took, programs) {
         eprintln!("{line}");
+    }
+    if let Some(m) = mark
+        && took >= Duration::from_secs(1)
+    {
+        let peak = m.peak();
+        eprintln!(
+            "xsemu-core: d3d12_xs: compile peak: {:.0} MB of host heap for {} KiB of DXIL ({:.0} bytes a DXIL byte) over {:.1} s",
+            peak as f64 / (1024.0 * 1024.0),
+            dxil / 1024,
+            peak as f64 / dxil.max(1) as f64,
+            took.as_secs_f64()
+        );
     }
     out
 }

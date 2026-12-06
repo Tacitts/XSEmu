@@ -211,6 +211,31 @@ pub fn heap_census() -> Option<String> {
     std::env::var_os("XSEMU_HEAP_CENSUS").and_then(|_| crate::sys::heap_census())
 }
 
+/// With the heap census's counters on (`XSEMU_HEAP_CENSUS`, Windows, from its first line), a mark of the host heap
+/// bytes this thread's calls into host modules hold: [`HeapMark::peak`] gives the most they rose above it since, what a
+/// driver compile on this thread took at its peak.
+pub fn host_heap_mark() -> Option<HeapMark> {
+    #[cfg(windows)]
+    return crate::sys::heap_callers::mark().map(|start| HeapMark { start });
+    #[cfg(not(windows))]
+    None
+}
+
+pub struct HeapMark {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    start: i64,
+}
+
+impl HeapMark {
+    /// The most this thread's host heap bytes rose above the mark since it was taken.
+    pub fn peak(&self) -> u64 {
+        #[cfg(windows)]
+        return crate::sys::heap_callers::peak_since(self.start);
+        #[cfg(not(windows))]
+        0
+    }
+}
+
 /// The latest snapshot without waiting for its lock (the crash handler asks): `None` while it is
 /// held.
 pub fn try_latest() -> Option<Arc<Snapshot>> {

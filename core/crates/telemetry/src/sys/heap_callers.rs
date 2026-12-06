@@ -50,6 +50,39 @@ static TABLE: [Slot; SLOTS] = [SLOT; SLOTS];
 static MODULES: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
 static SIZE: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    /// The heap bytes the counted modules hold that this thread allocated, less those it freed, and their most since
+    /// the last [`mark`].
+    static HERE: std::cell::Cell<(i64, i64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn here(delta: i64) {
+    let _ = HERE.try_with(|h| {
+        let (live, peak) = h.get();
+        let live = live + delta;
+        h.set((live, peak.max(live)));
+    });
+}
+
+/// This thread's counted heap bytes now, the start of a span whose most [`peak_since`] gives; `None` until the
+/// modules are counted.
+pub(crate) fn mark() -> Option<i64> {
+    if MODULES.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return None;
+    }
+    HERE.try_with(|h| {
+        let (live, _) = h.get();
+        h.set((live, live));
+        live
+    })
+    .ok()
+}
+
+/// The most this thread's counted heap bytes rose above `start` since its [`mark`].
+pub(crate) fn peak_since(start: i64) -> u64 {
+    HERE.try_with(|h| (h.get().1 - start).max(0) as u64).unwrap_or(0)
+}
+
 fn size(heap: HANDLE, p: *const c_void) -> usize {
     let f = SIZE.load(Relaxed);
     if p.is_null() || f == 0 {
@@ -62,6 +95,7 @@ fn size(heap: HANDLE, p: *const c_void) -> usize {
 
 impl Slot {
     fn add(&self, n: usize) {
+        here(n as i64);
         self.live.fetch_add(n as i64, Relaxed);
         self.total.fetch_add(n as i64, Relaxed);
         if n >= LARGE {
@@ -71,6 +105,7 @@ impl Slot {
     }
 
     fn sub(&self, n: usize) {
+        here(-(n as i64));
         self.live.fetch_sub(n as i64, Relaxed);
         if n >= LARGE {
             self.large_live.fetch_sub(n as i64, Relaxed);
