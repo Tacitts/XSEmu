@@ -439,6 +439,8 @@ private slots:
 
         const RunnerCall warm = windowsCall(spec, tokens, {QStringLiteral("--warm"), QStringLiteral("{gameDir}/MicrosoftGame.config")}, {}, {});
         QCOMPARE(warm.arguments, (QStringList{QStringLiteral("--warm"), windowsPath(gameDir) + QStringLiteral("\\MicrosoftGame.config")}));
+    }
+
     // Stop during a prefix's first setup: the shell runs its step (a download, winetricks) as a
     // foreground child and dies on SIGTERM without passing it on, so the whole tree is asked to end.
     void terminatingTheTreeEndsTheSetupStepsToo()
