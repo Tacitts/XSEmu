@@ -14,6 +14,7 @@
 #include "widgets/Text.h"
 
 #include <QButtonGroup>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <memory>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace RunnerUi {
@@ -33,12 +35,26 @@ QString owner(const RunnerSpec& spec)
     const QString who = spec.author.isEmpty() ? spec.repo.section(QLatin1Char('/'), 0, 0) : spec.author;
     if (spec.isLocal())
         return spec.repo.isEmpty() ? QStringLiteral("local folder") : QStringLiteral("by %1").arg(who);
-    return QStringLiteral("by %1").arg(who);
+    // shared with no repository and no author named: the card's Source says where it is from
+    return who.isEmpty() ? QString() : QStringLiteral("by %1").arg(who);
 }
 
 QString sourceLine(const RunnerSpec& spec)
 {
-    return spec.sourceLabel();
+    if (spec.isLocal() || spec.fromLabel().isEmpty())
+        return spec.sourceLabel();
+    return spec.repo.isEmpty() ? spec.fromLabel() : QStringLiteral("%1 \u00B7 %2").arg(spec.fromLabel(), spec.repo);
+}
+
+QWidget* sourceLink(const RunnerSpec& spec, const QString& text)
+{
+    if (spec.isLocal() || spec.source.url.isEmpty())
+        return new Label(text, Label::Style::Small, Theme::Role::Text2);
+    auto* link = new Button(text, Button::Variant::Link, Button::Size::Tiny, QStringLiteral("external"));
+    const QUrl url(spec.source.url);
+    link->setToolTip(spec.source.url);
+    QObject::connect(link, &Button::clicked, link, [url] { QDesktopServices::openUrl(url); });
+    return link;
 }
 
 QString displayName(const RunnerSpec& spec)
@@ -87,7 +103,11 @@ QString displayName(const RunnerSpec& spec, const QList<const RunnerSpec*>& cont
 
 QString repoLine(const RunnerSpec& spec, const QString& latest)
 {
-    QStringList parts{spec.sourceLabel()};
+    QStringList parts;
+    if (spec.isLocal() || spec.fromLabel().isEmpty())
+        parts << spec.sourceLabel();
+    else if (!spec.repo.isEmpty())
+        parts << spec.repo;
     if (spec.shipsWithLauncher())
         parts << QStringLiteral("launcher %1").arg(QStringLiteral(XSEMU_VERSION));
     else if (!spec.pinnedVersion().isEmpty()) {
@@ -304,7 +324,8 @@ void confirmInstall(QWidget* window, Services& s, const QString& runnerId, std::
     g->setHorizontalSpacing(16);
     g->setVerticalSpacing(8);
     const RunnerUpdate::Entry known = s.runners.updates().entry(runnerId);
-    const QString source = upstream && !known.from.isEmpty() ? QStringLiteral("%1 (mirror)").arg(known.from) : spec->sourceLabel();
+    const bool fromMirror = upstream && !known.from.isEmpty();
+    const QString source = fromMirror ? QStringLiteral("%1 (mirror)").arg(known.from) : sourceLine(*spec);
     QList<QPair<QString, QString>> rows{{QStringLiteral("Source"), source},
                                         {QStringLiteral("%1 %2").arg(newer ? QStringLiteral("New") : repair ? QStringLiteral("Installed") : QStringLiteral("Pinned"),
                                                                      spec->buildsFromArchive() ? QStringLiteral("source") : build ? QStringLiteral("commit") : QStringLiteral("release")),
@@ -329,9 +350,17 @@ void confirmInstall(QWidget* window, Services& s, const QString& runnerId, std::
     rows << qMakePair(QStringLiteral("Installs to"), QDir::toNativeSeparators(spec->dataDir()));
     for (int i = 0; i < rows.size(); ++i) {
         g->addWidget(new Label(rows[i].first, Label::Style::Small, Theme::Role::Text3), i, 0);
+        if (i == 0 && !fromMirror && !spec->source.url.isEmpty()) {
+            QWidget* link = sourceLink(*spec, source);
+            link->setObjectName(QStringLiteral("installSource"));
+            g->addWidget(link, i, 1, Qt::AlignRight);
+            continue;
+        }
         const bool code = rows[i].first != QLatin1String("Licence") && rows[i].first != QLatin1String("Build time") && rows[i].first != QLatin1String("Integrity");
         auto* v = new Label(rows[i].second, code ? Label::Style::Mono : Label::Style::Small, Theme::Role::Text);
         v->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        if (i == 0)
+            v->setObjectName(QStringLiteral("installSource"));
         g->addWidget(v, i, 1, Qt::AlignRight);
     }
     d->body()->addWidget(table);
@@ -462,9 +491,14 @@ QWidget* versionRow(Services& s, const RunnerSpec& spec, const RunnerUpdate::Ent
 void openVersionPicker(QWidget* window, Services& s, const QString& runnerId)
 {
     const RunnerSpec* found = s.runners.spec(runnerId);
-    if (!found || found->shipsWithLauncher() || found->custom)
-        return; // a custom runner stays at the commit it was imported at
+    // a custom runner stays at the commit it was imported at, and one shared with no repository (on
+    // Fluxer, Discord, a website) has no forge to list versions: its pin moves with the runner list
+    if (!found || found->shipsWithLauncher() || found->custom || !RunnerUpdate::canAsk(*found))
+        return;
     const RunnerSpec spec = *found;
+    // "GitHub", or the forge its repository is on, at the start of a sentence
+    QString forge = spec.forgeName();
+    forge[0] = forge.at(0).toUpper();
     const bool build = spec.install == RunnerSpec::Install::BuildFromSource;
     RunnerUpdate& updates = s.runners.updates();
 
@@ -472,8 +506,8 @@ void openVersionPicker(QWidget* window, Services& s, const QString& runnerId)
     d->setObjectName(QStringLiteral("versionPicker"));
     d->setIcon(QStringLiteral("refresh"), int(Theme::Tone::Accent));
     d->setTitle(QStringLiteral("Versions of %1").arg(spec.name));
-    auto* lead = new Label(build ? QStringLiteral("%1 lists these commits of %2, newest first. Building one takes as long as a first install, and the copy you have keeps working until it finishes.").arg(spec.forgeName(), spec.sourceLabel())
-                                 : QStringLiteral("%1 lists these releases of %2, newest first. The one you pick is downloaded and checked before it replaces the copy you have, which is kept for rollback.").arg(spec.forgeName(), spec.sourceLabel()),
+    auto* lead = new Label(build ? QStringLiteral("%1 lists these commits of %2, newest first. Building one takes as long as a first install, and the copy you have keeps working until it finishes.").arg(forge, spec.sourceLabel())
+                                 : QStringLiteral("%1 lists these releases of %2, newest first. The one you pick is downloaded and checked before it replaces the copy you have, which is kept for rollback.").arg(forge, spec.sourceLabel()),
                            Label::Style::Small, Theme::Role::Text2);
     lead->setWordWrap(true);
     d->body()->addWidget(lead);
@@ -495,7 +529,7 @@ void openVersionPicker(QWidget* window, Services& s, const QString& runnerId)
     QObject::connect(refresh, &Button::clicked, d, [&updates, spec] { updates.fetchVersions(spec); });
     d->addButton(refresh, true);
 
-    auto rebuild = [&s, d, list, note, refresh, window, runnerId, spec] {
+    auto rebuild = [&s, d, list, note, refresh, window, runnerId, spec, forge] {
         while (QLayoutItem* item = list->takeAt(0)) {
             if (QWidget* w = item->widget())
                 w->deleteLater();
@@ -507,8 +541,8 @@ void openVersionPicker(QWidget* window, Services& s, const QString& runnerId)
         const QString error = answers.versionsError(runnerId);
         const bool fetching = answers.versionsFetching(runnerId);
         if (versions.isEmpty()) {
-            auto* empty = new Label(fetching ? QStringLiteral("Asking GitHub\u2026")
-                                             : error.isEmpty() ? QStringLiteral("GitHub lists no versions of this runner that this launcher can install.")
+            auto* empty = new Label(fetching ? QStringLiteral("Asking %1\u2026").arg(spec.forgeName())
+                                             : error.isEmpty() ? QStringLiteral("%1 lists no versions of this runner that this launcher can install.").arg(forge)
                                                                : QStringLiteral("Couldn't list the versions: %1.").arg(error),
                                     Label::Style::Small, error.isEmpty() ? Theme::Role::Text3 : Theme::Role::Danger);
             empty->setObjectName(QStringLiteral("versionPickerEmpty"));
@@ -521,7 +555,7 @@ void openVersionPicker(QWidget* window, Services& s, const QString& runnerId)
         }
         QStringList parts;
         if (answers.versionsFetched(runnerId))
-            parts << QStringLiteral("Asked GitHub %1").arg(Format::ago(answers.versionsFetchedAt(runnerId)));
+            parts << QStringLiteral("Asked %1 %2").arg(spec.forgeName(), Format::ago(answers.versionsFetchedAt(runnerId)));
         if (fetching)
             parts << QStringLiteral("asking again\u2026");
         else if (!error.isEmpty() && !versions.isEmpty())
@@ -540,7 +574,7 @@ void openVersionPicker(QWidget* window, Services& s, const QString& runnerId)
     });
     rebuild();
     d->open();
-    // a deliberate look asks GitHub again unless the list is fresh; the cached one shows meanwhile
+    // a deliberate look asks its forge again unless the list is fresh; the cached one shows meanwhile
     if (!updates.versionsFetched(runnerId)
         || updates.versionsFetchedAt(runnerId).secsTo(QDateTime::currentDateTimeUtc()) > 10 * 60)
         updates.fetchVersions(spec);
@@ -575,7 +609,7 @@ void confirmVersion(QWidget* window, Services& s, const QString& runnerId, const
     g->setContentsMargins(14, 12, 14, 12);
     g->setHorizontalSpacing(16);
     g->setVerticalSpacing(8);
-    const QList<QPair<QString, QString>> rows{{QStringLiteral("Source"), version.from.isEmpty() ? spec.sourceLabel() : QStringLiteral("%1 (mirror)").arg(version.from)},
+    const QList<QPair<QString, QString>> rows{{QStringLiteral("Source"), version.from.isEmpty() ? sourceLine(spec) : QStringLiteral("%1 (mirror)").arg(version.from)},
                                               {QStringLiteral("Version"), label},
                                               {QStringLiteral("Integrity"), !version.from.isEmpty() && !version.verified() ? QStringLiteral("Unverified \u00B7 found on a mirror, which cannot set a pin")
                                                                             : build                                      ? QStringLiteral("The commit id is its own check")
@@ -586,6 +620,10 @@ void confirmVersion(QWidget* window, Services& s, const QString& runnerId, const
                                               {QStringLiteral("Installs to"), QDir::toNativeSeparators(spec.dataDir())}};
     for (int i = 0; i < rows.size(); ++i) {
         g->addWidget(new Label(rows[i].first, Label::Style::Small, Theme::Role::Text3), i, 0);
+        if (i == 0 && version.from.isEmpty() && !spec.source.url.isEmpty()) {
+            g->addWidget(sourceLink(spec, rows[i].second), i, 1, Qt::AlignRight);
+            continue;
+        }
         const bool code = rows[i].first == QLatin1String("Version") || rows[i].first == QLatin1String("Source") || rows[i].first == QLatin1String("Installed now");
         auto* v = new Label(rows[i].second, code ? Label::Style::Mono : Label::Style::Small, Theme::Role::Text);
         v->setTextInteractionFlags(Qt::TextSelectableByMouse);

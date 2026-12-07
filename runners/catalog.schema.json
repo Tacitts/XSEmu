@@ -32,7 +32,7 @@
     "runner": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "name", "summary", "licence", "install", "executable"],
+      "required": ["id", "name", "source", "summary", "licence", "install", "executable"],
       "properties": {
         "id": {
           "type": "string",
@@ -41,6 +41,24 @@
           "not": {"anyOf": [{"const": "xsemu"}, {"pattern": "^custom-"}]}
         },
         "name": {"type": "string", "minLength": 1},
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "label"],
+          "description": "Where people get the runner from, which the launcher shows as \"From <label>\" with a link to url. Where XSEmu's own download mirror hosts a copy of a file shared elsewhere, this names where it was shared, never the mirror. Launchers older than this field ignore it.",
+          "properties": {
+            "kind": {
+              "enum": ["github", "fluxer", "discord", "website"],
+              "description": "github: its repo on GitHub, which the launcher's update check asks (a repo with no forge is always github). fluxer: its author shares it in a Fluxer community. discord: its author shares it on a Discord server. website: any other site, such as a Gitea or Forgejo forge."
+            },
+            "label": {"type": "string", "minLength": 1, "description": "The place as people read it after \"From\": GitHub, Fluxer, Discord, or the site's name."},
+            "url": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$",
+              "description": "A public page there: the repository or its releases, the Fluxer or Discord server, channel or post, or the site's page for it. Absent when none is known: the launcher then names the place without a link."
+            }
+          }
+        },
         "comments": {
           "type": "array",
           "items": {"type": "string"},

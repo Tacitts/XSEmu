@@ -11,7 +11,10 @@ files listed in IDENTIFIER_FILES). Each is counted as "kept" in the report but n
 project names, which the report lists so they can be decided on.
 
 What people see is held to more: a runner catalog text or a string literal in launcher/src may not
-hold the mirror's hostname either, only full URLs (USER_VISIBLE).
+hold the mirror's hostname either, only full URLs (USER_VISIBLE). Neither may name XSEmu's own
+download mirror (the R2 bucket runner files are hosted in, DOWNLOAD_MIRROR_HOST), not even in a full
+URL: a runner's shown texts and its source say where its file was shared, never where XSEmu keeps a
+copy. Only data keys such as assetUrl may hold it.
 
     python3 scripts/wording_sweep.py            # a Markdown table of what is left, by file
     python3 scripts/wording_sweep.py --check    # exit 1 if anything is left
@@ -53,6 +56,8 @@ CATEGORIES: dict[str, re.Pattern[str]] = {
 
 URL = re.compile(r"https?://[^\s)\]\"'<>\x60]+")
 MIRROR_HOST = _decode(r"(?:tvg\.)?tgnuho\.fg")
+# XSEmu's own download mirror: the R2 bucket's public hosts
+DOWNLOAD_MIRROR_HOST = re.compile(r"(?<![\w.-])(?:[\w-]+\.)*(?:r2\.dev|r2\.cloudflarestorage\.com)\b|(?<![\w.-])files\.zortos\.me\b", re.IGNORECASE)
 ENVIRONMENT_NAMES = _decode(r"IVPGBEL_XOZ_TGN")
 PROJECT_NAMES = _decode(r"yrbavqn", r"(?-v:IVpgbel)")
 USER_VISIBLE = _decode(r"tgn", r"tenaq\f*gursg")
@@ -191,13 +196,19 @@ def user_visible_problems(root: Path = ROOT) -> list[str]:
     problems = []
     catalog = json.loads((root / "runners" / "catalog.json").read_text(encoding="utf-8"))
     for key, text in catalog_texts(catalog):
-        if user_visible_hits(text) or (key in CATALOG_SHOWN_KEYS and display_name_hits(text)):
+        if user_visible_hits(text) or (key in CATALOG_SHOWN_KEYS and (display_name_hits(text) or DOWNLOAD_MIRROR_HOST.search(text))):
             problems.append(f"runners/catalog.json: {key}: {text[:120]}")
+    runners = catalog.get("runners") if isinstance(catalog, dict) else None
+    for runner in runners if isinstance(runners, list) else []:
+        source = runner.get("source") if isinstance(runner, dict) else None
+        for key, text in source.items() if isinstance(source, dict) else []:
+            if key not in CATALOG_SHOWN_KEYS and isinstance(text, str) and DOWNLOAD_MIRROR_HOST.search(text):
+                problems.append(f"runners/catalog.json: {runner.get('id')}: source.{key} names the download mirror: {text[:120]}")
     for path in sorted((root / "launcher" / "src").rglob("*")):
         if path.suffix not in {".cpp", ".h"}:
             continue
         for literal in cpp_string_literals(path.read_text(encoding="utf-8")):
-            if user_visible_hits(literal) or display_name_hits(literal):
+            if user_visible_hits(literal) or display_name_hits(literal) or DOWNLOAD_MIRROR_HOST.search(literal):
                 problems.append(f"{path.relative_to(root).as_posix()}: \"{literal[:120]}\"")
     return problems
 

@@ -252,6 +252,7 @@ private slots:
     void aSourceUpdateBuildsTheNewCommit();
     void aRebuildInAnotherFolderKeepsTheInstalledVersion();
     void theRunnersPageOffersUpdatesAndChecksOnAClick();
+    void eachCardSaysWhereItsRunnerComesFromAndOnlyAForgeIsAskedForVersions();
     void theCheckButtonFollowsTheFirstInstall();
     void theCardPicksAVersionAndRollsBack();
     void theConfirmationInstallsOnlyTheVersionItShowed();
@@ -365,6 +366,10 @@ void TestRunnerUpdate::initTestCase()
                                       {QStringLiteral("asset"), QStringLiteral("VIctory-SandBar-1.0.0-0a1b2c3d.zip")},
                                       {QStringLiteral("sha256"), sha256(m_enginePin)},
                                       {QStringLiteral("url"), QUrl::fromLocalFile(m_enginePin).toString()}});
+    // shown on Linux too, at their curated pins: one shared on Fluxer, one on Discord, one whose home is another forge
+    feed.insert(QStringLiteral("larp"), QJsonObject{{QStringLiteral("keep"), true}});
+    feed.insert(QStringLiteral("larp-gimzzy"), QJsonObject{{QStringLiteral("keep"), true}});
+    feed.insert(QStringLiteral("darner"), QJsonObject{{QStringLiteral("keep"), true}});
     const QString feedPath = m_dir.filePath(QStringLiteral("feed.json"));
     writeFile(feedPath, QJsonDocument(feed).toJson());
     qputenv("XSEMU_RUNNER_FEED", feedPath.toUtf8());
@@ -728,6 +733,93 @@ void TestRunnerUpdate::aSourceUpdateBuildsTheNewCommit()
     QCOMPARE(done.state, RunnerManager::State::Installed); // the older pin is not an update
     QVERIFY(done.updateVersion.isEmpty());
     QVERIFY(QFileInfo::exists(done.executable));
+}
+
+// The Source row says where a runner comes from, with a link to its page there when one is known: GitHub
+// for a GitHub repository, Fluxer or Discord for a file its author shared there (never the download
+// mirror XSEmu keeps a copy on), the site's name for another forge. Versions, which asks a forge, is offered only
+// for a runner that has one.
+void TestRunnerUpdate::eachCardSaysWhereItsRunnerComesFromAndOnlyAForgeIsAskedForVersions()
+{
+    QFile::remove(QDir(Paths::launcherDataDir()).filePath(QStringLiteral("runner-updates.json")));
+    m_github.routes.clear();
+    qputenv("XSEMU_GITHUB_API", m_github.base().toUtf8());
+    const RunnerSpec* larp = Runners::find(QStringLiteral("larp"));
+    const RunnerSpec* darner = Runners::find(QStringLiteral("darner"));
+    const RunnerSpec* gimzzy = Runners::find(QStringLiteral("larp-gimzzy"));
+    QVERIFY(larp && darner && gimzzy);
+    QCOMPARE(larp->source.kind, RunnerSpec::Source::Kind::Fluxer);
+    installedRecord(*Runners::find(installId()), QStringLiteral("v0.2.0"));
+    installedRecord(*larp, larp->pinnedVersion());
+
+    Services s;
+    s.settings.setFirstLaunchDone(true);
+    MainWindow w(s);
+    w.resize(1280, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showPage(Page::Runners);
+    QApplication::processEvents();
+
+    QWidget* github = w.findChild<QWidget*>(QStringLiteral("runner-") + installId());
+    QVERIFY(github);
+    auto* githubFrom = github->findChild<QAbstractButton*>(QStringLiteral("runnerFrom-") + installId());
+    QVERIFY2(githubFrom && githubFrom->isVisibleTo(github), "a GitHub runner links to its repository");
+    QCOMPARE(githubFrom->text(), QStringLiteral("From GitHub"));
+    QCOMPARE(githubFrom->toolTip(), QStringLiteral("https://github.com/iceboerg00/larp-amd"));
+    auto* githubLine = github->findChild<QLabel*>(QStringLiteral("runnerSource-") + installId());
+    QVERIFY(githubLine);
+    QVERIFY2(githubLine->text().startsWith(QStringLiteral("iceboerg00/larp-amd \u00B7 pinned v0.2.0")), qPrintable(githubLine->text()));
+    auto* githubVersions = github->findChild<QAbstractButton*>(QStringLiteral("versions-") + installId());
+    QVERIFY(githubVersions && githubVersions->isVisibleTo(github));
+
+    QWidget* fluxer = w.findChild<QWidget*>(QStringLiteral("runner-larp"));
+    QVERIFY(fluxer);
+    // the link is the post it was shared in, not the copy XSEmu downloads
+    auto* fluxerFrom = fluxer->findChild<QAbstractButton*>(QStringLiteral("runnerFrom-larp"));
+    QVERIFY2(fluxerFrom && fluxerFrom->isVisibleTo(fluxer), "a Fluxer runner says so");
+    QCOMPARE(fluxerFrom->text(), QStringLiteral("From Fluxer"));
+    QCOMPARE(fluxerFrom->toolTip(), larp->source.url);
+    QVERIFY(QUrl(larp->source.url).host() != QUrl(larp->assetUrl).host());
+    auto* fluxerLine = fluxer->findChild<QLabel*>(QStringLiteral("runnerSource-larp"));
+    QVERIFY(fluxerLine);
+    QVERIFY2(fluxerLine->text().startsWith(QStringLiteral("pinned %1").arg(larp->pinnedVersion())), qPrintable(fluxerLine->text()));
+    const QString bucket = QUrl(larp->assetUrl).host();
+    QVERIFY(!bucket.isEmpty());
+    for (const QWidget* widget : fluxer->findChildren<QWidget*>()) {
+        if (!widget->isVisibleTo(fluxer))
+            continue;
+        QStringList texts{widget->toolTip()};
+        if (const auto* label = qobject_cast<const QLabel*>(widget))
+            texts << label->text();
+        if (const auto* button = qobject_cast<const QAbstractButton*>(widget))
+            texts << button->text();
+        for (const QString& text : std::as_const(texts))
+            QVERIFY2(!text.contains(bucket, Qt::CaseInsensitive), qPrintable(widget->objectName() + QStringLiteral(": ") + text));
+    }
+    auto* fluxerVersions = fluxer->findChild<QAbstractButton*>(QStringLiteral("versions-larp"));
+    QVERIFY(fluxerVersions);
+    QVERIFY2(!fluxerVersions->isVisibleTo(fluxer), "nothing lists a Fluxer runner's versions");
+
+    QWidget* discord = w.findChild<QWidget*>(QStringLiteral("runner-larp-gimzzy"));
+    QVERIFY(discord);
+    auto* discordFrom = discord->findChild<QAbstractButton*>(QStringLiteral("runnerFrom-larp-gimzzy"));
+    QVERIFY2(discordFrom && discordFrom->isVisibleTo(discord), "a Discord runner says so");
+    QCOMPARE(discordFrom->text(), QStringLiteral("From Discord"));
+    QCOMPARE(discordFrom->toolTip(), gimzzy->source.url);
+    auto* discordVersions = discord->findChild<QAbstractButton*>(QStringLiteral("versions-larp-gimzzy"));
+    QVERIFY(discordVersions && !discordVersions->isVisibleTo(discord));
+
+    QWidget* forge = w.findChild<QWidget*>(QStringLiteral("runner-darner"));
+    QVERIFY(forge);
+    auto* forgeFrom = forge->findChild<QAbstractButton*>(QStringLiteral("runnerFrom-darner"));
+    QVERIFY(forgeFrom);
+    QCOMPARE(forgeFrom->text(), QStringLiteral("From the community mirror"));
+    QCOMPARE(forgeFrom->toolTip(), darner->source.url);
+
+    auto* check = w.findChild<QAbstractButton*>(QStringLiteral("checkRunnerUpdates"));
+    QVERIFY(check);
+    QVERIFY2(check->toolTip().contains(QStringLiteral("Fluxer, Discord or a website")), qPrintable(check->toolTip()));
 }
 
 void TestRunnerUpdate::theRunnersPageOffersUpdatesAndChecksOnAClick()

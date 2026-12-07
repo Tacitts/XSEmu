@@ -160,8 +160,8 @@ launcher has quit. Built from source on Linux, it does not update itself.
 
 The runners the launcher offers are listed in [`runners/catalog.json`](../runners/catalog.json) on
 `main`, against the schema [`runners/catalog.schema.json`](../runners/catalog.schema.json)
-(`schemaVersion` 1). Each entry carries everything the launcher needs: id, name, where it comes from
-(`repo`, `forge`, and `mirrors`, below), how it installs (`install`: `release` or `source`), the pin (`releaseTag`,
+(`schemaVersion` 1). Each entry carries everything the launcher needs: id, name, where people get it
+(`source`, below), its repository (`repo`, `forge`, and `mirrors`, below), how it installs (`install`: `release` or `source`), the pin (`releaseTag`,
 `assetName`, `assetSha256`, `assetUrl`, `fileSha256`, or `commit` and `tree`), the build, the launch
 arguments and environment (`"NAME=value"`, in order), the card's switches and per-game settings, the
 pre-cache steps, how it loads mods (`mods`, below), and how a run stops and embeds. `comments` holds notes for maintainers; the launcher
@@ -195,6 +195,20 @@ How the launcher gets it (`src/core/RunnerCatalog.cpp`):
   `runners/catalogUrl` (`AppSettings::runnerCatalogUrls`) names one other address, used alone; no page
   sets it, and it must be https too, or plain http to this PC.
 
+**Source.** `source` says where people get a runner, and the launcher shows it as "From GitHub",
+"From Fluxer", "From Discord" or "From <site>" on the runner's card and in its install and version dialogs, as a
+link to `url` when the entry has one. `kind` is `github` (its `repo` is on GitHub, and `url` is that
+repository or a page of it), `fluxer` or `discord` (its author shares it on a Fluxer or Discord server: `url`, when known,
+is the server, channel or post) or `website` (any other site, such as a Gitea or Forgejo forge);
+`label` is the place as people read it after "From" (`GitHub`, `Fluxer`, `Discord`, or the site's name). A file
+XSEmu's own download mirror keeps a copy of (an `assetUrl` on the R2 bucket) is named by where it was
+shared, never by the mirror, and no text the launcher shows names the mirror's host
+(`scripts/wording_sweep.py` and `scripts/check_runner_catalog.py` refuse it). Leave `url` out when the
+page is not known. The update check and the **Versions...** list ask a runner's repository and say
+so in its forge's name ("Asked GitHub"), so only a runner with a repository gets them; a runner shared
+on Fluxer, Discord or a website gets its new versions with the runner list. An entry without `source` (an older list) is from its
+repository.
+
 **Mirrors.** A runner's `mirrors` lists other homes of the same repository, in the order they are
 tried: a copy kept in sync elsewhere, such as the runner's copy on [the community mirror](https://gtahub.st),
 which mirrors the public projects in this field. Each is a `forge` (absent: GitHub) and `repo`, with an
@@ -216,7 +230,8 @@ field ignore it.
 **Adding or changing a runner** is a pull request against `runners/catalog.json` on `main`. Never remove or rename an id: a launcher that drops a runner from its list loses the card that uninstalls it. Retire a runner with `replacedBy` instead. Once it
 merges, every launcher picks it up at its next start or Refresh, without a launcher release. The
 `Launcher` check runs `scripts/check_runner_catalog.py`: the schema, unique ids, references between
-entries, a repository for every release runner, and the file written the canonical way
+entries, a repository for every release runner, a `source` that matches the repository and never names
+the download mirror, and the file written the canonical way
 (`scripts/runner_catalog.py`, two-space indents). Run it yourself with `jsonschema` installed
 (`python3 -m venv .venv && .venv/bin/pip install jsonschema==4.23.0 && .venv/bin/python scripts/check_runner_catalog.py`).
 Never rename an `id`: settings, install folders and each game's **Runs with** choice name it.

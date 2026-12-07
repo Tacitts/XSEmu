@@ -359,6 +359,28 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
     s.repo = r.str("repo", kRepo, QStringLiteral("is not owner/name"));
     if (!s.forge.isEmpty() && s.repo.isEmpty())
         r.fail(QStringLiteral("forge names no repo on it"));
+    {
+        // a kind this launcher does not know yet is a website: its label still says where it is from
+        Reader src(r.object("source"), QStringLiteral("source."));
+        const QString kind = src.str("kind");
+        s.source.kind = kind == QLatin1String("github")    ? RunnerSpec::Source::Kind::GitHub
+                        : kind == QLatin1String("fluxer")  ? RunnerSpec::Source::Kind::Fluxer
+                        : kind == QLatin1String("discord") ? RunnerSpec::Source::Kind::Discord
+                        : kind.isEmpty()                   ? RunnerSpec::Source::Kind::None
+                                                           : RunnerSpec::Source::Kind::Website;
+        s.source.label = src.str("label");
+        s.source.url = src.str("url");
+        if (!s.source.url.isEmpty() && !isHttps(s.source.url))
+            src.failField(QStringLiteral("url"), QStringLiteral("is not an https URL"));
+        if (s.source.kind != RunnerSpec::Source::Kind::None && s.source.label.isEmpty())
+            src.fail(QStringLiteral("source names no label"));
+        r.fail(src.problem());
+        // an entry from before "source" said where its repository is, and that is where it is from
+        if (s.source.kind == RunnerSpec::Source::Kind::None && !s.repo.isEmpty()) {
+            s.source = s.forge.isEmpty() ? RunnerSpec::Source{RunnerSpec::Source::Kind::GitHub, QStringLiteral("GitHub"), s.repoUrl()}
+                                         : RunnerSpec::Source{RunnerSpec::Source::Kind::Website, s.forgeName(), s.repoUrl()};
+        }
+    }
     s.summary = r.str("summary", true);
     s.badge = r.str("badge");
     s.licence = r.str("licence", true);

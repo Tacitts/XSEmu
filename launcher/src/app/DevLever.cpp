@@ -644,7 +644,7 @@ QStringList DevLever::states()
         QStringLiteral("in-game-fullscreen"), QStringLiteral("in-game-crashed"), QStringLiteral("in-game-device-removed"),
         QStringLiteral("in-game-boot-error"), QStringLiteral("in-game-back-to-library"),
         QStringLiteral("runners"), QStringLiteral("runners-install-confirm"), QStringLiteral("runners-building"),
-        QStringLiteral("runners-options"), QStringLiteral("runners-sandbar"),
+        QStringLiteral("runners-options"), QStringLiteral("runners-sandbar"), QStringLiteral("runners-larp"), QStringLiteral("runners-larp-gimzzy"),
         QStringLiteral("runners-larp-setup"), QStringLiteral("runners-larp-gimzzy-setup"),
         QStringLiteral("runners-install-confirm-sandbar"), QStringLiteral("runners-mirror"),
         QStringLiteral("runners-victory-lite"), QStringLiteral("details-runs-with-victory-lite"),
@@ -1302,8 +1302,8 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
                 }
             });
         }
-        if (st == QLatin1String("runners-sandbar")) {
-            // the card's own switches, scrolled to the top
+        if (st == QLatin1String("runners-sandbar") || st == QLatin1String("runners-larp") || st == QLatin1String("runners-larp-gimzzy")) {
+            // the card's own switches, scrolled to the top: a runner from GitHub, one shared on Fluxer, one on Discord
             const QString id = st.mid(QStringLiteral("runners-").size());
             QTimer::singleShot(350, &w, [&w, id] {
                 QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-") + id);

@@ -4,6 +4,11 @@
   "runners": [
     {
       "id": "larp",
+      "source": {
+        "kind": "fluxer",
+        "label": "Fluxer",
+        "url": "https://fluxer.com/channels/1574511353316511744/1578858650338861061"
+      },
       "name": "larp",
       "comments": [
         "larp has no public Git home. larpcity/larp (named gamingwithhomie/larp until 2026-12-07, the same GitHub repository, whose old name now redirects to it), public since 2026-12-05, is not its home: it is a community fork whose first commit imports larp's source at commit 1c2a608, and it has none of the commits these packages were built from (57b0877, 67a25de); the catalog lists it on its own as larp-community. From 2026.12.05.3, XSEmu hosts its author's own release package (the user's decision, 2026-12-05: 'just ship the zip') in its R2 bucket xsemu-runners, with larp-src.zip in the same {tag} folder: the source as received minus shaders/ (the HLSL of the replacement shaders). 2026.12.06 is the author's next package, which the user called the new official CNF build (ZOR-857); XSEmu names it by its date, as it has no version of its own. Its BUILD.txt says larp.exe was cross-built on Linux on 2026-12-05 from commit 67a25de with no uncommitted files (2026.12.05.3: 57b0877 with 177). For 2026.12.06 the launcher installs larp-win64-xsemu.zip, XSEmu's repackaging of the author's larp-win64.zip (sha256 c0ee3f14...0f37): the same files plus DLSS, Streamline and FSR (below), with XSEMU-PACKAGE.txt saying so (the Captain's ruling, ZOR-857).",
@@ -256,6 +261,7 @@
     },
     {
       "id": "larp-amd",
+      "source": {"kind": "github", "label": "GitHub", "url": "https://github.com/iceboerg00/larp-amd"},
       "name": "larp (AMD)",
       "repo": "iceboerg00/larp-amd",
       "comments": [
@@ -627,6 +633,11 @@
     },
     {
       "id": "larp-gimzzy",
+      "source": {
+        "kind": "discord",
+        "label": "Discord",
+        "url": "https://discord.com/channels/1576402604978741300/1578905267863822417/1579357689904103567"
+      },
       "name": "larp (GIMZZY)",
       "author": "GIMZZY",
       "comments": [
@@ -1203,6 +1214,7 @@
     },
     {
       "id": "larp-community",
+      "source": {"kind": "github", "label": "GitHub", "url": "https://github.com/larpcity/larp"},
       "name": "larp (Community)",
       "repo": "larpcity/larp",
       "comments": [
@@ -1553,6 +1565,7 @@
     },
     {
       "id": "sandbar",
+      "source": {"kind": "github", "label": "GitHub", "url": "https://github.com/SandBar-developer/VIctory-SandBar"},
       "name": "SandBar",
       "comments": [
         "SandBar-developer/VIctory-SandBar (GPL-3.0-or-later; not a GitHub fork, but it carries VIctory-NVIDIA's history up to 2026-11-29 and foxhound's work under it): VIctory-NVIDIA's `victory play`, F1 menu and switches, plus a memory model that places the title's memory in the card's own memory over resizable BAR. Each release is a zip with victory.exe at its root and a .sha256 beside it; the pin below is that file's SHA-256, which is also GitHub's digest of the asset. Asset names carry the version and the commit (VIctory-SandBar-<version>-<commit>.zip), which pin_runners.py and RunnerUpdate follow. Like VIctory-NVIDIA, `play` clears every VICTORY_* it was started with but its paths (play.rs, KEPT), and what its F1 menu saved in victory-settings.txt wins over its own flags, so every choice here is a `--set`, which wins over both (play.rs, settings()).",
@@ -1770,6 +1783,7 @@
     },
     {
       "id": "darner",
+      "source": {"kind": "website", "label": "the community mirror", "url": "https://git.gtahub.st/TrustNo1/Darner"},
       "name": "Darner",
       "comments": [
         "Darner: VIctory-NVIDIA under its new name, from the same author, since the GitHub repository went under a DMCA block (HTTP 451, 2026-12-01). The same program renamed: darner.exe, DARNER_* switches (VICTORY_* ones still read), its home in DARNER_HOME.",
@@ -2027,6 +2041,7 @@
     },
     {
       "id": "victory-lite",
+      "source": {"kind": "github", "label": "GitHub", "url": "https://github.com/vix0e0e/VIctory-LITE"},
       "name": "LITE 4 GB",
       "comments": [
         "the pin is main's head, 7b26ecb (2026-12-01; checked 2026-12-07), five commits past v5.3's f702b80: a fix for Rust before 1.98, a wave32 water fix in the shader translator, VICTORY_SKIP_PIPELINES honoured before a pipeline is built, retuned 4 GB/8 GB defaults (the environment below follows Play-4GB-VRAM.cmd) and an experimental VICTORY_WC_BAR switch, not offered. Cargo.toml and Cargo.lock are unchanged.",

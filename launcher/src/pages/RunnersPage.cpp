@@ -204,11 +204,22 @@ public:
             fg->addWidget(value, r, 1);
             return caption;
         };
-        // filled by refresh(): the pin, and the newest release when the check knows one
+        // where it comes from ("From GitHub", "From Fluxer", "From Discord"), a link to its page there when it has one;
+        // then, filled by refresh(), its repository, the pin, and the newest release when the check knows one
+        auto* source = new QWidget;
+        auto* sh = new QHBoxLayout(source);
+        sh->setContentsMargins(0, 0, 0, 0);
+        sh->setSpacing(12);
+        if (!spec.isLocal() && !spec.fromLabel().isEmpty()) {
+            QWidget* from = RunnerUi::sourceLink(spec, spec.fromLabel());
+            from->setObjectName(QStringLiteral("runnerFrom-") + spec.id);
+            sh->addWidget(from, 0, Qt::AlignVCenter);
+        }
         m_repo = new Label({}, Label::Style::Mono, Theme::Role::Text2);
         m_repo->setObjectName(QStringLiteral("runnerSource-") + spec.id);
         m_repo->setWordWrap(true);
-        fact(QStringLiteral("Source"), m_repo);
+        sh->addWidget(m_repo, 1, Qt::AlignVCenter);
+        fact(QStringLiteral("Source"), source);
         // filled by refresh(): the mirror the installed copy came from, when its own forge did not serve it
         m_mirror = new Label({}, Label::Style::Mono, Theme::Role::Text2);
         m_mirror->setObjectName(QStringLiteral("runnerMirror-") + spec.id);
@@ -515,7 +526,7 @@ public:
         const bool newerRelease = known.kind == RunnerUpdate::Kind::Release && !m_spec.custom && !known.tag.isEmpty()
                                   && RunnerUpdate::isNewerTag(known.tag, m_spec.pinnedVersion());
         m_repo->setText(RunnerUi::repoLine(m_spec, newerRelease ? known.tag : QString()));
-        m_repo->setToolTip(m_spec.isLocal() ? QString() : m_spec.repo.isEmpty() ? m_spec.downloadUrl() : m_spec.repoUrl());
+        m_repo->setToolTip(m_spec.isLocal() ? QString() : m_spec.repo.isEmpty() ? m_spec.source.url : m_spec.repoUrl());
         const bool fromMirror = !st.installedVersion.isEmpty() && !st.installedFrom.isEmpty()
                                 && st.installedFrom.compare(m_spec.sourceLabel(), Qt::CaseInsensitive) != 0;
         m_mirror->setText(fromMirror ? QStringLiteral("%1 \u00B7 installed from this mirror").arg(st.installedFrom) : QString());
@@ -568,7 +579,7 @@ public:
         m_remove->setEnabled(busy.isEmpty());
         m_remove->setToolTip(busy.isEmpty() ? QStringLiteral("Removes it from XSEmu Launcher only; its files stay on disk.") : busy);
         m_executable->setVisible(m_spec.custom && (st.state == S::Installed || st.state == S::UpdateAvailable));
-        m_versions->setVisible(!m_spec.custom && !st.installedVersion.isEmpty()
+        m_versions->setVisible(!m_spec.custom && RunnerUpdate::canAsk(m_spec) && !st.installedVersion.isEmpty()
                                && (st.state == S::Installed || st.state == S::UpdateAvailable || leftOver));
         m_versions->setEnabled(st.state != S::Installing);
         m_rollback->setVisible(!st.previousVersion.isEmpty()
@@ -752,7 +763,8 @@ RunnersPage::RunnersPage(Services& services, QWidget* parent)
     // cached, and each card offers what is newer than the copy it has.
     auto* check = new Button(QStringLiteral("Check for updates"), Button::Variant::Secondary, Button::Size::Small, QStringLiteral("refresh"));
     check->setObjectName(QStringLiteral("checkRunnerUpdates"));
-    check->setToolTip(QStringLiteral("Asks each installed runner's GitHub repository for its newest release or commit. Nothing is installed without a click."));
+    check->setToolTip(QStringLiteral("Asks each installed runner's own repository, on GitHub or the forge it is on, for its newest release or commit. "
+                                     "A runner shared on Fluxer, Discord or a website gets its new versions with the runner list. Nothing is installed without a click."));
     page.header->addAction(check);
     auto* gpu = new Card(Card::Kind::Surface, Metrics::RadiusLg);
     gpu->setObjectName(QStringLiteral("detectedGpu"));
@@ -904,7 +916,7 @@ RunnersPage::RunnersPage(Services& services, QWidget* parent)
             checked->setText(ago.isEmpty() ? QStringLiteral("Couldn't check runner updates")
                                            : QStringLiteral("Couldn't check runner updates \u00B7 last check %1").arg(ago));
         } else if (checking) {
-            checked->setText(QStringLiteral("Asking GitHub for the newest runner releases and commits..."));
+            checked->setText(QStringLiteral("Asking the runners' repositories for their newest releases and commits..."));
         } else if (at.isValid()) {
             const QString ago = Format::ago(at);
             checked->setText(ago == QLatin1String("Just now") ? QStringLiteral("Runner updates checked just now")

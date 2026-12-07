@@ -12,6 +12,10 @@ schema cannot say:
     beside the {tag} folders lists its versions): otherwise nothing (the launcher's update check,
     scripts/pin_runners.py) can look for a newer release of it,
   * a mirror is not the runner's own repository, and no mirror is listed twice,
+  * its source says where people get it: "github" exactly when its repo is on GitHub (no forge), with
+    the label GitHub and a url on that repository; "fluxer" with the label Fluxer, "discord" with the label Discord; and no source label
+    or url names XSEmu's download mirror (the R2 bucket, or any host the runner's files are downloaded
+    from other than its forge): a file XSEmu hosts is named by where it was shared,
   * brokenVersions never names the pin (the launcher would refuse to run the version it installs), and
     is not set on a replaced runner (it has no update to offer),
   * a "linux" block pins releaseTag, assetName and assetSha256 together or not at all, only for a
@@ -36,12 +40,16 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import runner_catalog
+from wording_sweep import DOWNLOAD_MIRROR_HOST
 
 # What WineLauncher sets for the runner's own prefix and run; the catalog never overrides them.
 WINE_OWN_VARIABLES = {"WINEPREFIX", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "PROTONPATH", "GAMEID",
                       "XSEMU_TREE"}
+# the label a source of each kind is shown with; a website's is its own name
+SOURCE_LABELS = {"github": "GitHub", "fluxer": "Fluxer", "discord": "Discord"}
 
 
 def as_list(value) -> list:
@@ -53,6 +61,39 @@ def is_inside(path: str) -> bool:
     if not path or path[0] in "/\\" or (len(path) > 1 and path[1] == ":"):
         return False
     return ".." not in path.replace("\\", "/").split("/")
+
+
+def host(url: str) -> str:
+    return (urlsplit(url.replace("{tag}", "t")).hostname or "").lower() if url.startswith("https://") else ""
+
+
+def source_problems(runner: dict) -> list[str]:
+    """What is wrong with where a runner says it comes from (its "source"); a wrong type is the schema's."""
+    source = runner.get("source")
+    if not isinstance(source, dict):
+        return []
+    text = lambda value: value if isinstance(value, str) else ""  # noqa: E731
+    runner_id, repo, forge = runner.get("id"), text(runner.get("repo")), text(runner.get("forge"))
+    kind, label, url = text(source.get("kind")), text(source.get("label")), text(source.get("url"))
+    out = []
+    on_github = bool(repo) and not forge
+    if kind and (kind == "github") != on_github:
+        out.append(f"{runner_id}: source.kind is {kind!r}, but " + ("its repo is on GitHub, so it comes from GitHub" if on_github
+                                                                     else "only a runner whose repo is on GitHub (no forge) comes from GitHub"))
+    if kind in SOURCE_LABELS and label != SOURCE_LABELS[kind]:
+        out.append(f"{runner_id}: source.label of a {kind} source is {SOURCE_LABELS[kind]!r}")
+    page = f"https://github.com/{repo}".lower()
+    if kind == "github" and on_github and url and url.lower().rstrip("/") != page and not url.lower().startswith(page + "/"):
+        out.append(f"{runner_id}: source.url {url!r} is not a page of its repository {page}")
+    # where its files are downloaded from other than its forge: XSEmu's own copies, never what people are shown
+    linux = runner.get("linux") if isinstance(runner.get("linux"), dict) else {}
+    mirrors = [m for m in as_list(runner.get("mirrors")) if isinstance(m, dict)]
+    downloads = {host(text(u)) for u in [runner.get("assetUrl"), linux.get("assetUrl")] + [m.get("assetUrl") for m in mirrors]}
+    downloads -= {"", "github.com", host(forge)}
+    for field, value in (("label", label), ("url", url)):
+        if DOWNLOAD_MIRROR_HOST.search(value) or any(h in value.lower() for h in downloads):
+            out.append(f"{runner_id}: source.{field} names the download mirror its file is kept on; name where it was shared")
+    return out
 
 
 def problems(path: Path, validator) -> list[str]:
@@ -105,6 +146,7 @@ def problems(path: Path, validator) -> list[str]:
         if runner.get("install") == "release" and not runner.get("repo") and not replaced_by and "{tag}" not in as_text(runner.get("assetUrl")):
             out.append(f"{runner_id}: a release runner that is not replaced must name a repo or an assetUrl holding {{tag}}, "
                        "or nothing can look for a newer release")
+        out += source_problems(runner)
         listed = lambda value: [item for item in as_list(value) if isinstance(item, dict)]  # noqa: E731
         passing = [(o.get("key"), as_list(o.get("arguments")) + as_list(o.get("offArguments"))) for o in listed(runner.get("options"))]
         passing += [(s.get("key"), as_list(s.get("arguments"))) for s in listed(runner.get("settings"))]
