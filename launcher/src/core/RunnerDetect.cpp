@@ -260,9 +260,14 @@ RunnerDetect::Places RunnerDetect::Places::linuxPc(const QProcessEnvironment& en
         p.shallow << clean(QDir(home).filePath(QLatin1String(name)));
     p.shallow << clean(data);
     // what ~/.local/share holds that is never a runner install: the Steam client's games and caches,
-    // the bin, Flatpak's apps, and the launcher's own data (its runners and prefixes are known already)
+    // the bin, Flatpak's apps, and the launcher's own data but its prefixes, which a player may unpack a
+    // runner or a game into
     p.skip << clean(QDir(data).filePath(QStringLiteral("Trash"))) << clean(QDir(data).filePath(QStringLiteral("flatpak")))
-           << clean(QDir(data).filePath(QStringLiteral("containers"))) << clean(launcherData);
+           << clean(QDir(data).filePath(QStringLiteral("containers")));
+    for (const QFileInfo& own : QDir(launcherData).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+        if (own.fileName() != QLatin1String("prefixes"))
+            p.skip << clean(own.filePath());
+    }
     QStringList candidates;
     for (const QFileInfo& dir : QDir(QDir(launcherData).filePath(QStringLiteral("prefixes"))).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
         candidates << QDir(dir.filePath()).filePath(QStringLiteral("pfx"));
