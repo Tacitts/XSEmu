@@ -2,6 +2,7 @@
 #include "SettingsKit.h"
 
 #include "app/Services.h"
+#include "core/HardwareInfo.h"
 #include "core/Paths.h"
 #include "core/WineLauncher.h"
 #include "widgets/Button.h"
@@ -33,8 +34,22 @@ QWidget* SettingsSections::linuxCompat(Services& s)
 
     auto* proton = SettingsKit::dropdown({}, {}, 220);
     QObject::connect(proton, &QComboBox::activated, sec.page, [&s, proton] { s.settings.setLinuxProton(proton->currentData().toString()); });
+    auto* protonChoose = new Button(QStringLiteral("Choose folder..."), Button::Variant::Secondary, Button::Size::Small);
+    QObject::connect(protonChoose, &QAbstractButton::clicked, sec.page, [&s, page = sec.page] {
+        const QString dir = QFileDialog::getExistingDirectory(page->window(), QStringLiteral("Choose a Proton folder (the one holding its proton script)"), QDir::homePath());
+        if (!dir.isEmpty())
+            s.settings.setLinuxProton(dir);
+    });
+    auto* protonBox = new QWidget;
+    auto* protonRow = new QHBoxLayout(protonBox);
+    protonRow->setContentsMargins(0, 0, 0, 0);
+    protonRow->setSpacing(8);
+    protonRow->addWidget(proton);
+    protonRow->addWidget(protonChoose);
     sec.row(QStringLiteral("Proton build"),
-            QStringLiteral("Automatic picks Proton - Experimental on NVIDIA, and the newest GE-Proton (11-16 or later) or proton-cachyos on AMD."), proton);
+            QStringLiteral("Automatic picks Proton - Experimental on NVIDIA, and the newest GE-Proton (11-16 or later) or proton-cachyos on AMD. "
+                           "Choose folder... names a build installed anywhere else."),
+            protonBox);
 
     // a program row: the program in use, Choose... to name another, Reset to find it on PATH again
     const auto programRow = [&sec](const QString& label, const QString& help, PathField** field, Button** choose, Button** reset) {
@@ -124,6 +139,7 @@ QWidget* SettingsSections::linuxCompat(Services& s)
         if (key.startsWith(QLatin1String("linux/")))
             sync();
     });
+    QObject::connect(&s.hardware, &HardwareMonitor::changed, sec.page, sync);
     sec.add(new InfoNote(QStringLiteral("On Linux a game opens in a window of its own, with the game bar beside it. A runner's card says how well it is known to work there.")), 20);
     sec.finish();
     return sec.page;

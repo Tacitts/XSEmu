@@ -65,6 +65,13 @@ class TestWineLauncher : public QObject {
     QProcessEnvironment environment(const QString& home, bool umu = true, bool wine = true) const
     {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        // what a developer's shell may export would change what wrap passes on
+        for (const QString& name : env.keys()) {
+            if (name.startsWith(QLatin1String("PROTON")) || name.startsWith(QLatin1String("WINE")) || name.startsWith(QLatin1String("STEAM_"))
+                || name.startsWith(QLatin1String("PRESSURE_VESSEL")) || name.startsWith(QLatin1String("VKD3D")) || name.startsWith(QLatin1String("DXVK"))
+                || name == QLatin1String("AMD_VULKAN_ICD") || name == QLatin1String("GAMEID"))
+                env.remove(name);
+        }
         const QString bin = QDir(home).filePath(QStringLiteral("bin"));
         QDir().mkpath(bin);
         if (umu)
@@ -73,7 +80,7 @@ class TestWineLauncher : public QObject {
             QFile::link(QStringLiteral(XSEMU_FAKE_WINE_TOOL), bin + QStringLiteral("/wine"));
         QFile::link(QStringLiteral(XSEMU_FAKE_WINE_TOOL), bin + QStringLiteral("/winetricks"));
         // the real shell tools the script uses, and nothing else from the system
-        for (const char* tool : {"sh", "cat", "mkdir", "printf", "cut", "cp", "rm", "mktemp", "dirname", "curl", "sha256sum"}) {
+        for (const char* tool : {"sh", "cat", "mkdir", "printf", "cut", "cp", "mv", "rm", "mktemp", "dirname", "curl", "sha256sum"}) {
             const QString real = QStandardPaths::findExecutable(QLatin1String(tool));
             if (!real.isEmpty())
                 QFile::link(real, bin + QLatin1Char('/') + QLatin1String(tool));
@@ -362,6 +369,8 @@ private slots:
                                         QStringLiteral("windows/system32/a.dll"), {}}};
         found.winetricks.clear();
         found.cabextract.clear();
+        found.curl = QStringLiteral("/fixture/curl");
+        found.sha256sum = QStringLiteral("/fixture/sha256sum");
         QCOMPARE(missingSetupTools(spec, home.filePath(QStringLiteral("p")), choice, found), (QStringList{QStringLiteral("winetricks"), QStringLiteral("cabextract")}));
     }
 
@@ -395,6 +404,24 @@ private slots:
         p.killTree();
         QVERIFY(p.waitForFinished(5000));
         QTRY_VERIFY_WITH_TIMEOUT(!alive(daemon), 5000);
+    }
+
+    // Stop during a prefix's first setup: the shell runs its step (a download, winetricks) as a
+    // foreground child and dies on SIGTERM without passing it on, so the whole tree is asked to end.
+    void terminatingTheTreeEndsTheSetupStepsToo()
+    {
+        ProcessTree p;
+        p.setProcessChannelMode(QProcess::MergedChannels);
+        p.startTree(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), QStringLiteral("sleep 60 & echo step $!; wait")});
+        QVERIFY(p.waitForStarted());
+        QString out;
+        QTRY_VERIFY_WITH_TIMEOUT((out += QString::fromUtf8(p.readAll())).contains(QStringLiteral("step ")), 10000);
+        const qint64 step = out.section(QStringLiteral("step "), 1).section(QLatin1Char('\n'), 0, 0).toLongLong();
+        QVERIFY2(step > 0, qPrintable(out));
+        QTRY_VERIFY_WITH_TIMEOUT(p.pids().contains(step), 5000);
+        p.terminateTree();
+        QVERIFY(p.waitForFinished(5000));
+        QTRY_VERIFY_WITH_TIMEOUT(!alive(step), 5000);
     }
 
     void aWindowsPathInArgvIsSplit()

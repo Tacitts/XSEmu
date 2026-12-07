@@ -408,7 +408,7 @@ QString setupScript(const Choice& choice, const RunnerSpec& spec, const QString&
             s << QStringLiteral("    src=\"$t/download\"");
         }
         s << QStringLiteral("    [ $r -eq 0 ] && { printf '%s  %s\\n' %1 \"$src\" | sha256sum -c --status; r=$?; }").arg(f.sha256);
-        s << QStringLiteral("    [ $r -eq 0 ] && { mkdir -p \"$(dirname \"$f\")\" && { [ ! -f \"$f\" ] || cp -f \"$f\" \"$f.xsemu-replaced\"; } && cp -f \"$src\" \"$f\"; r=$?; }");
+        s << QStringLiteral("    [ $r -eq 0 ] && { mkdir -p \"$(dirname \"$f\")\" && { [ ! -f \"$f\" ] || cp -f \"$f\" \"$f.xsemu-replaced\"; } && cp -f \"$src\" \"$f.xsemu-new\" && mv -f \"$f.xsemu-new\" \"$f\"; r=$?; rm -f \"$f.xsemu-new\"; }");
         s << QStringLiteral("    rm -rf \"$t\"");
         s << QStringLiteral("    if [ $r -ne 0 ]; then ok=0; echo %1; fi")
                  .arg(q(QStringLiteral("Warning: %1 could not be put in the prefix (download, unpack or SHA-256 check failed); the next run tries again.").arg(name)));

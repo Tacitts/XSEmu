@@ -131,6 +131,18 @@ void ProcessTree::killTree()
 #endif
 }
 
+void ProcessTree::terminateTree()
+{
+#ifdef Q_OS_WIN
+    terminate();
+#else
+    for (const qint64 member : pids()) {
+        if (member != QCoreApplication::applicationPid())
+            ::kill(static_cast<pid_t>(member), SIGTERM);
+    }
+#endif
+}
+
 QList<qint64> ProcessTree::pids() const
 {
     QList<qint64> out;
