@@ -48,6 +48,8 @@ how the tests run `fake-xsemu` and how a Core in development is tried.
 
 ## core/ — the XSEmu Core
 
+**Discontinued (2026-12-07) and unmaintained:** its code stays here, and nothing new is built on it.
+
 A general Xbox Series X|S → Windows translation layer: the title's x64 code runs natively, and the
 Core supplies the console's OS, memory, graphics, audio, input and storage on Windows and D3D12.
 No title-specific code, ever. [docs/core/ARCHITECTURE.md](docs/core/ARCHITECTURE.md) is the design;

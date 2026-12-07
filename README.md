@@ -13,6 +13,8 @@
 
 </div>
 
+> **XSEmu Core is discontinued.** Development stopped on 7 December 2026 for lack of funding; the project is run by a student and funded only by donations. The last build rendered the in-game scene for the first time. XSEmu Launcher remains in active development, with support for multiple cores, per-core mod support, save transfer between cores and detection of existing installs.
+
 XSEmu Launcher is the desktop app. Add your game folders, browse your library, and pick which
 runner plays each game. The launcher installs community runners on request, each pinned to a
 release or commit and checked against its SHA-256, shows which ones offer a shader pre-cache, moves
@@ -29,8 +31,8 @@ held to the same SHA-256 or commit.
 
 </details>
 
-**XSEmu Core** is being rebuilt from scratch as a general Xbox Series → Windows translation layer.
-Until it lands, no Core ships and every game runs with a runner. The earlier Cores (the XCL-based one
+**XSEmu Core** was being rebuilt from scratch as a general Xbox Series → Windows translation layer;
+it is discontinued (see the notice above). No Core ships and every game runs with a runner. The earlier Cores (the XCL-based one
 in `crates/` and the VIctory-NVIDIA import in `core/`) were removed on 2026-12-02; git history keeps
 them (`987651c` is the last commit with both).
 
@@ -76,7 +78,7 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 | Path | Contents |
 |---|---|
 | [`launcher/`](launcher/) | XSEmu Launcher, the Qt desktop app: library, runners, saves, settings, updates. |
-| `core/` | Reserved for the new XSEmu Core (being rebuilt from scratch). |
+| `core/` | The discontinued XSEmu Core's code, unmaintained. |
 | [`docs/`](docs/) | The launcher protocol and the save formats. |
 | [`scripts/`](scripts/) | Release packaging, runner pinning, the PR check. |
 | [`tools/sgdb-proxy/`](tools/sgdb-proxy/) | The SteamGridDB proxy the launcher's cover art goes through. |
