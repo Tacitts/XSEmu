@@ -94,6 +94,7 @@ add_library(xsemu_core STATIC
     src/core/ProgressParsers.cpp src/core/ProgressParsers.h
     src/core/Runner.cpp src/core/Runner.h
     src/core/RunnerCatalog.cpp src/core/RunnerCatalog.h "${XSEMU_RUNNER_CATALOG_CPP}"
+    src/core/RunnerDetect.cpp src/core/RunnerDetect.h
     src/core/RunnerInstall.cpp src/core/RunnerInstall.h
     src/core/RunnerManager.cpp src/core/RunnerManager.h
     src/core/RunnerSetup.cpp src/core/RunnerSetup.h

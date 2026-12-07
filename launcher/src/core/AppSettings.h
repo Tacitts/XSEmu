@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QList>
+#include <QMap>
 #include <QMetaType>
 #include <QObject>
 #include <QSettings>
@@ -85,6 +86,7 @@ public:
         static constexpr const char* RunnersFolder = "runners/folder";
         static constexpr const char* RunnerLocations = "runners/locations";
         static constexpr const char* CustomRunners = "runners/custom";
+        static constexpr const char* FoundSaves = "saves/found";
         static constexpr const char* RunnerOptions = "runners/options";
         static constexpr const char* RunnerSetup = "runners/setup";
         static constexpr const char* CoreSettingsSchema = "core/settingsSchema";
@@ -129,6 +131,10 @@ public:
 
     QStringList gameFolders() const;
     void setGameFolders(const QStringList& folders);
+    // Data folders of runner installs set up before the launcher (RunnerDetect::SaveHome): label ->
+    // folder. The save sync reads them as sources (SaveTransfer::retiredTargets) and never writes them.
+    QMap<QString, QString> foundSaves() const;
+    void addFoundSaves(const QMap<QString, QString>& byLabel);
 
     bool firstLaunchDone() const;
     void setFirstLaunchDone(bool done);

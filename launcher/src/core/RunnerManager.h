@@ -2,6 +2,7 @@
 
 #include "Runner.h"
 #include "RunnerCatalog.h"
+#include "RunnerDetect.h"
 #include "RunnerUpdate.h"
 
 #include <QDateTime>
@@ -10,7 +11,9 @@
 #include <QPointer>
 #include <QSet>
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <map>
 #include <optional>
 
@@ -71,6 +74,11 @@ public:
         bool repairVerified = true;
         // The copy kept from before the last install, for one-click rollback; empty when there is none.
         QString previousVersion;
+        // An install the player set up before the launcher, adopted (adopt()): the folder its program
+        // runs from (empty once the launcher installed its own copy), and the one its saves, settings and
+        // caches stay in. The launcher never deletes either.
+        QString adoptedProgram;
+        QString adoptedHome;
         QDateTime updateCheckedAt;       // the last clean upstream check, for the page's small line
         bool updateCheckFailed = false;  // that check could not ask everyone; said quietly
     };
@@ -160,6 +168,16 @@ public:
     // when there is no install there; the entry then stays as it was.
     bool locate(const QString& id, const QString& folder, QString* error = nullptr);
 
+    // Take an install the player set up before the launcher (RunnerDetect). InPlace registers it as
+    // installed where it is: its program, saves, settings and caches stay in its own folders, which the
+    // launcher never deletes (an uninstall removes only the launcher's records); an update installs the
+    // launcher's own copy and keeps using those saves, settings and caches. Copy copies its program into
+    // runners\<id> and its data\ and cache\ beside it, on a worker thread (State::Installing, step
+    // "Copying"), and leaves the original as it was. Refused with *error while the runner is installed
+    // or busy, or when the install's layout cannot play the catalog's (InPlace). adopted() follows.
+    enum class Adoption { InPlace, Copy };
+    bool adopt(const RunnerDetect::Install& found, Adoption how, QString* error = nullptr);
+
     // The folder that holds the runner's own folder (Paths::runnerLocation).
     QString location(const QString& id) const;
     enum class Relocation { Move, Rebuild };
@@ -206,6 +224,7 @@ signals:
     void relocated(const QString& id, bool ok, const QString& message);
     // An uninstall() ended; error says what is left when files were in use.
     void uninstalled(const QString& id, bool ok, const QString& error);
+    void adopted(const QString& id, bool ok, const QString& error);
     // A removeCustomRunner() ended: the entry is gone from the launcher's settings (ok), or error says
     // why it stayed. Nothing on disk was touched either way.
     void customRunnerRemoved(const QString& id, bool ok, const QString& error);
@@ -291,4 +310,16 @@ private:
     };
     std::optional<Rebuild> m_rebuild;
     QSet<QString> m_removing; // being uninstalled
+    // Paths::setAdoptedRunners from every runner's adopted.json, then changed() for each that moved.
+    void applyAdoptions();
+    bool writeRecord(const QString& id, const QString& version, const QString& source, QString* error);
+    struct Copy {
+        QString id;
+        qint64 done = 0;
+        qint64 total = -1;
+        QDateTime startedAt;
+        QString detail;
+        std::shared_ptr<std::atomic_bool> stop; // cancel() sets it; the copy stops between files
+    };
+    std::optional<Copy> m_copy;
 };

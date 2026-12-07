@@ -1,5 +1,6 @@
 #include "FirstLaunchPage.h"
 
+#include "FoundInstalls.h"
 #include "RunnerUi.h"
 #include "app/Services.h"
 #include "core/Format.h"
@@ -295,6 +296,17 @@ FirstLaunchPage::FirstLaunchPage(Services& services, QWidget* parent)
         refreshRunners();
     });
     connect(&Theme::instance(), &Theme::changed, this, qOverload<>(&QWidget::update));
+    m_existing = new FoundInstalls(m_s);
+    m_existingCard = new Card(Card::Kind::Surface, Metrics::RadiusLg);
+    m_existingCard->setObjectName(QStringLiteral("quickStartFoundInstalls"));
+    m_existingCard->setShadow(false);
+    auto* ev = new QVBoxLayout(m_existingCard);
+    ev->setContentsMargins(14, 12, 14, 12);
+    ev->setSpacing(8);
+    ev->addWidget(new Label(QStringLiteral("Already on this PC"), Label::Style::Caps, Theme::Role::Text3));
+    ev->addWidget(m_existing);
+    m_existingCard->hide();
+    connect(m_existing, &FoundInstalls::changed, this, [this] { m_existingCard->setVisible(m_existing->hasSomething()); });
     setStep(ConsoleStep);
 }
 
@@ -315,6 +327,8 @@ void FirstLaunchPage::setStep(int step)
     m_next->setText(QStringLiteral("Continue"));
     m_next->setEnabled(true);
     refreshFolders();
+    if (m_step >= FoldersStep && !m_existing->scanner().running() && !m_existing->scanner().done())
+        m_existing->scan();
     if (m_step == RunnerStep)
         refreshRunnerGames();
 }
@@ -588,9 +602,15 @@ QWidget* FirstLaunchPage::buildRunners()
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* content = new QWidget;
     content->setObjectName(QStringLiteral("scrollContents"));
-    m_runnerRows = new QVBoxLayout(content);
-    m_runnerRows->setContentsMargins(0, 0, 8, 0);
+    auto* outer = new QVBoxLayout(content);
+    outer->setContentsMargins(0, 0, 8, 0);
+    outer->setSpacing(10);
+    outer->addWidget(m_existingCard);
+    m_runnerRows = new QVBoxLayout;
+    m_runnerRows->setContentsMargins(0, 0, 0, 0);
     m_runnerRows->setSpacing(6);
+    outer->addLayout(m_runnerRows);
+    outer->addStretch(1);
     scroll->setWidget(content);
     c->addWidget(scroll, 1);
     m_runnerPicks = new QButtonGroup(page);

@@ -251,6 +251,54 @@ private slots:
         QVERIFY2(larpBuilds >= 2, "the made-up build and at least one curated larp build");
     }
 
+    // Every runner in the catalog, larp (Community) included, has a save folder in its own runner folder,
+    // and a save played on one reaches every other at Play, in turn around the whole catalog and back,
+    // byte for byte, each replaced slot backed up.
+    void everyCatalogRunnerSyncsAround()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        qputenv("XSEMU_LAUNCHER_DATA", temp.filePath(u"launcher"_s).toUtf8());
+        qputenv("XSEMU_RUNNERS_DIR", temp.filePath(u"runners"_s).toUtf8());
+        AppSettings settings(temp.filePath(u"settings.ini"_s));
+        const QString data = temp.filePath(u"launcher"_s);
+        QList<const RunnerSpec*> runners;
+        for (const RunnerSpec& spec : Runners::curated())
+            runners << &spec;
+        const auto targets = SaveTransfer::targets(kTitle, settings, runners);
+        QCOMPARE(targets.size(), runners.size());
+        QStringList ids;
+        for (const SaveTransfer::Target& t : targets) {
+            ids << t.runner;
+            QVERIFY2(t.format == SaveStore::Format::Victory, qPrintable(t.runner));
+            QVERIFY2(QDir::cleanPath(t.root).startsWith(QDir::cleanPath(Paths::runnerDir(t.runner)) + u'/'), qPrintable(t.root));
+        }
+        QVERIFY(ids.contains(u"larp-community"_s));
+
+        auto played = slot(u"slot_1"_s, "first");
+        QString error;
+        QVERIFY2(SaveStore::write(targets.first().root, SaveStore::Format::Victory, played, &error), qPrintable(error));
+        for (int lap = 0; lap < 2; ++lap) {
+            for (qsizetype i = 1; i <= targets.size(); ++i) {
+                const SaveTransfer::Target& next = targets.at(i % targets.size());
+                QList<SaveTransfer::Target> others = targets;
+                others.removeAt(i % targets.size());
+                const auto plan = SaveSync::plan(kTitle, next, others, data);
+                QVERIFY2(plan.warnings.isEmpty(), qPrintable(plan.warnings.join(u'\n')));
+                QCOMPARE(plan.steps.size(), 1);
+                QCOMPARE(plan.steps.front().kind, SaveSync::Step::Kind::Copy);
+                const auto result = SaveSync::apply(plan, SaveSync::Resolve::Newest, data);
+                QVERIFY2(result.errors.isEmpty(), qPrintable(result.errors.join(u'\n')));
+                QVERIFY2(sameSave(*readSave(next, played.name), played), qPrintable(next.runner));
+                // the runner plays on: a new save there is what the next one gets
+                played = slot(u"slot_1"_s, QByteArray("played on ") + next.runner.toUtf8() + QByteArray::number(lap));
+                QVERIFY2(SaveStore::write(next.root, SaveStore::Format::Victory, played, &error), qPrintable(error));
+            }
+        }
+        for (const SaveTransfer::Target& t : targets)
+            QVERIFY2(!SaveTransfer::backups(t, data).isEmpty(), qPrintable(t.runner));
+    }
+
     // The launcher reads what larp writes (with an unfinished version and an older one beside it) and
     // larp reads what the launcher writes, names that need escaping included.
     void readsAndWritesLarpsLayout()

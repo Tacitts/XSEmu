@@ -35,7 +35,21 @@ Turned off, saves stay where each runner wrote them; transfer, import and export
 | VIctory-SandBar, Darner, VIctory-LITE, and custom VIctory-fork runners | `<runner folder>/data/<title id>/saves/<XUID>/<SCID>` | The container has numbered generations. Each has a manifest naming the blobs and a numbered file for each blob. Transfers preserve the names and bytes, not the source runner's file names. |
 | larp and every build of it (larp (AMD), larp (GIMZZY), larp (Community) and any runner whose catalog entry sets `LARP_DATA_DIR`) | `<LARP_DATA_DIR>/<title id>/saves/<XUID>/<SCID>`; the launcher sets `LARP_DATA_DIR` to `<runner folder>/data` | The same layout as the VIctory family: a folder per container (its name made safe, then `~` and a hash of the exact name), committed versions `v<N>` each holding a `manifest` (length-prefixed name, display name and blob names) and a numbered file per blob. larp's own save module defines it; the GIMZZY build keeps it unchanged. |
 
-A runner's save layout comes from its catalog entry: a declared `VICTORY_DATA_DIR`, `DARNER_DATA_DIR`, `LEONIDA_DATA_DIR` or `LARP_DATA_DIR` names its save root, so a new build of any of them has saves on this page without a launcher change. GIMZZY's own `play.cmd` points `LARP_DATA_DIR` at `%APPDATA%\GimzzyLarp\data` instead; saves made that way come in through **Import saves**: choose `%APPDATA%\GimzzyLarp\data\<title id>`.
+A runner's save layout comes from its catalog entry: a declared `VICTORY_DATA_DIR`, `DARNER_DATA_DIR`, `LEONIDA_DATA_DIR` or `LARP_DATA_DIR` names its save root, so a new build of any of them has saves on this page without a launcher change. GIMZZY's own `play.cmd` points `LARP_DATA_DIR` at `%APPDATA%\GimzzyLarp\data` instead; the launcher finds that folder (see below), and **Import saves** still takes it too: choose `%APPDATA%\GimzzyLarp\data\<title id>`.
+
+### Installs set up before the launcher
+
+**Find existing installs** on the Runners page, and Quick Start's Runner step, look for runners the player set up by hand (`RunnerDetect`): unpacked larp, larp (AMD) and larp (Community) packages, GIMZZY's own install, the VIctory lineage's folders and the runner folders of an earlier XSEmu copy. Each data folder they keep saves in becomes a save folder of its own on this page and in the automatic sync, listed under its folder ("larp (GIMZZY) in …\GimzzyLarp"): a source only, read at Play like the removed Cores' folders, and never written. The folders it looks at:
+
+| Install | Where its saves are |
+| --- | --- |
+| larp, larp (AMD), larp (Community) packages | `data\` in the package folder (`bin\launch.ps1` sets `LARP_DATA_DIR` to it) |
+| GIMZZY's install (`play.cmd`) | `%APPDATA%\GimzzyLarp\data`; its shader cache is the folder `%APPDATA%\GimzzyLarp\cache-dir.txt` names, else `cache\` in the package |
+| The VIctory lineage started by its own scripts | `%LOCALAPPDATA%\victory\data` (Darner: `%LOCALAPPDATA%\darner\data`) |
+| A runner folder of an earlier XSEmu copy | `data\` in that folder |
+| A runner the catalog no longer lists, left in the Runners folder | `data\` in its folder, listed as "<id> (removed)" |
+
+An install used in place (**Use in place**) keeps its saves where they are: they are that runner's own save folder from then on, written by transfers and the sync like any runner's, with the usual backups. **Copy into XSEmu** copies its `data\` into the runner's folder in the launcher's Runners folder, and the original stays a source.
 
 A custom runner is a VIctory-compatible source build, so its profile is a save location like the curated ones: it appears in Saves as a transfer source and destination, and the format conversion is the same. A runner whose environment names no profile folder still has no verified layout and is not offered.
 

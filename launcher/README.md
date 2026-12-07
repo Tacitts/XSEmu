@@ -36,6 +36,23 @@ rebuilt in `core/`. The launcher still speaks its protocol (`docs/launcher-proto
 "XSEmu Core (development)", embedded in the launcher's window. That is how the launcher's tests run
 `fake-xsemu`, and how a Core in development is tried; players never see it.
 
+Runners set up before the launcher are found and taken as they are: **Find existing installs** on the
+Runners page (and Quick Start's Runner step, on its own) looks in Downloads, Desktop, Documents, the
+`Games` folders and the top two levels of each fixed drive, in the background and cancellable, never a
+whole disk; **Scan a folder…** looks deeper in one folder. It knows a runner by its program's name and
+layout, by the marks its package carries (`BUILD.txt`, `XSEMU-PACKAGE.txt`, GIMZZY's `COPYRIGHT-GIMZZY.txt`,
+larp (Community)'s `controls.example.ini`, SandBar's `SOURCE.txt`) and, for its version, by the program's
+SHA-256 against the catalog's `fileSha256` (or `assetSha256` when the asset is the program); a program
+that matches neither is a "Custom version", which is offered the pin as an update. An earlier XSEmu
+copy's runner folder says what it is in its `runner.json`. **Use in place** registers it as installed
+where it is (`<runner folder>\adopted.json` names its folders): it runs with its own saves, settings
+and shader cache, the launcher never moves or deletes its folder (Uninstall removes only the
+launcher's records), and an update installs the launcher's own copy while keeping those saves,
+settings and caches. **Copy into XSEmu** copies the program, its `data\` and its cache into the
+Runners folder and leaves the original alone. Game folders found with them (a `MicrosoftGame.config`,
+or the `game_dir` an `options.ini` or `victory.toml` names) join the library, and their saves join the
+save sync as sources (docs/launcher-saves.md).
+
 Linux (Ubuntu 24.04, development only):
 
 ```sh
@@ -292,7 +309,8 @@ with a `.fixture` suffix. `DevFixtures::materialize` copies them to their real n
   `settings.ini`), so Continue is offered after a restart too.
 - Settings for console model, network, giant-compile cap, overlay, game folders and theme
   (light, dark or system, switched live).
-- First launch guides you through console, network, game folders and runner choice. It recommends
+- First launch guides you through console, network, game folders and runner choice, and shows the
+  runners it found already on the PC with Use in place and Copy into XSEmu. It recommends
   larp on NVIDIA systems and larp (AMD) on AMD systems (the first runner in the catalog for the GPU's
   vendor that the PC can install; a low-VRAM card gets VIctory-LITE). You can choose another runner, install it
   with confirmation, or skip. The choice applies only to the selected game and doesn't start it.

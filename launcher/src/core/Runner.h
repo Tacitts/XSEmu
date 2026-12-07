@@ -63,6 +63,9 @@ struct RunnerSpec {
     QString consoleOnly;
     bool custom = false;
     bool windowsOnly = false; // ships for Windows only
+    // The launcher's own copy in runners\<id>, even while an adopted install runs from its own folder:
+    // what an install or update of an adopted runner writes into.
+    bool launcherCopy = false;
 
     Install install = Install::BuiltIn;
     // ReleaseAsset, and BuildFromSource from a source archive (no commit: a runner with no Git home,
@@ -294,7 +297,14 @@ struct RunnerSpec {
     // log lines, errors and install records that hold one (written by tools or by older launchers).
     static QString forPeople(const QString& text);
     QString dataDir() const;     // runners\<id>: install record, app\, and the runner's own data
-    QString installDir() const;  // runners\<id>\app (release) or runners\<id>\bin (built)
+    // runners\<id>\app (release) or runners\<id>\bin (built); an adopted install's own folder while it
+    // runs from there (Paths::adoptedRunner), unless launcherCopy is set
+    QString installDir() const;
+    // What {runnerDir} names for the runner itself (its data\, cache\ and settings files): dataDir(),
+    // or an adopted install's home, so it keeps the saves, settings and caches it had before.
+    QString homeDir() const;
+    // A catalog value with an adopted install's own shader cache put for {runnerDir}/cache.
+    QString adoptedValue(const QString& value) const;
     QString checkoutDir() const; // runners\<id>\s: the source checkout (short: deep paths break some builds)
     QString targetDir() const;   // runners\<id>\t: CARGO_TARGET_DIR
     // Values for every token, for one game (gameExe may be empty for runner-wide commands).
@@ -342,6 +352,8 @@ namespace Runners {
 // The protocol Core (docs/launcher-protocol.md): in the list only while XSEMU_EMULATOR names its
 // program, for development and the launcher's own tests. Players choose among runners only.
 inline constexpr const char* kProtocolCore = "xsemu";
+// The version an adopted install records when nothing identifies it as one the catalog lists.
+inline constexpr const char* kCustomVersion = "custom";
 
 // The runners of the catalog in use (RunnerCatalog.h), after the protocol Core when it is on. A newer
 // catalog replaces the list; a pointer into an older one stays valid.

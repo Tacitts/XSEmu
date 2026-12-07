@@ -91,6 +91,10 @@ QString SaveTransfer::retiredName(const QString& runner)
         return QStringLiteral("XSEmu Core (removed)");
     if (runner == QLatin1String("xsemu"))
         return QStringLiteral("XSEmu Core legacy (removed)");
+    if (runner.startsWith(QLatin1String("removed:")))
+        return QStringLiteral("%1 (removed)").arg(runner.mid(8));
+    if (runner.startsWith(QLatin1String("found:")))
+        return runner.mid(6);
     return {};
 }
 
@@ -106,6 +110,23 @@ QList<SaveTransfer::Target> SaveTransfer::retiredTargets(const Title& title, con
         const bool known = std::any_of(runners.cbegin(), runners.cend(), [&t](const RunnerSpec* r) { return r && r->id == t.runner; });
         if (!known && QFileInfo(t.root).isDir())
             result.append(t);
+    }
+    const QString profile = QStringLiteral("%1/saves/0009000000000001/%2").arg(title.id, title.scid());
+    // the folders of runners the catalog no longer lists, left in the Runners folder with their saves
+    for (const QFileInfo& dir : QDir(Paths::runnersDir()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
+        const QString id = dir.fileName();
+        const bool known = id.startsWith(QLatin1Char('_')) || id == QLatin1String("xsemu-core") || id == QLatin1String("xsemu")
+            || std::any_of(runners.cbegin(), runners.cend(), [&id](const RunnerSpec* r) { return r && r->id == id; });
+        const QString root = QDir(dir.filePath()).filePath(QStringLiteral("data/") + profile);
+        if (!known && QFileInfo::exists(QDir(dir.filePath()).filePath(QStringLiteral("runner.json"))) && QFileInfo(root).isDir())
+            result.append(Target{QStringLiteral("removed:") + id, root, SaveStore::Format::Victory});
+    }
+    // the homes of installs set up before the launcher (RunnerDetect)
+    const QMap<QString, QString> found = settings.foundSaves();
+    for (auto it = found.cbegin(); it != found.cend(); ++it) {
+        const QString root = QDir(it.value()).filePath(profile);
+        if (QFileInfo(root).isDir())
+            result.append(Target{QStringLiteral("found:") + it.key(), root, SaveStore::Format::Victory});
     }
     return result;
 }

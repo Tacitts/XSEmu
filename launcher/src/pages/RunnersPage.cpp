@@ -1,6 +1,7 @@
 #include "RunnersPage.h"
 
 #include "CustomRunnerDialog.h"
+#include "FoundInstalls.h"
 #include "PageScaffold.h"
 #include "RunnerUi.h"
 #include "app/Services.h"
@@ -738,6 +739,11 @@ RunnersPage::RunnersPage(Services& services, QWidget* parent)
 {
     const PageScaffold page = makePageScaffold(this, QStringLiteral("Runners"));
     page.header->setSubtitle(QStringLiteral("Programs that can run your games"));
+    auto* find = new Button(QStringLiteral("Find existing installs"), Button::Variant::Secondary, Button::Size::Small, QStringLiteral("search"));
+    find->setObjectName(QStringLiteral("findExistingInstalls"));
+    find->setToolTip(QStringLiteral("Looks for runners you set up before XSEmu Launcher, and the games and saves that go with them."));
+    connect(find, &Button::clicked, this, [this] { openFoundInstalls(window(), m_s); });
+    page.header->addAction(find);
     auto* add = new Button(QStringLiteral("Add custom runner"), Button::Variant::Secondary, Button::Size::Small);
     add->setObjectName(QStringLiteral("addCustomRunner"));
     connect(add, &Button::clicked, this, [this] { openCustomRunnerDialog(window(), m_s); });
