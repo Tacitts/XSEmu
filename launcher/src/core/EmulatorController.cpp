@@ -457,7 +457,7 @@ void EmulatorController::stop()
     else if (spec.stop == RunnerSpec::Stop::Kill)
         m_killTimer.setInterval(0);
     else
-        m_process->terminate();
+        m_process->terminateTree();
     m_killTimer.start();
 }
 

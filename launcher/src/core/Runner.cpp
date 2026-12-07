@@ -126,7 +126,7 @@ RunnerSpec RunnerSpec::forLinux() const
         s.recommendAlsoFor.clear();
         s.recommendMaxVramBytes = 0;
     }
-    if (l.support == LinuxSupport::Experimental && !l.note.isEmpty() && !s.disclaimer.startsWith(l.note))
+    if (l.support != LinuxSupport::None && !l.note.isEmpty() && !s.disclaimer.startsWith(l.note))
         s.disclaimer = s.disclaimer.isEmpty() ? l.note : l.note + QLatin1Char(' ') + s.disclaimer;
     return s;
 }
