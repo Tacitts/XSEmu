@@ -16,8 +16,6 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #else
-#include <cerrno>
-#include <csignal>
 #include <unistd.h>
 #endif
 
@@ -167,7 +165,8 @@ Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot,
     const QString linked = linkFiles ? linkedFolder(game) : QString();
     const QString into = plugins.isEmpty() ? QString() : QDir::cleanPath(RunnerSpec::expand(spec.mods.pluginsInto, runnerTokens));
     QJsonObject journal{{QStringLiteral("runner"), spec.id}, {QStringLiteral("linked"), linked}, {QStringLiteral("into"), into},
-                        {QStringLiteral("pid"), QCoreApplication::applicationPid()}};
+                        {QStringLiteral("pid"), QCoreApplication::applicationPid()},
+                        {QStringLiteral("started"), double(processStartedAt(QCoreApplication::applicationPid()))}};
     QJsonArray entries;
     for (const auto& plugin : std::as_const(plugins))
         entries.append(QJsonObject{{QStringLiteral("name"), plugin.first}, {QStringLiteral("original"), QFileInfo::exists(QDir(into).filePath(plugin.first))}});
@@ -247,6 +246,11 @@ bool undo(const QString& modsRoot, const QString& game, QString* error)
     const QString record = journalPath(modsRoot, game);
     if (!QFileInfo::exists(record))
         return true;
+    if (ownerRunning(modsRoot, game)) {
+        if (error)
+            *error = QStringLiteral("another XSEmu Launcher that is still running put them in place.");
+        return false;
+    }
     QFile f(record);
     const QJsonObject o = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
     f.close();
@@ -300,26 +304,33 @@ QStringList undoAll(const QString& modsRoot)
     QStringList left;
     const QDir dir(QDir(modsRoot).filePath(QStringLiteral("applied")));
     for (const QFileInfo& f : dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files)) {
-        if (ownerRunning(modsRoot, f.completeBaseName()) || !undo(modsRoot, f.completeBaseName()))
+        if (!undo(modsRoot, f.completeBaseName()))
             left << f.completeBaseName();
     }
     return left;
 }
 
-bool processRunning(qint64 pid)
+qint64 processStartedAt(qint64 pid)
 {
     if (pid <= 0)
-        return false;
+        return 0;
 #ifdef Q_OS_WIN
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
     if (!h)
-        return GetLastError() == ERROR_ACCESS_DENIED;
+        return 0;
+    FILETIME created{}, exited{}, kernel{}, user{};
     DWORD code = 0;
-    const bool running = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    const bool ok = GetProcessTimes(h, &created, &exited, &kernel, &user) && GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
     CloseHandle(h);
-    return running;
+    return ok ? qint64((quint64(created.dwHighDateTime) << 32) | created.dwLowDateTime) : 0;
 #else
-    return ::kill(pid_t(pid), 0) == 0 || errno == EPERM;
+    // field 22 of /proc/<pid>/stat, after the command name in parentheses: its start in clock ticks
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!stat.open(QIODevice::ReadOnly))
+        return 0;
+    const QByteArray line = stat.readAll();
+    const QList<QByteArray> fields = line.mid(line.lastIndexOf(')') + 2).split(' ');
+    return fields.size() > 19 ? fields.at(19).toLongLong() : 0;
 #endif
 }
 
@@ -328,8 +339,12 @@ bool ownerRunning(const QString& modsRoot, const QString& game)
     QFile f(journalPath(modsRoot, game));
     if (!f.open(QIODevice::ReadOnly))
         return false;
-    const qint64 pid = qint64(QJsonDocument::fromJson(f.readAll()).object().value(QLatin1String("pid")).toDouble());
-    return pid != QCoreApplication::applicationPid() && processRunning(pid);
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    const qint64 pid = qint64(o.value(QLatin1String("pid")).toDouble());
+    const qint64 started = qint64(o.value(QLatin1String("started")).toDouble());
+    // the pid alone may belong to another program by now (a reboot, a crash long ago): it is the
+    // launcher that wrote the record only while the process with that pid started when it did
+    return pid != QCoreApplication::applicationPid() && started != 0 && processStartedAt(pid) == started;
 }
 
 QString appliedFor(const QString& modsRoot, const QString& game)

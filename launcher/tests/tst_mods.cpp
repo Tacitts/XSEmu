@@ -488,13 +488,20 @@ void TestMods::aRunningLaunchersModsAreLeftAlone()
     other.start(QStringLiteral("sleep"), {QStringLiteral("30")});
 #endif
     QVERIFY(other.waitForStarted());
-    QVERIFY(ModDeploy::processRunning(other.processId()));
+    const qint64 started = ModDeploy::processStartedAt(other.processId());
+    QVERIFY(started != 0);
+    QCOMPARE(ModDeploy::processStartedAt(other.processId()), started);
     const QString record = m_mods + QStringLiteral("/applied/") + game.titleId() + QStringLiteral(".json");
     QFile f(record);
     QVERIFY(f.open(QIODevice::ReadOnly));
     QJsonObject journal = QJsonDocument::fromJson(f.readAll()).object();
     f.close();
+    // the same pid with another start time is a program that reused it, not the launcher
     journal.insert(QStringLiteral("pid"), double(other.processId()));
+    journal.insert(QStringLiteral("started"), double(started + 1));
+    write(record, QJsonDocument(journal).toJson());
+    QVERIFY(!ModDeploy::ownerRunning(m_mods, game.titleId()));
+    journal.insert(QStringLiteral("started"), double(started));
     write(record, QJsonDocument(journal).toJson());
 
     QVERIFY(ModDeploy::ownerRunning(m_mods, game.titleId()));
@@ -503,6 +510,8 @@ void TestMods::aRunningLaunchersModsAreLeftAlone()
     const ModDeploy::Applied refused = ModDeploy::apply(spec, ModDeploy::plan(lib, game.titleId()), m_mods, game, spec.tokens(game.folder, {}, {}, {}, 0));
     QVERIFY(!refused.ok());
     QVERIFY2(refused.error.contains(QStringLiteral("Another XSEmu Launcher")), qPrintable(refused.error));
+    QVERIFY(QFileInfo::exists(first.gameFolder));
+    QVERIFY(!ModDeploy::undo(m_mods, game.titleId(), &error)); // never under a running launcher's game
     QVERIFY(QFileInfo::exists(first.gameFolder));
 
     other.kill();

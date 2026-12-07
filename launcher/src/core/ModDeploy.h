@@ -63,15 +63,18 @@ Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot,
               const QList<QPair<QString, QString>>& runnerTokens);
 
 // Undoes what a run put in place for the game (nothing to undo: true). On false the record stays for
-// the next try, and error says what could not be put back.
+// the next try, and error says what could not be put back; it never touches what another launcher
+// that is still running put in place (ownerRunning).
 bool undo(const QString& modsRoot, const QString& game, QString* error = nullptr);
 // undo() for every game a run left something for, except what a launcher still running put in place
 // (its game may be playing from it); the games it left.
 QStringList undoAll(const QString& modsRoot);
-// The launcher that put the game's mods in place is another process that is still running.
+// The launcher that put the game's mods in place is another process that is still running: the record's
+// pid runs and started when the record says (a pid reused by another program does not count).
 bool ownerRunning(const QString& modsRoot, const QString& game);
-// Whether a process runs (OpenProcess on Windows, kill(pid, 0) elsewhere).
-bool processRunning(qint64 pid);
+// When a running process started, as an opaque number (GetProcessTimes on Windows, /proc/<pid>/stat
+// elsewhere); 0 when it is not running or cannot be read.
+qint64 processStartedAt(qint64 pid);
 // The runner the game's mods are in place for, while they are; empty when none are.
 QString appliedFor(const QString& modsRoot, const QString& game);
 
