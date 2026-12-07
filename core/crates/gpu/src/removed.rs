@@ -26,10 +26,15 @@ pub fn enable_dred() -> Result<(), String> {
         settings.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         settings.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     }
-    if let Ok(settings) = settings.cast::<ID3D12DeviceRemovedExtendedDataSettings1>() {
-        // SAFETY: as above.
-        unsafe { settings.SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON) };
-        MARKS.store(true, Ordering::Relaxed);
+    match settings.cast::<ID3D12DeviceRemovedExtendedDataSettings1>() {
+        Ok(settings) => {
+            // SAFETY: as above.
+            unsafe { settings.SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON) };
+            MARKS.store(true, Ordering::Relaxed);
+        }
+        Err(e) => {
+            eprintln!("xsemu-core: gpu.dred: this system's D3D12 keeps no markers beside the breadcrumbs ({e}); a removal names no call")
+        }
     }
     Ok(())
 }
@@ -78,8 +83,12 @@ fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
     unsafe {
         let nodes = match dred.cast::<ID3D12DeviceRemovedExtendedData1>().and_then(|d| d.GetAutoBreadcrumbsOutput1()) {
             Ok(crumbs) => nodes1(crumbs.pHeadAutoBreadcrumbNode),
-            Err(_) => dred.GetAutoBreadcrumbsOutput().map(|c| nodes(c.pHeadAutoBreadcrumbNode)).unwrap_or_default(),
+            Err(e) => {
+                out.push(format!("dred: the breadcrumbs come without their markers ({e})"));
+                dred.GetAutoBreadcrumbsOutput().map(|c| nodes(c.pHeadAutoBreadcrumbNode)).unwrap_or_default()
+            }
         };
+        let marked: usize = nodes.iter().map(|n| n.marks.len()).sum();
         for n in &nodes {
             let done = n.done;
             if done >= n.count {
@@ -90,8 +99,11 @@ fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
             } else {
                 op_name(n.ops[(done % HISTORY) as usize])
             };
-            let mark =
-                n.marks.iter().rfind(|(at, _)| *at <= done).map(|(at, text)| format!(", after marker {at}: {text}")).unwrap_or_default();
+            let mark = n
+                .marks
+                .iter()
+                .rfind(|(at, _)| *at <= done)
+                .map_or_else(|| unmarked(&n.marks, marked, marks()), |(at, text)| format!(", after marker {at}: {text}"));
             out.push(format!("dred: queue {}, list {}: {done} of {} commands done, stopped at {stopped}{mark}", n.queue, n.list, n.count));
         }
         if out.is_empty() {
@@ -180,6 +192,16 @@ unsafe fn nodes1(mut n: *const D3D12_AUTO_BREADCRUMB_NODE1) -> Vec<Node> {
     out
 }
 
+/// Why an unfinished list's line names no call: none of its `marks` comes before where it stopped (the first one's
+/// index given), or it has none, with the `marked` markers of every list and whether calls were marked at all (`on`).
+fn unmarked(marks: &[(u32, String)], marked: usize, on: bool) -> String {
+    match marks.first() {
+        Some((at, _)) => format!(", before its first marker (at {at})"),
+        None if !on => ", no calls marked (gpu.dred's markers were off)".into(),
+        None => format!(", no marker on this list ({marked} on all lists)"),
+    }
+}
+
 fn op_name(op: D3D12_AUTO_BREADCRUMB_OP) -> String {
     let name = match op {
         D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED => "DrawInstanced",
@@ -220,6 +242,14 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{text}");
         assert!(text.contains("SKIPPED") || text.contains("the host device was removed"), "{text}");
+    }
+
+    /// A stopped list with no marker before its stop says why its line names no call.
+    #[test]
+    fn a_list_without_a_marker_before_its_stop_says_why() {
+        assert_eq!(unmarked(&[(200, "ExecuteIndirect".into())], 3, true), ", before its first marker (at 200)");
+        assert_eq!(unmarked(&[], 0, false), ", no calls marked (gpu.dred's markers were off)");
+        assert_eq!(unmarked(&[], 7, true), ", no marker on this list (7 on all lists)");
     }
 
     #[test]
