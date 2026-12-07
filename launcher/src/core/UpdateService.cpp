@@ -209,7 +209,7 @@ UpdateService::UpdateService(AppSettings& settings, ProcessGate& gate, QObject* 
 #ifdef Q_OS_LINUX
     if (const QString appImage = qEnvironmentVariable("APPIMAGE"); !appImage.isEmpty()) {
         setAppImage(appImage);
-        removeTree(stagingDir()); // this launcher started, so the previous one an update kept is done with
+        QFile::remove(join(stagingDir(), QStringLiteral("previous.AppImage"))); // this launcher started: the one an update kept is done with
     }
 #endif
     m_fetch = [version = launcherVersion()](const QUrl& url, QString* error, int timeoutMs) {
@@ -647,7 +647,8 @@ void UpdateService::replaceAppImage(const QString& asset, const ReleasePart& rel
     QFile::remove(previous);
     std::error_code linkError;
     std::filesystem::create_hard_link(std::filesystem::path(m_appImage.toStdWString()), std::filesystem::path(previous.toStdWString()), linkError);
-    if (linkError) {
+    // a file system without hard links (FAT, exFAT, some network mounts) gets a copy instead
+    if (linkError && !QFile::copy(m_appImage, previous)) {
         fail(QStringLiteral("Could not keep a copy of %1 to fall back on: %2; nothing was replaced.").arg(m_appImage, QString::fromStdString(linkError.message())));
         return;
     }
