@@ -15,8 +15,10 @@ schema cannot say:
   * brokenVersions never names the pin (the launcher would refuse to run the version it installs), and
     is not set on a replaced runner (it has no update to offer),
   * a "linux" block pins releaseTag, assetName and assetSha256 together or not at all, only for a
-    release runner; says why in a note unless the runner is supported there; is recommended only when
-    supported; and skips only setup steps the runner has,
+    release runner, with a repo, a mirror's repo or an assetUrl to download it from; says why in a note unless the
+    runner is supported there; is recommended only when supported; keeps its executable, fileSha256
+    paths and prefix files inside their folders; leaves the variables the launcher sets for the
+    prefix (WINEPREFIX, STEAM_COMPAT_DATA_PATH, ...) alone; and skips only setup steps the runner has,
   * a switch that passes "--" (what follows is the game's) is the last to pass arguments: the launcher
     passes each switch's arguments in order and then each setting's, so any that came later would
     reach the game,
@@ -36,6 +38,21 @@ import sys
 from pathlib import Path
 
 import runner_catalog
+
+# What WineLauncher sets for the runner's own prefix and run; the catalog never overrides them.
+WINE_OWN_VARIABLES = {"WINEPREFIX", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "PROTONPATH", "GAMEID",
+                      "XSEMU_TREE"}
+
+
+def as_list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def is_inside(path: str) -> bool:
+    """A relative path that stays inside its folder, as the launcher's isInside() takes it."""
+    if not path or path[0] in "/\\" or (len(path) > 1 and path[1] == ":"):
+        return False
+    return ".." not in path.replace("\\", "/").split("/")
 
 
 def problems(path: Path, validator) -> list[str]:
@@ -88,7 +105,6 @@ def problems(path: Path, validator) -> list[str]:
         if runner.get("install") == "release" and not runner.get("repo") and not replaced_by and "{tag}" not in as_text(runner.get("assetUrl")):
             out.append(f"{runner_id}: a release runner that is not replaced must name a repo or an assetUrl holding {{tag}}, "
                        "or nothing can look for a newer release")
-        as_list = lambda value: value if isinstance(value, list) else []  # noqa: E731
         listed = lambda value: [item for item in as_list(value) if isinstance(item, dict)]  # noqa: E731
         passing = [(o.get("key"), as_list(o.get("arguments")) + as_list(o.get("offArguments"))) for o in listed(runner.get("options"))]
         passing += [(s.get("key"), as_list(s.get("arguments"))) for s in listed(runner.get("settings"))]
@@ -115,10 +131,29 @@ def problems(path: Path, validator) -> list[str]:
             out.append(f"{runner_id}: linux needs a note saying why it is {support}")
         if support != "supported" and linux.get("recommendFor"):
             out.append(f"{runner_id}: linux recommends a runner that is not supported there")
+        mirrored = any(isinstance(m, dict) and m.get("repo") for m in as_list(runner.get("mirrors")))
+        if pinned and not linux.get("assetUrl") and not runner.get("repo") and not mirrored:
+            out.append(f"{runner_id}: linux pins an asset with no repo or assetUrl to download it from")
+        executable = linux.get("executable")
+        if isinstance(executable, str) and not is_inside(executable):
+            out.append(f"{runner_id}: linux.executable {executable!r} is outside the install")
+        file_sha = linux.get("fileSha256") if isinstance(linux.get("fileSha256"), dict) else {}
+        for path in file_sha:
+            if not is_inside(path):
+                out.append(f"{runner_id}: linux.fileSha256 names {path!r}, which is outside the asset")
         wine = linux.get("wine") if isinstance(linux.get("wine"), dict) else {}
-        steps = {s.get("key") for s in runner.get("setup", []) if isinstance(s, dict)}
-        for key in wine.get("skipSetup", []) if isinstance(wine.get("skipSetup"), list) else []:
-            if key not in steps:
+        for item in as_list(wine.get("prefixFiles")):
+            to = item.get("to") if isinstance(item, dict) else None
+            if isinstance(to, str) and not (is_inside(to) and "{" not in to and ":" not in to):
+                out.append(f"{runner_id}: linux.wine.prefixFiles names {to!r}, which is not under the prefix's drive_c")
+        for field in ("environment", "nvidiaEnvironment", "amdEnvironment"):
+            for entry in as_list(wine.get(field)):
+                name = entry.split("=", 1)[0] if isinstance(entry, str) else None
+                if name in WINE_OWN_VARIABLES:
+                    out.append(f"{runner_id}: linux.wine.{field} sets {name}, which the launcher sets for the runner's prefix")
+        steps = {s.get("key") for s in as_list(runner.get("setup")) if isinstance(s, dict) and isinstance(s.get("key"), str)}
+        for key in as_list(wine.get("skipSetup")):
+            if isinstance(key, str) and key not in steps:
                 out.append(f"{runner_id}: linux skips the setup step {key!r}, which it does not have")
 
     for runner in runners:

@@ -116,8 +116,9 @@ starts `wineserver`, which detaches into a session of its own. On Linux `Process
 and counts as the tree the first process, every process with that tag and all their descendants
 (`ProcessTree::treeMembers`, read from `/proc`). So memory, the game window search
 (`_NET_WM_PID`; pressure-vessel shares the host's pid namespace) and Stop see all of it. Stop asks
-the game window to close, waits the runner's grace time, then kills every process in the tree,
-wineserver included. The running-emulator scan reads a Wine process's Windows-style `argv[0]`
+the game window to close (before there is one, it sends SIGTERM to every process in the tree, so a
+prefix's first setup ends with its winetricks and downloads), waits the runner's grace time, then
+kills every process in the tree, wineserver included. The running-emulator scan reads a Wine process's Windows-style `argv[0]`
 (`Z:\...\name.exe`) by its last path part.
 
 ## Release and updates

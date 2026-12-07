@@ -958,6 +958,7 @@ void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
     QVERIFY(onLinux.setup.isEmpty()); // the NVIDIA driver profile means nothing under Proton
     QVERIFY(onLinux.recommendedFor(RunnerSpec::Vendor::Nvidia) && onLinux.recommendedFor(RunnerSpec::Vendor::Amd));
     QVERIFY(onLinux.isPinned());
+    QVERIFY(onLinux.disclaimer.startsWith(community.linuxBuild.note)); // what its players report, on its card too
     const RunnerSpec twice = onLinux.forLinux();
     QCOMPARE(twice.assetName, onLinux.assetName);
     QCOMPARE(twice.disclaimer, onLinux.disclaimer);
@@ -993,8 +994,18 @@ void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
     QJsonObject verb = releaseRunner(QStringLiteral("verb"));
     verb.insert(QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("supported")},
                                                      {QStringLiteral("wine"), QJsonObject{{QStringLiteral("winetricks"), QJsonArray{QStringLiteral("a b")}}}}});
-    const RunnerCatalog bad = RunnerCatalog::parse(document({half, eager, quiet, verb, releaseRunner(QStringLiteral("fine"))}));
-    QCOMPARE(bad.skippedIds, (QStringList{QStringLiteral("half"), QStringLiteral("eager"), QStringLiteral("quiet"), QStringLiteral("verb")}));
+    // one that sets the runner's own prefix, or pins a Linux asset nothing can download, too
+    QJsonObject prefix = releaseRunner(QStringLiteral("prefix"));
+    prefix.insert(QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("supported")},
+                                                       {QStringLiteral("wine"), QJsonObject{{QStringLiteral("amdEnvironment"), QJsonArray{QStringLiteral("WINEPREFIX=/tmp/p")}}}}});
+    QJsonObject sourceless = releaseRunner(QStringLiteral("sourceless"));
+    sourceless.remove(QStringLiteral("repo"));
+    sourceless.insert(QStringLiteral("assetUrl"), QStringLiteral("https://example.invalid/{tag}/sourceless.zip"));
+    sourceless.insert(QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("supported")}, {QStringLiteral("releaseTag"), QStringLiteral("v1")},
+                                                           {QStringLiteral("assetName"), QStringLiteral("l.zip")}, {QStringLiteral("assetSha256"), QString(64, QLatin1Char('b'))}});
+    const RunnerCatalog bad = RunnerCatalog::parse(document({half, eager, quiet, verb, prefix, sourceless, releaseRunner(QStringLiteral("fine"))}));
+    QCOMPARE(bad.skippedIds, (QStringList{QStringLiteral("half"), QStringLiteral("eager"), QStringLiteral("quiet"), QStringLiteral("verb"), QStringLiteral("prefix"),
+                                          QStringLiteral("sourceless")}));
     QCOMPARE(bad.runners.size(), 1);
 }
 

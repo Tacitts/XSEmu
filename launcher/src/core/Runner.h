@@ -334,8 +334,8 @@ struct RunnerSpec {
     QString notHereReason() const;
     // The spec as Linux uses it (the catalog applies it there): linuxBuild's pin in place of the Windows
     // one (mirrors then serve it from their forge's release, not an assetUrl of the Windows asset),
-    // the setup steps it skips taken out, the recommendation's vendors its own, and an experimental
-    // runner's note put first in its disclaimer. Applying it twice changes nothing more.
+    // the setup steps it skips taken out, the recommendation's vendors its own, and
+    // the Linux note (experimental or supported) put first in its disclaimer. Applying it twice changes nothing more.
     RunnerSpec forLinux() const;
     bool isBrokenVersion(const QString& version) const { return !version.isEmpty() && brokenVersions.contains(version, Qt::CaseInsensitive); }
     QString repoUrl() const;     // the repository's web page: https://github.com/<repo>, or <forge>/<repo>
