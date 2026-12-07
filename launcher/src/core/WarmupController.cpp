@@ -481,7 +481,11 @@ void WarmupController::startRunnerStep()
             onRunnerStepFinished(-1, static_cast<int>(QProcess::NormalExit));
             return;
         }
-        const WineLauncher::Wrapped w = WineLauncher::wrap(wine.choice, *m_spec, wine.prefix, program, arguments, environment, wine.gpuVendorId,
+        // the runner is a Windows program: every path it is given is on Wine's Z: drive
+        const WineLauncher::RunnerCall call = WineLauncher::windowsCall(*m_spec, tokens, step.argsFor(m_progress.full),
+                                                                        m_settings.runnerOptions(m_spec->id, m_game.titleId()),
+                                                                        m_settings.gameOverrides(m_game.titleId()));
+        const WineLauncher::Wrapped w = WineLauncher::wrap(wine.choice, *m_spec, wine.prefix, program, call.arguments, call.environment, wine.gpuVendorId,
                                                            WineLauncher::sharedFolders(*m_spec, m_game.folder), tokens, wine.found);
         environment = w.environment;
         start = w.program;

@@ -421,6 +421,62 @@ QString setupScript(const Choice& choice, const RunnerSpec& spec, const QString&
     return s.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
+QString windowsPath(const QString& hostPath)
+{
+    if (hostPath.isEmpty())
+        return {};
+    QString clean = QDir::cleanPath(QDir::fromNativeSeparators(hostPath));
+    if (!clean.startsWith(QLatin1Char('/')))
+        clean = QDir::cleanPath(QDir::current().absoluteFilePath(clean));
+    return QStringLiteral("Z:") + clean.replace(QLatin1Char('/'), QLatin1Char('\\'));
+}
+
+QList<QPair<QString, QString>> windowsTokens(const QList<QPair<QString, QString>>& tokens)
+{
+    static const QStringList paths{QStringLiteral("gameDir"), QStringLiteral("gameExe"), QStringLiteral("gameExeDir"),
+                                   QStringLiteral("runnerDir"), QStringLiteral("installDir"), QStringLiteral("cacheDir")};
+    QList<QPair<QString, QString>> out = tokens;
+    for (auto& [name, value] : out) {
+        if (paths.contains(name))
+            value = windowsPath(value);
+    }
+    return out;
+}
+
+QString windowsValue(const QString& value)
+{
+    if (!value.startsWith(QLatin1String("Z:\\")))
+        return value;
+    QString out = value;
+    return out.replace(QLatin1Char('/'), QLatin1Char('\\'));
+}
+
+RunnerCall windowsCall(const RunnerSpec& spec, const QList<QPair<QString, QString>>& hostTokens, const QStringList& argumentTemplate,
+                       const QHash<QString, bool>& choices, const QVariantMap& overrides)
+{
+    spec.processEnvironment(hostTokens, choices, true, overrides); // the folders, on the host side
+    const QList<QPair<QString, QString>> tokens = windowsTokens(hostTokens);
+    RunnerCall call;
+    call.environment = spec.processEnvironment(tokens, choices, false, overrides);
+    for (const QString& name : call.environment.keys()) {
+        const QString value = call.environment.value(name);
+        if (const QString w = windowsValue(value); w != value)
+            call.environment.insert(name, w);
+    }
+    for (const QString& arg : RunnerSpec::expand(argumentTemplate, tokens))
+        call.arguments << windowsValue(arg);
+    return call;
+}
+
+RunnerCall windowsCall(const RunnerSpec& spec, const QList<QPair<QString, QString>>& hostTokens, const QHash<QString, bool>& choices,
+                       const QVariantMap& overrides)
+{
+    RunnerCall call = windowsCall(spec, hostTokens, {}, choices, overrides);
+    for (const QString& arg : spec.runArguments(windowsTokens(hostTokens), choices, overrides))
+        call.arguments << windowsValue(arg);
+    return call;
+}
+
 Prefs prefs(const AppSettings& settings)
 {
     return Prefs{toolFromKey(settings.linuxTool()), settings.linuxUmuRun(), settings.linuxProton(), settings.linuxWine()};

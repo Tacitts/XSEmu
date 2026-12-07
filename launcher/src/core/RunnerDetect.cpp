@@ -1,6 +1,7 @@
 #include "RunnerDetect.h"
 
 #include "Paths.h"
+#include "WineLauncher.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -99,12 +100,23 @@ bool isDir(const QString& path) { return !path.isEmpty() && QFileInfo(path).isDi
 void placeHome(Install& found, const Places& places)
 {
     found.home = found.folder;
-    const QString victory = places.localAppData.isEmpty() ? QString() : QDir(places.localAppData).filePath(QStringLiteral("victory"));
-    if (found.runnerId == QLatin1String("larp-gimzzy")) {
+    // an install inside a Wine prefix keeps its home in that prefix's AppData, as on Windows
+    const std::optional<Places::Prefix> prefix = places.prefixOf(found.folder);
+    const QString appData = prefix ? prefix->appData : places.appData;
+    const QString localAppData = prefix ? prefix->localAppData : places.localAppData;
+    const QString victory = localAppData.isEmpty() ? QString() : QDir(localAppData).filePath(QStringLiteral("victory"));
+    if (found.runnerId.startsWith(QLatin1String("larp")) && found.runnerId != QLatin1String("larp-gimzzy") && isDir(QDir(found.folder).filePath(QStringLiteral("linux")))
+        && !places.larpLinuxHome.isEmpty() && isDir(QDir(places.larpLinuxHome).filePath(QStringLiteral("data")))) {
+        // a Linux package run by its own linux/run.sh: LARP_DATA_DIR is <LARP_LINUX_DATA>/data and
+        // LARP_CACHE_DIR is LARP_LINUX_CACHE
+        found.home = places.larpLinuxHome;
+        if (isDir(places.larpLinuxCache) && pathKey(places.larpLinuxCache) != pathKey(QDir(found.home).filePath(QStringLiteral("cache"))))
+            found.cache = clean(places.larpLinuxCache);
+    } else if (found.runnerId == QLatin1String("larp-gimzzy")) {
         // bin\launch.ps1: LARP_DATA_DIR is %APPDATA%\GimzzyLarp\data (data\ beside the package is copied
         // there at its first start); the shader cache is the folder %APPDATA%\GimzzyLarp\cache-dir.txt
         // names, or cache\ in the package ("default", or not asked yet)
-        const QString gimzzy = places.appData.isEmpty() ? QString() : QDir(places.appData).filePath(QStringLiteral("GimzzyLarp"));
+        const QString gimzzy = appData.isEmpty() ? QString() : QDir(appData).filePath(QStringLiteral("GimzzyLarp"));
         if (isDir(QDir(gimzzy).filePath(QStringLiteral("data"))))
             found.home = gimzzy;
         QString cache = QDir(found.folder).filePath(QStringLiteral("cache"));
@@ -115,7 +127,7 @@ void placeHome(Install& found, const Places& places)
             found.cache = clean(cache);
     } else if (found.runnerId == QLatin1String("darner")) {
         // DARNER_HOME's default; its first start moves %LOCALAPPDATA%\victory there
-        const QString darner = places.localAppData.isEmpty() ? QString() : QDir(places.localAppData).filePath(QStringLiteral("darner"));
+        const QString darner = localAppData.isEmpty() ? QString() : QDir(localAppData).filePath(QStringLiteral("darner"));
         found.home = isDir(darner) ? darner : isDir(victory) ? victory : found.folder;
     } else if (found.runnerId == QLatin1String("sandbar") || found.runnerId == QLatin1String("victory-lite")) {
         // VICTORY_HOME's default, which every VIctory build shares
@@ -219,8 +231,88 @@ RunnerDetect::Places RunnerDetect::Places::thisPc()
     p.appData = clean(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation));
     p.localAppData = clean(Paths::localAppDataDir());
 #endif
+#ifdef Q_OS_LINUX
+    const Places here = linuxPc(QProcessEnvironment::systemEnvironment(), Paths::launcherDataDir());
+    for (const QString& dir : here.shallow) {
+        if (!p.shallow.contains(dir))
+            p.shallow << dir;
+    }
+    p.skip << here.skip;
+    p.prefixes = here.prefixes;
+    p.larpLinuxHome = here.larpLinuxHome;
+    p.larpLinuxCache = here.larpLinuxCache;
+#endif
     p.skip << Paths::runnersDir();
     return p;
+}
+
+RunnerDetect::Places RunnerDetect::Places::linuxPc(const QProcessEnvironment& env, const QString& launcherData)
+{
+    Places p;
+    const QString home = env.value(QStringLiteral("HOME"), QDir::homePath());
+    QString data = env.value(QStringLiteral("XDG_DATA_HOME"));
+    if (data.isEmpty())
+        data = home + QStringLiteral("/.local/share");
+    QString cache = env.value(QStringLiteral("XDG_CACHE_HOME"));
+    if (cache.isEmpty())
+        cache = home + QStringLiteral("/.cache");
+    for (const char* name : {"Games", "Downloads", "Desktop", "Documents"})
+        p.shallow << clean(QDir(home).filePath(QLatin1String(name)));
+    p.shallow << clean(data);
+    // what ~/.local/share holds that is never a runner install: the Steam client's games and caches,
+    // the bin, Flatpak's apps, and the launcher's own data (its runners and prefixes are known already)
+    p.skip << clean(QDir(data).filePath(QStringLiteral("Trash"))) << clean(QDir(data).filePath(QStringLiteral("flatpak")))
+           << clean(QDir(data).filePath(QStringLiteral("containers"))) << clean(launcherData);
+    QStringList candidates;
+    for (const QFileInfo& dir : QDir(QDir(launcherData).filePath(QStringLiteral("prefixes"))).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+        candidates << QDir(dir.filePath()).filePath(QStringLiteral("pfx"));
+    for (const QString& root : WineLauncher::steamRoots(env)) {
+        QStringList libraries{root};
+        for (const char* vdf : {"/steamapps/libraryfolders.vdf", "/config/libraryfolders.vdf"}) {
+            QFile f(root + QLatin1String(vdf));
+            if (f.open(QIODevice::ReadOnly))
+                libraries << WineLauncher::libraryFolders(QString::fromUtf8(f.readAll()));
+        }
+        for (const QString& library : std::as_const(libraries)) {
+            for (const char* sub : {"common", "shadercache", "downloading", "temp", "workshop"})
+                p.skip << clean(QDir(library).filePath(QStringLiteral("steamapps/") + QLatin1String(sub)));
+            for (const QFileInfo& app : QDir(QDir(library).filePath(QStringLiteral("steamapps/compatdata"))).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+                candidates << QDir(app.filePath()).filePath(QStringLiteral("pfx"));
+        }
+    }
+    candidates << QDir(home).filePath(QStringLiteral(".wine")) << QDir(data).filePath(QStringLiteral("larp/pfx/pfx"));
+    QStringList seen;
+    const QString user = env.value(QStringLiteral("USER"));
+    for (const QString& candidate : std::as_const(candidates)) {
+        const QString driveC = QDir(candidate).filePath(QStringLiteral("drive_c"));
+        const QString real = QFileInfo(driveC).canonicalFilePath();
+        if (real.isEmpty() || seen.contains(real))
+            continue;
+        seen << real;
+        QString users = QDir(driveC).filePath(QStringLiteral("users/steamuser"));
+        if (!isDir(users) && !user.isEmpty())
+            users = QDir(driveC).filePath(QStringLiteral("users/") + user);
+        p.prefixes << Prefix{clean(driveC), clean(QDir(users).filePath(QStringLiteral("AppData/Roaming"))), clean(QDir(users).filePath(QStringLiteral("AppData/Local")))};
+        for (const char* name : {"Downloads", "Desktop", "Documents"}) {
+            const QString dir = QDir(users).filePath(QLatin1String(name));
+            if (isDir(dir))
+                p.shallow << clean(dir);
+        }
+        if (isDir(QDir(driveC).filePath(QStringLiteral("Games"))))
+            p.shallow << clean(QDir(driveC).filePath(QStringLiteral("Games")));
+    }
+    p.larpLinuxHome = clean(QDir(data).filePath(QStringLiteral("larp")));
+    p.larpLinuxCache = clean(QDir(cache).filePath(QStringLiteral("larp")));
+    return p;
+}
+
+std::optional<RunnerDetect::Places::Prefix> RunnerDetect::Places::prefixOf(const QString& path) const
+{
+    for (const Prefix& prefix : prefixes) {
+        if (inside(path, prefix.driveC))
+            return prefix;
+    }
+    return std::nullopt;
 }
 
 RunnerDetect::Places RunnerDetect::Places::folder(const QString& dir)
@@ -418,6 +510,17 @@ RunnerDetect::Result RunnerDetect::scan(const Places& places, const QList<const 
             addSaves(r, seenSaves, QStringLiteral("A runner's saves in %1").arg(QDir::toNativeSeparators(home)), QDir(home).filePath(QStringLiteral("data")));
         }
     }
+    // the same homes inside each Wine prefix, and larp's own Linux home
+    for (const Places::Prefix& prefix : places.prefixes) {
+        addSaves(r, seenSaves, QStringLiteral("larp (GIMZZY) in %1").arg(QDir(prefix.appData).filePath(QStringLiteral("GimzzyLarp"))),
+                 QDir(prefix.appData).filePath(QStringLiteral("GimzzyLarp/data")));
+        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner")}) {
+            const QString home = QDir(prefix.localAppData).filePath(folder);
+            addSaves(r, seenSaves, QStringLiteral("A runner's saves in %1").arg(home), QDir(home).filePath(QStringLiteral("data")));
+        }
+    }
+    if (!places.larpLinuxHome.isEmpty())
+        addSaves(r, seenSaves, QStringLiteral("larp's Linux saves in %1").arg(places.larpLinuxHome), QDir(places.larpLinuxHome).filePath(QStringLiteral("data")));
     return r;
 }
 

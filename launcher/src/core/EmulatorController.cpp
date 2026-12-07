@@ -358,7 +358,9 @@ bool EmulatorController::startRunner(const RunnerSpec& spec, const Game& game, Q
             return false;
         }
         note(QStringLiteral("%1 runs through %2, in the prefix %3.").arg(spec.name, wine.choice.why, wine.prefix));
-        const WineLauncher::Wrapped w = WineLauncher::wrap(wine.choice, spec, wine.prefix, program, arguments, environment, wine.gpuVendorId,
+        // the runner is a Windows program: every path it is given is on Wine's Z: drive
+        const WineLauncher::RunnerCall call = WineLauncher::windowsCall(spec, tokens, choices, overrides);
+        const WineLauncher::Wrapped w = WineLauncher::wrap(wine.choice, spec, wine.prefix, program, call.arguments, call.environment, wine.gpuVendorId,
                                                            WineLauncher::sharedFolders(spec, folder), tokens, wine.found);
         environment = w.environment;
         start = w.program;

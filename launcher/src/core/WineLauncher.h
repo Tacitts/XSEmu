@@ -114,6 +114,27 @@ Wrapped wrap(const Choice& choice, const RunnerSpec& spec, const QString& prefix
 // The script wrap runs: the prefix's setup unless it is stamped with this recipe, then exec. Setup
 // steps say what they do as they go, and a failure ends it with an "Error: ..." line and exit code 1.
 QString setupScript(const Choice& choice, const RunnerSpec& spec, const QString& prefix, const Found& found);
+// A host path as a Windows program under Wine sees it, on the Z: drive Wine maps to /:
+// "/home/p/Games/x" is "Z:\home\p\Games\x". Empty stays empty.
+QString windowsPath(const QString& hostPath);
+// The runner's tokens for a Windows program: each path token ({gameDir} {gameExe} {gameExeDir}
+// {runnerDir} {installDir} {cacheDir}) as windowsPath, the rest as they are.
+QList<QPair<QString, QString>> windowsTokens(const QList<QPair<QString, QString>>& tokens);
+// A value that holds a Z:\ path with forward slashes in it (a catalog value such as "{runnerDir}/cache"
+// filled in), with backslashes; any other value as it is.
+QString windowsValue(const QString& value);
+// The runner's own arguments and environment for a Wine run: what processEnvironment and runArguments
+// give with windowsTokens, each value through windowsValue. The folders its *_DIR variables name are
+// made on the host side (processEnvironment with the host tokens), as on Windows.
+struct RunnerCall {
+    QStringList arguments;
+    QProcessEnvironment environment;
+};
+RunnerCall windowsCall(const RunnerSpec& spec, const QList<QPair<QString, QString>>& hostTokens, const QStringList& argumentTemplate,
+                       const QHash<QString, bool>& choices, const QVariantMap& overrides);
+RunnerCall windowsCall(const RunnerSpec& spec, const QList<QPair<QString, QString>>& hostTokens, const QHash<QString, bool>& choices,
+                       const QVariantMap& overrides);
+
 // One argument for sh, in single quotes.
 QString shellQuote(const QString& s);
 

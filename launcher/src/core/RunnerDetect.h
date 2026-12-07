@@ -4,6 +4,7 @@
 
 #include <QList>
 #include <QObject>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 
@@ -28,7 +29,27 @@ struct Places {
     QString appData;      // %APPDATA%: GIMZZY's home
     QString localAppData; // %LOCALAPPDATA%: the VIctory lineage's homes, older XSEmu runner folders
     QStringList skip;     // never entered: the launcher's own runner folders
+    // Linux: a Wine prefix whose drive_c may hold a runner install. An install inside one keeps its
+    // home in that prefix's AppData, the way it would on Windows.
+    struct Prefix {
+        QString driveC;
+        QString appData;      // drive_c/users/<user>/AppData/Roaming
+        QString localAppData; // drive_c/users/<user>/AppData/Local
+    };
+    QList<Prefix> prefixes;
+    // Linux: where larp's own linux/ scripts keep its data (LARP_LINUX_DATA: data/ and pfx/ inside)
+    // and its cache (LARP_LINUX_CACHE): ~/.local/share/larp and ~/.cache/larp by default.
+    QString larpLinuxHome;
+    QString larpLinuxCache;
     static Places thisPc();
+    // The Linux part of thisPc() under this home (HOME, XDG_DATA_HOME, XDG_CACHE_HOME from env): the
+    // shallow folders (~/Games, Downloads, Desktop, Documents, ~/.local/share without Steam's and the
+    // launcher's own folders), every Wine prefix (the launcher's own, each Steam install's
+    // compatdata, ~/.wine, larp's) and larp's Linux homes. Also what a prefix's Downloads, Desktop,
+    // Documents and drive_c/Games hold is walked.
+    static Places linuxPc(const QProcessEnvironment& env, const QString& launcherData);
+    // The prefix whose drive_c holds path, if any.
+    std::optional<Prefix> prefixOf(const QString& path) const;
     // One folder the player picked ("Scan a folder…"), walked deeper, with the homes of thisPc().
     static Places folder(const QString& dir);
 };
