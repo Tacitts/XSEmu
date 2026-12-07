@@ -335,8 +335,10 @@ void SavesPage::render(const QList<Inventory>& inventory)
             add(label);
         };
         const bool retired = !m_s.runners.spec(target.runner) && !SaveTransfer::retiredName(target.runner).isEmpty();
-        if (retired)
-            note(QStringLiteral("This launcher no longer runs this Core. Its saves stay where they are; transfer them to a runner to keep playing."), Theme::Role::Text2);
+        if (retired && target.runner.startsWith(QLatin1String("found:")))
+            note(QStringLiteral("Saves of an install set up before XSEmu Launcher. They stay where they are; the save sync reads them when a game starts, and you can transfer them to a runner."), Theme::Role::Text2);
+        else if (retired)
+            note(QStringLiteral("This launcher no longer runs this runner. Its saves stay where they are; transfer them to a runner to keep playing."), Theme::Role::Text2);
         if (!target.format)
             note(QStringLiteral("Saves and transfers for %1 aren’t verified for this runner yet.").arg(game.isEmpty() ? QStringLiteral("this game") : game), Theme::Role::Text2);
         else if (count == 0 && runner.warning.isEmpty())

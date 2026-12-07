@@ -1262,6 +1262,8 @@ void TestRunners::sandbarInstallsFromItsZip()
         QVERIFY(!QFileInfo::exists(QDir(spec.installDir()).filePath(spec.executable)));
     }
     spec.assetSha256 = sha256(zip);
+    // and its program is pinned too (fileSha256): the fixture's
+    spec.fileSha256 = {{QStringLiteral("victory.exe"), sha256(QDir(tree).filePath(QStringLiteral("victory.exe")))}};
     RunnerInstall installer(spec);
     QSignalSpy done(&installer, &RunnerInstall::finished);
     installer.start();

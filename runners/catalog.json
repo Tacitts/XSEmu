@@ -32,6 +32,7 @@
       "releaseTag": "2026.12.06",
       "assetName": "larp-win64-xsemu.zip",
       "assetSha256": "dcfed94aba667edfffb4e4a16c6c44e496c873b5b5a624f5023a059c882f002a",
+      "fileSha256": {"bin/larp.exe": "5e7dc06039d280d756e567c26a16515bd67c6a2a6606e8e9d70c2cfaea081a57"},
       "assetUrl": "https://pub-da8e4edb40894fb6b3e26e9cdffb1688.r2.dev/larp/{tag}/larp-win64-xsemu.zip",
       "executable": "bin/larp.exe",
       "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
@@ -250,6 +251,7 @@
       "releaseTag": "v2026.12.06-amd-4.5.1",
       "assetName": "larp-amd-fix-4.5.1.zip",
       "assetSha256": "4e53c149008976c042e50523ddd2226dab8c53d5c9bbee5860608b21efe314fe",
+      "fileSha256": {"bin/larp.exe": "09f1ae5ad4a386220bff1f63d5ab7361912b561a05165b561e23d414a45e3294"},
       "executable": "bin/larp.exe",
       "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
       "environment": [
@@ -597,6 +599,7 @@
       "releaseTag": "2.0.0",
       "assetName": "Gimzzy-Larp_3-xsemu.zip",
       "assetSha256": "f6e193807f80ee8258f9d4eb8dbd04817b40103fdc181c99114f9844c7aefab7",
+      "fileSha256": {"Gimzzy-Larp1/bin/larp.exe": "820636e6c90c786baf01a77cb4f4850ca3dfce5ee8a2c98ed2f4914c1e2c9c06"},
       "assetUrl": "https://pub-da8e4edb40894fb6b3e26e9cdffb1688.r2.dev/gimzzy/{tag}/Gimzzy-Larp_3-xsemu.zip",
       "executable": "Gimzzy-Larp1/bin/larp.exe",
       "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
@@ -1007,6 +1010,7 @@
       "releaseTag": "v1.2.3",
       "assetName": "larp-v1.2.3-windows-FULL.zip",
       "assetSha256": "fe327978f17801c4fb8e0afb344db21d95fe9382c462578db70c8adf6fd37449",
+      "fileSha256": {"Larp/bin/larp.exe": "7f8b3a5d0e84d1d990cdd184ba95ffa207a73ffe53c0cfc7f81663567c301607"},
       "executable": "Larp/bin/larp.exe",
       "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
       "environment": [
@@ -1334,6 +1338,7 @@
       "releaseTag": "v0.3.2",
       "assetName": "VIctory-SandBar-0.3.2-5f53e6a5.zip",
       "assetSha256": "76890d0eb222a66d6009bbd5d734d3868288b7a1884db4296ee80220c7e73cfd",
+      "fileSha256": {"victory.exe": "a67bf01d8ec4daca0fed08e56b3132bee421ad262f29954564139283025a45a6"},
       "executable": "victory.exe",
       "launchArgs": [
         "play",

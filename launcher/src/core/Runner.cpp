@@ -182,7 +182,29 @@ QString RunnerSpec::sourceLabel() const
 QString RunnerSpec::dataDir() const { return Paths::runnerDir(id); }
 QString RunnerSpec::installDir() const
 {
+    if (!launcherCopy) {
+        if (const auto adopted = Paths::adoptedRunner(id); adopted && !adopted->program.isEmpty())
+            return adopted->program;
+    }
     return QDir(dataDir()).filePath(install == Install::BuildFromSource ? QStringLiteral("bin") : QStringLiteral("app"));
+}
+
+QString RunnerSpec::homeDir() const
+{
+    const auto adopted = Paths::adoptedRunner(id);
+    return adopted && !adopted->home.isEmpty() ? adopted->home : dataDir();
+}
+
+QString RunnerSpec::adoptedValue(const QString& value) const
+{
+    const auto adopted = Paths::adoptedRunner(id);
+    if (!adopted || adopted->cache.isEmpty())
+        return value;
+    for (const QString& prefix : {QStringLiteral("{runnerDir}/cache"), QStringLiteral("{runnerDir}\\cache")}) {
+        if (value == prefix || value.startsWith(prefix + QLatin1Char('/')) || value.startsWith(prefix + QLatin1Char('\\')))
+            return QDir::toNativeSeparators(adopted->cache) + value.mid(prefix.size());
+    }
+    return value;
 }
 
 QString RunnerSpec::checkoutDir() const { return QDir(dataDir()).filePath(QStringLiteral("s")); }
@@ -200,7 +222,7 @@ QList<QPair<QString, QString>> RunnerSpec::tokens(const QString& gameDir, const 
             {QStringLiteral("consoleType"), deviceType == QLatin1String("anaconda") ? QStringLiteral("anaconda") : QStringLiteral("lockhart")},
             {QStringLiteral("consoleModel"), deviceType == QLatin1String("anaconda") ? QStringLiteral("series_x") : QStringLiteral("series_s")},
             {QStringLiteral("seriesS"), deviceType == QLatin1String("anaconda") ? QString() : QStringLiteral("--series-s")},
-            {QStringLiteral("runnerDir"), native(dataDir())},
+            {QStringLiteral("runnerDir"), native(homeDir())},
             {QStringLiteral("installDir"), native(installDir())},
             {QStringLiteral("cacheDir"), native(resolvedCacheDir())},
             {QStringLiteral("jobs"), QString::number(qMax(1, QThread::idealThreadCount()))},
@@ -211,7 +233,7 @@ QString RunnerSpec::resolvedCacheDir() const
 {
     if (cacheDir.isEmpty())
         return {};
-    const QString d = QDir::cleanPath(expand(cacheDir, {{QStringLiteral("runnerDir"), dataDir()}, {QStringLiteral("installDir"), installDir()}}));
+    const QString d = QDir::cleanPath(QDir::fromNativeSeparators(expand(adoptedValue(cacheDir), {{QStringLiteral("runnerDir"), homeDir()}, {QStringLiteral("installDir"), installDir()}})));
     return QDir::isAbsolutePath(d) ? d : QDir(Paths::localAppDataDir()).filePath(d);
 }
 
@@ -287,7 +309,7 @@ QProcessEnvironment RunnerSpec::processEnvironment(const QList<QPair<QString, QS
                    || this->name.contains(QLatin1String("victory"), Qt::CaseInsensitive)
                    || repo.contains(QLatin1String("victory"), Qt::CaseInsensitive) || id.startsWith(QLatin1String("victory"));
     for (const auto& [name, value] : all) {
-        const QString v = expand(value, values);
+        const QString v = expand(adoptedValue(value), values);
         env.insert(name, v);
         if (prepareDirectories && !v.isEmpty() && name.endsWith(QLatin1String("_DIR")))
             QDir().mkpath(v);
@@ -317,7 +339,7 @@ QString RunnerSpec::renamedSettings(const QString& text, const QString& oldPrefi
 QString RunnerSpec::writeConfig(const QList<QPair<QString, QString>>& values) const
 {
     for (const SettingsCarry& carry : carrySettings) {
-        const QString to = QDir(dataDir()).filePath(carry.toFile);
+        const QString to = QDir(homeDir()).filePath(carry.toFile);
         const QString from = QDir(Paths::runnerDir(carry.fromRunner)).filePath(carry.fromFile);
         if (QFileInfo::exists(to) || !QFileInfo::exists(from))
             continue;
@@ -338,7 +360,7 @@ QString RunnerSpec::writeConfig(const QList<QPair<QString, QString>>& values) co
     };
     QString text = QStringLiteral("# Written by XSEmu Launcher before every run and pre-cache of %1; changes here are replaced.\n[paths]\n").arg(name);
     for (const ConfigPath& p : configPaths) {
-        const QString value = expand(p.value, values);
+        const QString value = expand(adoptedValue(p.value), values);
         if (value.isEmpty())
             continue;
         const QString path = QDir::toNativeSeparators(QDir::cleanPath(value));
@@ -346,7 +368,7 @@ QString RunnerSpec::writeConfig(const QList<QPair<QString, QString>>& values) co
             return QStringLiteral("XSEmu Launcher could not create %1.").arg(path);
         text += p.key + QStringLiteral(" = ") + quoted(path) + QLatin1Char('\n');
     }
-    const QString file = QDir::cleanPath(expand(configFile, values));
+    const QString file = QDir::cleanPath(QDir::fromNativeSeparators(expand(adoptedValue(configFile), values)));
     QDir().mkpath(QFileInfo(file).absolutePath());
     QSaveFile f(file);
     if (!f.open(QIODevice::WriteOnly) || f.write(text.toUtf8()) < 0 || !f.commit())
@@ -413,10 +435,18 @@ QString RunnerSpec::clearCachesOfOtherVersions() const
     if (last.open(QIODevice::ReadOnly) && QString::fromUtf8(last.readAll()).trimmed() == version)
         return {};
     last.close();
+    const auto adopted = Paths::adoptedRunner(id);
     for (const QString& folder : clearOnVersionChange) {
         const bool inInstall = folder.startsWith(QLatin1String("{installDir}/"));
-        QString path = inInstall ? installDir() : dataDir();
-        const QStringList parts = folder.mid(folder.indexOf(QLatin1Char('/')) + 1).split(QRegularExpression(QStringLiteral("[/\\\\]")), Qt::SkipEmptyParts);
+        QString path = inInstall ? installDir() : homeDir();
+        QString rest = folder.mid(folder.indexOf(QLatin1Char('/')) + 1);
+        // an adopted install's own shader cache, wherever the player put it
+        if (!inInstall && adopted && !adopted->cache.isEmpty()
+            && (rest == QLatin1String("cache") || rest.startsWith(QLatin1String("cache/")))) {
+            path = adopted->cache;
+            rest = rest.mid(QStringLiteral("cache").size());
+        }
+        const QStringList parts = rest.split(QRegularExpression(QStringLiteral("[/\\\\]")), Qt::SkipEmptyParts);
         // a folder reached through a link below the runner's own (a cache moved elsewhere) is left alone
         bool throughLink = inInstall && isLink(QFileInfo(path));
         const QString target = pathIdentity(QDir(path).filePath(parts.join(QLatin1Char('/'))));
@@ -425,7 +455,8 @@ QString RunnerSpec::clearCachesOfOtherVersions() const
             return k == target || k.startsWith(target + QLatin1Char('/'));
         };
         // never the runner's folder, its install or the copy kept for rollback, or the launcher's own records
-        if (!isPlainFolder(folder) || holds(dataDir()) || holds(installDir()) || holds(installDir() + QStringLiteral(".old")) || holds(record.fileName()) || holds(marker))
+        if (!isPlainFolder(folder) || parts.isEmpty() || holds(dataDir()) || holds(homeDir()) || holds(installDir()) || holds(installDir() + QStringLiteral(".old"))
+            || (adopted && (holds(adopted->folder) || holds(adopted->cache))) || holds(record.fileName()) || holds(marker))
             continue;
         for (int i = 0; i < parts.size() && !throughLink; ++i) {
             path = QDir(path).filePath(parts.at(i));

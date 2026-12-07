@@ -22,6 +22,7 @@
 #include "core/TitleConfig.h"
 #include "pages/ArtworkCard.h"
 #include "pages/FirstLaunchPage.h"
+#include "pages/FoundInstalls.h"
 #include "pages/GameDetailsPage.h"
 #include "pages/ModsPage.h"
 #include "pages/ImportSettingsDialog.h"
@@ -634,7 +635,8 @@ QStringList DevLever::states()
         QStringLiteral("settings-runners-folder"), QStringLiteral("settings-saves"),
         QStringLiteral("settings-about"), QStringLiteral("settings-updates"),
         QStringLiteral("first-launch"), QStringLiteral("first-launch-network"), QStringLiteral("first-launch-folders"),
-        QStringLiteral("first-launch-folders-found"), QStringLiteral("first-launch-runner"),
+        QStringLiteral("first-launch-folders-found"), QStringLiteral("first-launch-runner"), QStringLiteral("first-launch-runner-found"),
+        QStringLiteral("runners-found"),
         QStringLiteral("error-files-missing"), QStringLiteral("error-not-enough-ram"), QStringLiteral("error-crash"),
         QStringLiteral("error-device-removed"), QStringLiteral("error-emulator-missing"),
         QStringLiteral("in-game-booting"), QStringLiteral("in-game-playing"), QStringLiteral("in-game-overlay"),
@@ -785,6 +787,45 @@ bool DevLever::prepare(const Options& o, QString* error)
     else if (o.state == QLatin1String("runners-custom-remove-confirm"))
         seedCustomRunner(QStringLiteral("fixture/victory"), true);
     return true;
+}
+
+namespace {
+
+// What a scan finds on a player's PC: a pinned larp in Downloads, GIMZZY's own install with its home in
+// %APPDATA% and its cache on another drive, and a larp (Community) folder renamed from its zip's layout.
+RunnerDetect::Result foundOnThisPc()
+{
+    RunnerDetect::Result r;
+    RunnerDetect::Install larp;
+    larp.runnerId = QStringLiteral("larp");
+    larp.folder = larp.program = larp.home = QStringLiteral("C:\\Users\\player\\Downloads\\larp-win64-xsemu");
+    larp.executable = larp.folder + QStringLiteral("\\bin\\larp.exe");
+    larp.version = Runners::find(larp.runnerId) ? Runners::find(larp.runnerId)->pinnedVersion() : QString();
+    larp.pinned = true;
+    larp.saves = 3;
+    larp.how = QStringLiteral("Its program is the catalog's larp %1 (SHA-256)").arg(larp.version);
+    RunnerDetect::Install gimzzy;
+    gimzzy.runnerId = QStringLiteral("larp-gimzzy");
+    gimzzy.folder = QStringLiteral("D:\\Games\\Gimzzy-Larp_3\\Gimzzy-Larp1");
+    gimzzy.program = QStringLiteral("D:\\Games\\Gimzzy-Larp_3");
+    gimzzy.executable = gimzzy.folder + QStringLiteral("\\bin\\larp.exe");
+    gimzzy.home = QStringLiteral("C:\\Users\\player\\AppData\\Roaming\\GimzzyLarp");
+    gimzzy.cache = QStringLiteral("E:\\LarpCache\\GimzzyLarpCache");
+    gimzzy.version = QString::fromLatin1(Runners::kCustomVersion);
+    gimzzy.saves = 2;
+    gimzzy.how = QStringLiteral("Its files are larp (GIMZZY)'s; its program is not the pinned one");
+    RunnerDetect::Install community;
+    community.runnerId = QStringLiteral("larp-community");
+    community.folder = community.home = QStringLiteral("D:\\larp-community-old");
+    community.executable = community.folder + QStringLiteral("\\bin\\larp.exe");
+    community.version = QString::fromLatin1(Runners::kCustomVersion);
+    community.how = QStringLiteral("Its files are larp (Community)'s; its program is not the pinned one");
+    r.installs = {larp, gimzzy, community};
+    r.saves = {{QStringLiteral("larp in C:\\Users\\player\\Downloads\\larp-win64-xsemu"), larp.home + QStringLiteral("\\data"), 3},
+               {QStringLiteral("larp (GIMZZY) in C:\\Users\\player\\AppData\\Roaming\\GimzzyLarp"), gimzzy.home + QStringLiteral("\\data"), 2}};
+    return r;
+}
+
 }
 
 void DevLever::apply(const Options& o, Services& s, MainWindow& w)
@@ -1368,6 +1409,12 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         w.firstLaunchPage()->setStep(2);
     else if (st == QLatin1String("first-launch-runner"))
         w.firstLaunchPage()->setStep(FirstLaunchPage::RunnerStep);
+    else if (st == QLatin1String("first-launch-runner-found")) {
+        w.firstLaunchPage()->setStep(FirstLaunchPage::RunnerStep);
+        w.firstLaunchPage()->existingInstalls()->scanner().setResult(foundOnThisPc());
+    }
+    if (st == QLatin1String("runners-found"))
+        QTimer::singleShot(0, &w, [&w, &s] { openFoundInstalls(&w, s, false)->scanner().setResult(foundOnThisPc()); });
 
     w.resize(st == QLatin1String("in-game-fitted") && o.size == QSize(1280, 800) ? QSize(1280, 760) : o.size);
     w.show();

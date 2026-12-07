@@ -11,6 +11,8 @@
 #include <QJsonObject>
 #include <QMetaType>
 
+#include <algorithm>
+
 namespace {
 
 QString resultName(WarmupRun::Result r)
@@ -167,6 +169,34 @@ void AppSettings::setTheme(ThemeMode mode) { write(Key::Theme, toString(mode)); 
 
 QStringList AppSettings::gameFolders() const { return read(Key::GameFolders).toStringList(); }
 void AppSettings::setGameFolders(const QStringList& folders) { write(Key::GameFolders, folders); }
+
+QMap<QString, QString> AppSettings::foundSaves() const
+{
+    QMap<QString, QString> out;
+    const QVariantMap stored = read(Key::FoundSaves).toMap();
+    for (auto it = stored.cbegin(); it != stored.cend(); ++it) {
+        if (!it.value().toString().isEmpty())
+            out.insert(it.key(), it.value().toString());
+    }
+    return out;
+}
+
+void AppSettings::addFoundSaves(const QMap<QString, QString>& byLabel)
+{
+    QVariantMap stored = read(Key::FoundSaves).toMap();
+    bool changed = false;
+    for (auto it = byLabel.cbegin(); it != byLabel.cend(); ++it) {
+        const bool known = std::any_of(stored.cbegin(), stored.cend(), [&it](const QVariant& v) {
+            return QDir::cleanPath(v.toString()).compare(QDir::cleanPath(it.value()), Qt::CaseInsensitive) == 0;
+        });
+        if (!known) {
+            stored.insert(it.key(), it.value());
+            changed = true;
+        }
+    }
+    if (changed)
+        write(Key::FoundSaves, stored);
+}
 
 bool AppSettings::firstLaunchDone() const { return read(Key::FirstLaunchDone, false).toBool(); }
 void AppSettings::setFirstLaunchDone(bool done) { write(Key::FirstLaunchDone, done); }
