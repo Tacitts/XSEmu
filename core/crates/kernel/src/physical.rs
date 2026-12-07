@@ -1212,12 +1212,24 @@ pub(crate) mod tests {
             let (a, b) = (place(), place());
             let value = |i: u64| ((i * 131 + round) % 251 + 1) as u8;
             let guarded = round % 2 == 0;
+            if round % 4 < 2 {
+                xsemu_memory::watch::arm(a, N * PAGE);
+                xsemu_memory::watch::arm(b, N * PAGE);
+            }
+            let done = std::sync::atomic::AtomicBool::new(false);
             std::thread::scope(|s| {
                 s.spawn(|| {
                     let _writing = guarded.then(|| xsemu_memory::watch::writing(a, N * PAGE));
                     for i in 0..N * PAGE {
                         // SAFETY: a view of pages of ours, read-write.
                         unsafe { ((a + i) as *mut u8).write_volatile(value(i)) };
+                    }
+                    done.store(true, Ordering::Release);
+                });
+                s.spawn(|| {
+                    while !done.load(Ordering::Acquire) {
+                        xsemu_memory::watch::take_written(a, N * PAGE);
+                        xsemu_memory::watch::take_written(b, N * PAGE);
                     }
                 });
                 s.spawn(|| {
@@ -1239,6 +1251,8 @@ pub(crate) mod tests {
                     wrong.push((round, guarded, i, got, value(i)));
                 }
             }
+            xsemu_memory::watch::disarm(a, N * PAGE);
+            xsemu_memory::watch::disarm(b, N * PAGE);
             assert!(release(a, N * PAGE) && release(b, N * PAGE));
             assert_eq!(free(&pages), N as usize);
         }
