@@ -529,10 +529,13 @@ impl PipelineState {
             return;
         }
         let role = record::Role { feeds: must.and_then(Level::depth), early: super::feeds::presents() == 0 };
-        let had = self.noted.load(Ordering::Relaxed);
-        let Some(now) = role.news(had) else { return };
-        if self.noted.compare_exchange(had, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
-            return;
+        let mut had = self.noted.load(Ordering::Relaxed);
+        loop {
+            let Some(now) = role.news(had) else { return };
+            match self.noted.compare_exchange_weak(had, now, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(seen) => had = seen,
+            }
         }
         let Some(recipe) = self.recipe.clone() else { return };
         record::later(move || {

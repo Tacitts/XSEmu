@@ -487,23 +487,27 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         Some(file) => std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).map_or(0.0, |v| carry_on(&counts, &v)),
         None => 0.0,
     };
-    // a warm-up started again after one stopped to give memory back goes on where that one stopped: the pipelines it
-    // tried are counted done, and the launcher sees one warm-up
-    if child.is_some_and(|n| n > 0) {
-        let (pipelines, keys): (Vec<_>, Vec<_>) = std::mem::take(&mut record.pipelines)
-            .into_iter()
-            .zip(std::mem::take(&mut record.keys))
-            .filter(|(_, k)| !record.warmed.contains(&(*k, host)))
-            .unzip();
-        counts.done.store(total - pipelines.len() as u64, Ordering::Relaxed);
-        (record.pipelines, record.keys) = (pipelines, keys);
-    } else {
-        say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
-    }
-    let feeding = Arc::new(present_first(&mut record));
+    let mut feeding = present_first(&mut record);
     let present_total = feeding.iter().filter(|&&f| f).count() as u64;
     counts.present_total.store(present_total, Ordering::Relaxed);
     eprintln!("xsemu-core: warm-up: {present_total} of the {total} pipelines feed the present, built first");
+    // a warm-up started again after one stopped to give memory back goes on where that one stopped: the pipelines it
+    // tried are counted done, and the launcher sees one warm-up
+    if child.is_some_and(|n| n > 0) {
+        let left: Vec<bool> = record.keys.iter().map(|k| !record.warmed.contains(&(*k, host))).collect();
+        let mut kept = left.iter().copied();
+        record.pipelines.retain(|_| kept.next().unwrap_or(true));
+        let mut kept = left.iter().copied();
+        record.keys.retain(|_| kept.next().unwrap_or(true));
+        let built = feeding.iter().zip(&left).filter(|&(&f, &l)| f && !l).count() as u64;
+        counts.present_done.store(built, Ordering::Relaxed);
+        let mut kept = left.iter().copied();
+        feeding.retain(|_| kept.next().unwrap_or(true));
+        counts.done.store(total - record.pipelines.len() as u64, Ordering::Relaxed);
+    } else {
+        say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
+    }
+    let feeding = Arc::new(feeding);
     let read_backs = Arc::new(xsemu_gpu::xs::pipeline_cache::ReadBacks::under(&exe_name()));
     let owed: Arc<Vec<bool>> = Arc::new(record.keys.iter().map(|k| !record.is_warmed(k, &read_back)).collect());
     let pipelines = Arc::new(record.pipelines);
