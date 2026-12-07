@@ -543,7 +543,7 @@ void TestRunners::larpGimzzyLaunchesAsItsPackage()
 {
     const RunnerSpec* g = Runners::find(QStringLiteral("larp-gimzzy"));
     QVERIFY(g);
-    QCOMPARE(g->executable, QStringLiteral("d/bin/larp.exe"));
+    QCOMPARE(g->executable, QStringLiteral("Gimzzy-Larp1/bin/larp.exe"));
     QCOMPARE(g->recommendFor, RunnerSpec::Vendor::Nvidia);
     QVERIFY(g->repo.isEmpty());
     QCOMPARE(g->clearOnVersionChange, (QStringList{QStringLiteral("{runnerDir}/cache/shaders"), QStringLiteral("{runnerDir}/cache/pipelines")}));
@@ -582,7 +582,7 @@ void TestRunners::larpGimzzyLaunchesAsItsPackage()
                                                QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_MNK_BINDINGS"), QStringLiteral("LARP_RESOLUTION")}));
     QCOMPARE(defaults.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("60"));
     QCOMPARE(defaults.value(QStringLiteral("LARP_RESOLUTION")), QStringLiteral("1920x1080"));
-    const QString bin = QDir(g->installDir()).filePath(QStringLiteral("d/bin"));
+    const QString bin = QDir(g->installDir()).filePath(QStringLiteral("Gimzzy-Larp1/bin"));
     auto slashes = [](QString path) { return path.replace(QLatin1Char('\\'), QLatin1Char('/')); };
     QCOMPARE(slashes(defaults.value(QStringLiteral("LARP_MNK_BINDINGS"))), slashes(bin + QStringLiteral("/bindings.ini")));
     QCOMPARE(slashes(defaults.value(QStringLiteral("LARP_DLSS_PATH"))), slashes(bin + QStringLiteral("/dlss")));

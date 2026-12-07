@@ -1114,7 +1114,7 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
     QCOMPARE(larp->setup.first().apply.outcome(2), O::NeedsAdmin);
     QCOMPARE(larp->setup.first().apply.outcome(3), O::NotApplicable);
     QCOMPARE(gimzzy->setup.size(), 1);
-    QCOMPARE(gimzzy->setup.first().program, QStringLiteral("d/bin/nvidia-profile.ps1"));
+    QCOMPARE(gimzzy->setup.first().program, QStringLiteral("Gimzzy-Larp1/bin/nvidia-profile.ps1"));
     QCOMPARE(gimzzy->setup.first().elevate, RunnerSpec::SetupStep::Elevate::Always);
     QVERIFY(gimzzy->setup.first().check && gimzzy->setup.first().undo);
     QCOMPARE(gimzzy->setup.first().undo->args, QStringList{QStringLiteral("-Remove")});

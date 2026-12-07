@@ -535,7 +535,7 @@ void TestMods::catalogDeclaresHowEachRunnerLoadsMods()
     QCOMPARE(by.value(QStringLiteral("larp-amd")).pluginsInto, QStringLiteral("{installDir}/mods"));
     QCOMPARE(by.value(QStringLiteral("larp-amd")).pluginExtensions, (QStringList{QStringLiteral("dll"), QStringLiteral("asi")}));
     QCOMPARE(by.value(QStringLiteral("larp-community")).pluginsInto, QStringLiteral("{installDir}/Larp/mods"));
-    QCOMPARE(by.value(QStringLiteral("larp-gimzzy")).pluginsInto, QStringLiteral("{installDir}/d/bin"));
+    QCOMPARE(by.value(QStringLiteral("larp-gimzzy")).pluginsInto, QStringLiteral("{installDir}/Gimzzy-Larp1/bin"));
     QCOMPARE(by.value(QStringLiteral("darner")).pluginsInto, QStringLiteral("{runnerDir}/mods"));
     QCOMPARE(by.value(QStringLiteral("sandbar")).pluginExtensions, QStringList{QStringLiteral("dll")});
 }

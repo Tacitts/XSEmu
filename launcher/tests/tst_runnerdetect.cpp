@@ -128,9 +128,9 @@ Pc buildPc(const QTemporaryDir& temp)
     put(pc.community + u"/controls.example.ini"_s, "");
     put(pc.community + u"/BUILD.txt"_s, "Larp Community Enhanced Fork v1.1.12 (Windows NVIDIA)\n");
 
-    // GIMZZY's own install: its package's one folder, d\, with play.cmd; saves in %APPDATA%\GimzzyLarp\data and the
+    // GIMZZY's own install: Gimzzy-Larp1\ with play.cmd; saves in %APPDATA%\GimzzyLarp\data and the
     // shader cache where change-cache.cmd was told to put it
-    pc.gimzzy = pc.downloads + u"/GimzzyLarpV3.0.0/d"_s;
+    pc.gimzzy = pc.downloads + u"/Gimzzy-Larp_3/Gimzzy-Larp1"_s;
     pc.gimzzyCache = pc.drive + u"/LarpCache/GimzzyLarpCache"_s;
     put(pc.gimzzy + u"/bin/larp.exe"_s, "gimzzy stand-in");
     put(pc.gimzzy + u"/play.cmd"_s, "");
@@ -533,10 +533,10 @@ private slots:
         QVERIFY2(adopted.first().at(1).toBool(), qPrintable(adopted.first().at(2).toString()));
         const QString own = m_pc.runners + u"/larp-gimzzy"_s;
         const auto status = runners.status(u"larp-gimzzy"_s);
-        QCOMPARE(QDir::cleanPath(status.executable), own + u"/app/d/bin/larp.exe"_s);
+        QCOMPARE(QDir::cleanPath(status.executable), own + u"/app/Gimzzy-Larp1/bin/larp.exe"_s);
         QVERIFY(status.adoptedProgram.isEmpty());
         QCOMPARE(read(status.executable), QByteArray("gimzzy stand-in"));
-        QVERIFY(QFileInfo::exists(own + u"/app/d/play.cmd"_s));
+        QVERIFY(QFileInfo::exists(own + u"/app/Gimzzy-Larp1/play.cmd"_s));
         QVERIFY(QFileInfo::exists(own + u"/data/"_s + kProfile));
         QCOMPARE(read(own + u"/cache/pipelines/p.bin"_s), QByteArray("pipelines"));
         const RunnerSpec& spec = *runners.spec(u"larp-gimzzy"_s);
