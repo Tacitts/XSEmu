@@ -299,8 +299,9 @@ RunnerDetect::Places RunnerDetect::Places::linuxPc(const QProcessEnvironment& en
         if (!isDir(users) && !user.isEmpty())
             users = QDir(driveC).filePath(QStringLiteral("users/") + user);
         if (!isDir(users)) {
+            static const QStringList shared{QStringLiteral("Public"), QStringLiteral("Default"), QStringLiteral("Default User"), QStringLiteral("All Users")};
             for (const QString& profile : QDir(QDir(driveC).filePath(QStringLiteral("users"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
-                if (profile.compare(QLatin1String("Public"), Qt::CaseInsensitive) != 0) {
+                if (!shared.contains(profile, Qt::CaseInsensitive)) {
                     users = QDir(driveC).filePath(QStringLiteral("users/") + profile);
                     break;
                 }

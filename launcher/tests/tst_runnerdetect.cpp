@@ -269,7 +269,8 @@ private slots:
         // a prefix copied from another PC, its profile another account's, reached through a link at ~/.wine
         const QString copied = root.filePath(u"elsewhere/wine-prefix"_s);
         QVERIFY(QDir().mkpath(copied + u"/drive_c/users/alice/AppData/Local"_s));
-        QVERIFY(QDir().mkpath(copied + u"/drive_c/users/Public"_s));
+        for (const QString& shared : {u"Public"_s, u"Default"_s, u"Default User"_s, u"All Users"_s})
+            QVERIFY(QDir().mkpath(copied + u"/drive_c/users/"_s + shared));
         QVERIFY(QDir().mkpath(copied + u"/drive_c/Games/darner"_s));
         QVERIFY(QFile::link(copied, home + u"/.wine"_s));
 
