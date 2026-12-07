@@ -1417,6 +1417,9 @@ impl<'m, 'p> Ctx<'m, 'p> {
                 break;
             }
             if index < from {
+                if let Some(known) = &mut self.exec_known {
+                    known.step(inst, program.wave);
+                }
                 continue;
             }
             let first = self.b.made();
