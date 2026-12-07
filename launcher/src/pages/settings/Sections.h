@@ -21,5 +21,6 @@ QWidget* logs(Services& s);
 QWidget* updates(Services& s);
 QWidget* about(Services& s);
 QWidget* saves(Services& s);
+QWidget* linuxCompat(Services& s); // Linux builds only
 
 }

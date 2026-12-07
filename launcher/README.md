@@ -53,7 +53,8 @@ Runners folder and leaves the original alone. Game folders found with them (a `M
 or the `game_dir` an `options.ini` or `victory.toml` names) join the library, and their saves join the
 save sync as sources (docs/launcher-saves.md).
 
-Linux (Ubuntu 24.04, development only):
+Linux (Ubuntu 24.04). Windows runners start through umu-run, Proton or Wine in a prefix per runner;
+[docs/launcher-linux.md](../docs/launcher-linux.md) says how, and what is untested:
 
 ```sh
 sudo apt install cmake ninja-build g++ qt6-base-dev qt6-svg-dev
@@ -222,6 +223,15 @@ moved. A runner with no Git home, whose release asset or source archive comes fr
 holding `{tag}`, moves the same way, from the `index.json` beside its `{tag}` folders. A source
 build's commit moves by hand.
 
+**Linux.** `linux` says how a runner fares on Linux ([docs/launcher-linux.md](../docs/launcher-linux.md)):
+`support` (`none`, `experimental` with a `note` its card opens with, or `supported`), an optional pin of
+its own Linux package (`releaseTag`, `assetName`, `assetSha256` together, plus `assetUrl`, `executable`,
+`fileSha256`) that replaces the Windows pin there, `recommendFor` (vendors, supported runners only) and
+`wine`: `winetricks` verbs and `prefixFiles` its prefix gets once, `environment`, `nvidiaEnvironment`
+and `amdEnvironment` for its Wine runs, and `skipSetup` (setup steps that mean nothing under Wine). A
+runner without the block is not offered on Linux. The Windows launcher ignores it, and the daily pin bump
+moves only the Windows pin.
+
 **Mods.** `mods` says how a runner plays a game's mods ([docs/launcher-mods.md](../docs/launcher-mods.md)): `gameFiles: "linkedFolder"` when it reads the game only from the folder it is given, so a run gets a folder of hard links to the game's files with the mods' files in their place as `{gameDir}`; `plugins` with `into` (inside `{runnerDir}/` or `{installDir}/`) and `extensions` (lowercase, no dot) when it loads DLLs into its own process from a folder, where each plugin is copied for the run and taken out after it. Without `mods` the runner loads no mods, Game details says so, and Play starts without them. Launchers from before this field ignore it.
 
 ## Mods
@@ -282,6 +292,7 @@ variables come from `LaunchConfig::runEnvironment`.
 | Logs | Crash reports | `XCL_FULL_DUMP=<data root>/<title>/logs/dumps` when on |
 | About | XSEmu.exe version | `XSEmu.exe --version` |
 | About | Emulator, Choose | `emulator/path`; `XSEMU_EMULATOR` wins |
+| Linux (Linux builds only) | Runs Windows runners with, Proton build, umu-run, Wine | `linux/tool` (`auto`, `umu`, `proton`, `wine`), `linux/proton`, `linux/umuRun`, `linux/wine` (`WineLauncher`) |
 
 ## Layout
 

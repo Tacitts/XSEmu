@@ -619,7 +619,7 @@ void seedMods(const Game& game)
 
 QStringList DevLever::states()
 {
-    return {
+    QStringList all = {
         QStringLiteral("library"), QStringLiteral("library-empty"), QStringLiteral("library-search"),
         QStringLiteral("library-search-none"), QStringLiteral("library-paused"), QStringLiteral("library-stop-first"),
         QStringLiteral("saves"), QStringLiteral("saves-exporting"), QStringLiteral("saves-custom-runner"),
@@ -661,6 +661,10 @@ QStringList DevLever::states()
         QStringLiteral("details-overrides-runner"), QStringLiteral("details-overrides-core"), QStringLiteral("details-overrides-core-first"),
         QStringLiteral("share-settings"), QStringLiteral("share-defaults"), QStringLiteral("import-preview"), QStringLiteral("import-error"),
     };
+#ifdef Q_OS_LINUX
+    all << QStringLiteral("settings-linux");
+#endif
+    return all;
 }
 
 bool DevLever::parse(const QStringList& args, Options* out, QString* error)
@@ -1104,6 +1108,10 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         }
         else if (st == QLatin1String("settings-saves"))
             w.settingsPage()->showSection(SettingsPage::Section::Saves);
+#ifdef Q_OS_LINUX
+        else if (st == QLatin1String("settings-linux"))
+            w.settingsPage()->showSection(SettingsPage::Section::Linux);
+#endif
         else if (st == QLatin1String("settings-input"))
             w.settingsPage()->showSection(SettingsPage::Section::Input);
         else if (st == QLatin1String("settings-graphics"))
