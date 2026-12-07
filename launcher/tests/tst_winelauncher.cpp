@@ -2,6 +2,7 @@
 // the Proton pick, the prefix's setup script run end to end against fake-wine-tool standing in for
 // umu-run, proton, wine and winetricks, and a run's whole tree tracked and killed, a detached daemon
 // (the way wineserver leaves) included. Linux only.
+#include "core/Paths.h"
 #include "core/ProcessTree.h"
 #include "core/Runner.h"
 #include "core/WineLauncher.h"
@@ -438,6 +439,15 @@ private slots:
         QVERIFY(QFileInfo(runnerDir + QStringLiteral("/cache")).isDir());
         QVERIFY(!QFileInfo(QStringLiteral("Z:")).exists());
         QCOMPARE(call.arguments, (QStringList{QStringLiteral("--game"), windowsPath(gameDir), QStringLiteral("--title"), QStringLiteral("1A2B3C4D")}));
+
+        // an install used in place whose cache is elsewhere (larp's Linux package: ~/.cache/larp)
+        const QString cache = temp.filePath(QStringLiteral("dot-cache/larp"));
+        Paths::setAdoptedRunners({{spec.id, Paths::AdoptedRunner{runnerDir + QStringLiteral("/app"), runnerDir, runnerDir, cache}}});
+        const RunnerCall adopted = windowsCall(spec, tokens, {}, {});
+        Paths::setAdoptedRunners({});
+        QCOMPARE(adopted.environment.value(QStringLiteral("FIXTURE_CACHE_DIR")), windowsPath(cache));
+        QVERIFY(QFileInfo(cache).isDir());
+        QCOMPARE(adopted.environment.value(QStringLiteral("HOME")), qEnvironmentVariable("HOME")); // the launcher's own stay as they are
 
         const RunnerCall warm = windowsCall(spec, tokens, {QStringLiteral("--warm"), QStringLiteral("{gameDir}/MicrosoftGame.config")}, {}, {});
         QCOMPARE(warm.arguments, (QStringList{QStringLiteral("--warm"), windowsPath(gameDir) + QStringLiteral("\\MicrosoftGame.config")}));

@@ -294,9 +294,19 @@ RunnerDetect::Places RunnerDetect::Places::linuxPc(const QProcessEnvironment& en
         if (real.isEmpty() || seen.contains(real))
             continue;
         seen << real;
+        // Proton's steamuser, else this account's, else the profile the prefix has (a copied prefix)
         QString users = QDir(driveC).filePath(QStringLiteral("users/steamuser"));
         if (!isDir(users) && !user.isEmpty())
             users = QDir(driveC).filePath(QStringLiteral("users/") + user);
+        if (!isDir(users)) {
+            static const QStringList shared{QStringLiteral("Public"), QStringLiteral("Default"), QStringLiteral("Default User"), QStringLiteral("All Users")};
+            for (const QString& profile : QDir(QDir(driveC).filePath(QStringLiteral("users"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+                if (!shared.contains(profile, Qt::CaseInsensitive)) {
+                    users = QDir(driveC).filePath(QStringLiteral("users/") + profile);
+                    break;
+                }
+            }
+        }
         p.prefixes << Prefix{clean(driveC), clean(QDir(users).filePath(QStringLiteral("AppData/Roaming"))), clean(QDir(users).filePath(QStringLiteral("AppData/Local")))};
         for (const char* name : {"Downloads", "Desktop", "Documents"}) {
             const QString dir = QDir(users).filePath(QLatin1String(name));
@@ -313,8 +323,11 @@ RunnerDetect::Places RunnerDetect::Places::linuxPc(const QProcessEnvironment& en
 
 std::optional<RunnerDetect::Places::Prefix> RunnerDetect::Places::prefixOf(const QString& path) const
 {
+    // through links too: ~/.wine may be a link to the folder a scan was pointed at
+    const QString real = QFileInfo(path).canonicalFilePath();
     for (const Prefix& prefix : prefixes) {
-        if (inside(path, prefix.driveC))
+        const QString driveC = QFileInfo(prefix.driveC).canonicalFilePath();
+        if (inside(path, prefix.driveC) || (!real.isEmpty() && !driveC.isEmpty() && inside(real, driveC)))
             return prefix;
     }
     return std::nullopt;

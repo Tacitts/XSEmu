@@ -266,11 +266,30 @@ private slots:
         QVERIFY(game(steam + u"/steamapps/common/Contoso"_s));
         QVERIFY(game(home + u"/Games/Fabrikam"_s));
 
+        // a prefix copied from another PC, its profile another account's, reached through a link at ~/.wine
+        // (a symbolic link: on Windows QFile::link makes a shortcut, so the prefix is put there itself)
+        const QString copied = root.filePath(u"elsewhere/wine-prefix"_s);
+        QVERIFY(QDir().mkpath(copied + u"/drive_c/users/alice/AppData/Local"_s));
+        for (const QString& shared : {u"Public"_s, u"Default"_s, u"Default User"_s, u"All Users"_s})
+            QVERIFY(QDir().mkpath(copied + u"/drive_c/users/"_s + shared));
+        QVERIFY(QDir().mkpath(copied + u"/drive_c/Games/darner"_s));
+        const QString wine = home + u"/.wine"_s;
+#ifdef Q_OS_WIN
+        QVERIFY(QDir().rename(copied, wine));
+        const QString scanned = wine;
+#else
+        QVERIFY(QFile::link(copied, wine));
+        const QString scanned = copied; // the link's target, the way a picked folder arrives
+#endif
+
         QProcessEnvironment env;
         env.insert(u"HOME"_s, home);
         env.insert(u"USER"_s, u"player"_s);
         const RunnerDetect::Places places = RunnerDetect::Places::linuxPc(env, launcher);
-        QCOMPARE(places.prefixes.size(), 2);
+        QCOMPARE(places.prefixes.size(), 3);
+        const auto alice = places.prefixOf(scanned + u"/drive_c/Games/darner"_s); // the folder a scan was pointed at
+        QVERIFY(alice);
+        QCOMPARE(alice->localAppData, QDir::cleanPath(home + u"/.wine/drive_c/users/alice/AppData/Local"_s));
         QVERIFY(places.shallow.contains(QDir::cleanPath(user + u"/Downloads"_s)));
         QVERIFY(places.prefixOf(darner));
         QVERIFY(!places.prefixOf(community));
