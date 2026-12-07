@@ -1187,6 +1187,64 @@ pub(crate) mod tests {
         assert_eq!(free(&pages), CLUSTER as usize);
     }
 
+    /// A store into a page committed on use lands, whatever else commits the page meanwhile: the title touching it
+    /// through another view of it, or the Core reaching it through its own view (`core_page`), as DirectStorage does.
+    #[test]
+    fn stores_land_while_other_views_commit_their_pages() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        use windows::Win32::System::Memory::{MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, VirtualAlloc2};
+        const N: u64 = CLUSTER;
+        let rounds: u64 = std::env::var("XSEMU_TEST_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(16);
+        let mut wrong = Vec::new();
+        for round in 0..rounds {
+            let pages = allocate(N, false, N * PAGE).expect("a section");
+            let place = || {
+                // SAFETY: a placeholder of N pages, ours.
+                let at =
+                    unsafe { VirtualAlloc2(None, None, (N * PAGE) as usize, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS.0, None) }
+                        as u64;
+                assert_ne!(at, 0);
+                for i in 0..N {
+                    map(at + i * PAGE, Some(pages[i as usize]), 1, PAGE_READWRITE.0, 0).expect("mapped");
+                }
+                at
+            };
+            let (a, b) = (place(), place());
+            let value = |i: u64| ((i * 131 + round) % 251 + 1) as u8;
+            let guarded = round % 2 == 0;
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let _writing = guarded.then(|| xsemu_memory::watch::writing(a, N * PAGE));
+                    for i in 0..N * PAGE {
+                        // SAFETY: a view of pages of ours, read-write.
+                        unsafe { ((a + i) as *mut u8).write_volatile(value(i)) };
+                    }
+                });
+                s.spawn(|| {
+                    for i in (0..N).rev() {
+                        // SAFETY: the other view of the same pages, read-write.
+                        unsafe { ((b + i * PAGE + 0x8000) as *const u8).read_volatile() };
+                    }
+                });
+                s.spawn(|| {
+                    for &p in &pages {
+                        let _ = core_page(p * FRAMES);
+                    }
+                });
+            });
+            for i in 0..N * PAGE {
+                // SAFETY: as above.
+                let got = unsafe { ((a + i) as *const u8).read_volatile() };
+                if got != value(i) && wrong.len() < 16 {
+                    wrong.push((round, guarded, i, got, value(i)));
+                }
+            }
+            assert!(release(a, N * PAGE) && release(b, N * PAGE));
+            assert_eq!(free(&pages), N as usize);
+        }
+        assert!(wrong.is_empty(), "stores lost (round, under writing, offset, held, stored): {wrong:x?}");
+    }
+
     /// A fault on a page already committed resumes for as long as the page allows the access, however often in a
     /// row at one address (another thread remapped it or changed its protection between the fault and the handler,
     /// or this thread resumed there long before), and goes on once the page refuses it.
