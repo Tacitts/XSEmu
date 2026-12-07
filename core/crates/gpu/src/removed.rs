@@ -11,6 +11,8 @@ use windows::core::Interface;
 static REPORTED: AtomicBool = AtomicBool::new(false);
 /// Whether calls are marked for DRED's breadcrumbs ([`mark`]): with `gpu.dred` on.
 static MARKS: AtomicBool = AtomicBool::new(false);
+/// Whether DRED keeps breadcrumbs and page faults ([`enable_dred`]): with `gpu.dred` on.
+static DRED: AtomicBool = AtomicBool::new(false);
 
 /// The commands DRED keeps per list: a ring of its last 64Ki, which the counts run past.
 const HISTORY: u32 = 65536;
@@ -26,6 +28,7 @@ pub fn enable_dred() -> Result<(), String> {
         settings.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         settings.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     }
+    DRED.store(true, Ordering::Relaxed);
     match settings.cast::<ID3D12DeviceRemovedExtendedDataSettings1>() {
         Ok(settings) => {
             // SAFETY: as above.
@@ -78,6 +81,9 @@ fn wide(p: windows::core::PCWSTR) -> String {
 /// DRED's account: every list the GPU hadn't finished, with how far it got and the command it
 /// stopped at, then the faulting address and the allocations at it.
 fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
+    if !DRED.load(Ordering::Relaxed) {
+        return vec!["dred: off (gpu.dred), so no breadcrumbs or page fault were kept; turn it on to see where the GPU stopped".into()];
+    }
     let mut out = Vec::new();
     // SAFETY: DRED's own structures, valid while the device lives.
     unsafe {
@@ -121,14 +127,14 @@ fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
         let listed = out.len() > before;
         let fault = dred.GetPageFaultAllocationOutput().ok().filter(|f| f.PageFaultVA != 0);
         if !listed {
-            out.push("dred: no unfinished list (breadcrumbs off, or the removal came from outside a list)".into());
+            out.push("dred: no unfinished list (the removal came from outside a list)".into());
         }
         if fault.is_none() {
             out.push(if listed {
                 "dred: no page fault".into()
             } else {
-                "dred: no page fault either: the GPU wasn't stopped in a command of the Core's; the driver removed the device itself \
-                 (on NVIDIA, often its shader heap filling up as pipelines are made, or a reset)"
+                "dred: no page fault either: the GPU wasn't stopped in a command of the Core's, so the removal likely came from the \
+                 driver or the system (on NVIDIA, for one, its shader heap filling as pipelines are made, or a driver reset)"
                     .into()
             });
         }
