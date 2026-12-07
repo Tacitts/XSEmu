@@ -111,7 +111,7 @@ QString linkedFolder(const Game& game)
 #ifdef Q_OS_WIN
 const QString kLinkingDrive = QStringLiteral("an NTFS drive");
 #else
-const QString kLinkingDrive = QStringLiteral("a drive that keeps hard links (ext4, Btrfs or XFS; not FAT or exFAT)");
+const QString kLinkingDrive = QStringLiteral("a file system that keeps hard links (such as ext4, Btrfs or XFS; not FAT or exFAT)");
 #endif
 
 bool hardLink(const QString& existing, const QString& link)

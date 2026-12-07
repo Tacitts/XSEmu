@@ -198,32 +198,38 @@ QList<VulkanGpus::Gpu> VulkanGpus::list(const QString& library)
     const auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(getProc(instance, "vkEnumeratePhysicalDevices"));
     const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(getProc(instance, "vkGetPhysicalDeviceProperties"));
     const auto memory = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(getProc(instance, "vkGetPhysicalDeviceMemoryProperties"));
-    uint32_t count = 0;
-    if (enumerate && properties && memory && enumerate(instance, &count, nullptr) >= VK_SUCCESS && count > 0) {
-        std::vector<VkPhysicalDevice> devices(count);
-        if (enumerate(instance, &count, devices.data()) >= VK_SUCCESS) {
-            devices.resize(count);
-            for (VkPhysicalDevice device : devices) {
-                VkPhysicalDeviceProperties p{};
-                properties(device, &p);
-                VkPhysicalDeviceMemoryProperties m{};
-                memory(device, &m);
-                Gpu gpu;
-                gpu.name = QString::fromUtf8(p.deviceName, int(qstrnlen(p.deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE)));
-                gpu.vendorId = p.vendorID;
-                switch (p.deviceType) {
-                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: gpu.type = Type::Integrated; break;
-                case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: gpu.type = Type::Discrete; break;
-                case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: gpu.type = Type::Virtual; break;
-                case VK_PHYSICAL_DEVICE_TYPE_CPU: gpu.type = Type::Cpu; break;
-                default: gpu.type = Type::Other; break;
-                }
-                for (uint32_t h = 0; h < qMin<uint32_t>(m.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++h) {
-                    if (m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-                        gpu.deviceLocalBytes = qMax<quint64>(gpu.deviceLocalBytes, m.memoryHeaps[h].size);
-                }
-                out << gpu;
+    // the whole list or none: a device that appears between the two calls makes the second VK_INCOMPLETE
+    std::vector<VkPhysicalDevice> devices;
+    VkResult listed = VK_INCOMPLETE;
+    for (int attempt = 0; enumerate && properties && memory && listed == VK_INCOMPLETE && attempt < 3; ++attempt) {
+        uint32_t count = 0;
+        if (enumerate(instance, &count, nullptr) != VK_SUCCESS || count == 0)
+            break;
+        devices.resize(count);
+        listed = enumerate(instance, &count, devices.data());
+        devices.resize(count);
+    }
+    if (listed == VK_SUCCESS) {
+        for (VkPhysicalDevice device : devices) {
+            VkPhysicalDeviceProperties p{};
+            properties(device, &p);
+            VkPhysicalDeviceMemoryProperties m{};
+            memory(device, &m);
+            Gpu gpu;
+            gpu.name = QString::fromUtf8(p.deviceName, int(qstrnlen(p.deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE)));
+            gpu.vendorId = p.vendorID;
+            switch (p.deviceType) {
+            case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: gpu.type = Type::Integrated; break;
+            case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: gpu.type = Type::Discrete; break;
+            case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: gpu.type = Type::Virtual; break;
+            case VK_PHYSICAL_DEVICE_TYPE_CPU: gpu.type = Type::Cpu; break;
+            default: gpu.type = Type::Other; break;
             }
+            for (uint32_t h = 0; h < qMin<uint32_t>(m.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++h) {
+                if (m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                    gpu.deviceLocalBytes = qMax<quint64>(gpu.deviceLocalBytes, m.memoryHeaps[h].size);
+            }
+            out << gpu;
         }
     }
     if (destroy)

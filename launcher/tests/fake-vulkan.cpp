@@ -1,6 +1,7 @@
 // A Vulkan loader for tst_hardwareinfo: lists the GPUs FAKE_VULKAN_DEVICES names, one per
 // "type|vendor hex|device-local MiB|name" entry, entries split by ';' (type: discrete, integrated,
-// virtual, cpu or other). FAKE_VULKAN_FAIL=1 makes vkCreateInstance fail.
+// virtual, cpu or other). FAKE_VULKAN_FAIL=1 makes vkCreateInstance fail; FAKE_VULKAN_APPEARS=1 hides
+// the last GPU from the first count, the way one plugged in between the two calls shows.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 
@@ -35,12 +36,14 @@ std::vector<std::string> split(const std::string& s, char by)
 }
 
 int instanceTag;
+int countsAsked = 0;
 
 VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance* instance)
 {
     if (const char* fail = std::getenv("FAKE_VULKAN_FAIL"); fail && std::strcmp(fail, "1") == 0)
         return VK_ERROR_INCOMPATIBLE_DRIVER;
     devices().clear();
+    countsAsked = 0;
     const char* spec = std::getenv("FAKE_VULKAN_DEVICES");
     for (const std::string& entry : split(spec ? spec : "", ';')) {
         const std::vector<std::string> f = split(entry, '|');
@@ -65,7 +68,11 @@ VKAPI_ATTR void VKAPI_CALL destroyInstance(VkInstance, const VkAllocationCallbac
 
 VKAPI_ATTR VkResult VKAPI_CALL enumeratePhysicalDevices(VkInstance, uint32_t* count, VkPhysicalDevice* out)
 {
-    const uint32_t have = uint32_t(devices().size());
+    const char* appears = std::getenv("FAKE_VULKAN_APPEARS");
+    const bool hidden = appears && std::strcmp(appears, "1") == 0 && countsAsked == 0 && !devices().empty();
+    if (!out)
+        ++countsAsked;
+    const uint32_t have = uint32_t(devices().size()) - (hidden && !out ? 1 : 0);
     if (!out) {
         *count = have;
         return VK_SUCCESS;

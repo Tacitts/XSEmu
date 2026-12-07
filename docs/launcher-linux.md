@@ -86,12 +86,14 @@ The scan for installs set up before the launcher (`RunnerDetect::Places::linuxPc
 folder's Games, Downloads, Desktop and Documents and in `~/.local/share`, and in each Wine prefix it
 finds: the launcher's own `prefixes/<id>/pfx`, Steam's `steamapps/compatdata/<id>/pfx` in every
 library, `~/.wine` and larp's own `~/.local/share/larp/pfx/pfx`. In a prefix it looks in
-`drive_c/users/<user>`'s Downloads, Desktop and Documents and in `drive_c/Games`. An install inside a
-prefix keeps its home in that prefix's `AppData` (`RunnerDetect::Places::prefixOf`); larp's Linux
+`drive_c/users/<user>`'s Downloads, Desktop and Documents and in `drive_c/Games`. A runner whose Windows
+home is in AppData (larp (GIMZZY), Darner, SandBar and the other VIctory builds) keeps it in that
+prefix's `AppData` when it is installed inside a prefix (`RunnerDetect::Places::prefixOf`); other
+larp packages keep theirs in their own folder, as on Windows; larp's Linux
 package (a `Larp/` with `linux/run.sh`) keeps its home and cache where its scripts put them by
 default, `~/.local/share/larp` and `~/.cache/larp`. Steam's `steamapps/common`, `shadercache`,
-`downloading`, `temp` and `workshop`, the bin, Flatpak's folders and the launcher's own data are
-never walked.
+`downloading`, `temp` and `workshop`, the bin, Flatpak's folders and the launcher's own data (but
+its prefixes) are never walked.
 
 A game's mods for one run are a hard-linked copy of its folder beside it (docs/launcher-mods.md),
 made on the host, so the game must be on a file system that keeps hard links (ext4, Btrfs, XFS;

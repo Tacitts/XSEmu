@@ -20,6 +20,18 @@ private slots:
     {
         qunsetenv("FAKE_VULKAN_DEVICES");
         qunsetenv("FAKE_VULKAN_FAIL");
+        qunsetenv("FAKE_VULKAN_APPEARS");
+    }
+
+    // A GPU that shows up between the count and the list makes the list VK_INCOMPLETE: it is asked
+    // again, so the pick never works from part of the list.
+    void aGpuThatAppearsMidwayIsStillListed()
+    {
+        qputenv("FAKE_VULKAN_DEVICES", "integrated|8086|512|Intel(R) UHD Graphics 770 (ADL-S GT1);discrete|10de|10240|NVIDIA GeForce RTX 3080");
+        qputenv("FAKE_VULKAN_APPEARS", "1");
+        const QList<Gpu> gpus = VulkanGpus::list(kLoader);
+        QCOMPARE(gpus.size(), 2);
+        QCOMPARE(VulkanGpus::pick(gpus)->name, QStringLiteral("NVIDIA GeForce RTX 3080"));
     }
 
     void theLoaderListsEachGpu()
