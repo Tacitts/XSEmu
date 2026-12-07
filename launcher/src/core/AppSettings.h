@@ -79,6 +79,10 @@ public:
         static constexpr const char* DefaultDeviceType = "console/defaultDeviceType";
         static constexpr const char* Offline = "network/offline";
         static constexpr const char* OverlayDefault = "overlay/default";
+        static constexpr const char* LinuxTool = "linux/tool";
+        static constexpr const char* LinuxUmuRun = "linux/umuRun";
+        static constexpr const char* LinuxProton = "linux/proton";
+        static constexpr const char* LinuxWine = "linux/wine";
         static constexpr const char* SteamGridDbKey = "covers/steamGridDbKey";
         static constexpr const char* ArtLookups = "covers/lookups";
         static constexpr const char* WindowGameBarAutoHide = "ingame/windowBarAutoHide";
@@ -150,6 +154,18 @@ public:
 
     bool overlayDefault() const;
     void setOverlayDefault(bool on);
+
+    // Linux: what runs a runner's Windows program (WineLauncher). The tool is "auto" (the default:
+    // umu-run, else Proton, else Wine), "umu", "proton" or "wine"; each path empty means found on
+    // its own (umu-run and wine on PATH, the Proton build by WineLauncher::pickProton).
+    QString linuxTool() const;
+    void setLinuxTool(const QString& tool);
+    QString linuxUmuRun() const;
+    void setLinuxUmuRun(const QString& path);
+    QString linuxProton() const;
+    void setLinuxProton(const QString& folder);
+    QString linuxWine() const;
+    void setLinuxWine(const QString& path);
 
     // A personal SteamGridDB key (advanced, empty by default): art then comes from SteamGridDB
     // directly instead of through XSEmu's proxy.

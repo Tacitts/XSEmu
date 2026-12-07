@@ -210,6 +210,15 @@ void AppSettings::setOffline(bool offline) { write(Key::Offline, offline); }
 bool AppSettings::overlayDefault() const { return read(Key::OverlayDefault, false).toBool(); }
 void AppSettings::setOverlayDefault(bool on) { write(Key::OverlayDefault, on); }
 
+QString AppSettings::linuxTool() const { return read(Key::LinuxTool, QStringLiteral("auto")).toString(); }
+void AppSettings::setLinuxTool(const QString& tool) { write(Key::LinuxTool, tool); }
+QString AppSettings::linuxUmuRun() const { return read(Key::LinuxUmuRun).toString().trimmed(); }
+void AppSettings::setLinuxUmuRun(const QString& path) { write(Key::LinuxUmuRun, path.trimmed()); }
+QString AppSettings::linuxProton() const { return read(Key::LinuxProton).toString().trimmed(); }
+void AppSettings::setLinuxProton(const QString& folder) { write(Key::LinuxProton, folder.trimmed()); }
+QString AppSettings::linuxWine() const { return read(Key::LinuxWine).toString().trimmed(); }
+void AppSettings::setLinuxWine(const QString& path) { write(Key::LinuxWine, path.trimmed()); }
+
 QString AppSettings::steamGridDbKey() const { return read(Key::SteamGridDbKey).toString().trimmed(); }
 void AppSettings::setSteamGridDbKey(const QString& key) { write(Key::SteamGridDbKey, key.trimmed()); }
 bool AppSettings::artLookups() const { return read(Key::ArtLookups, true).toBool(); }

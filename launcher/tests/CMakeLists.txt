@@ -115,3 +115,16 @@ xsemu_test(tst_runnersetup)
 target_link_libraries(tst_runnersetup PRIVATE xsemu_ui)
 add_dependencies(tst_runnersetup fake-setup-step)
 target_compile_definitions(tst_runnersetup PRIVATE XSEMU_FAKE_SETUP_STEP="$<TARGET_FILE:fake-setup-step>")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # How a Windows runner starts on Linux (WineLauncher): the tool and Proton pick, the prefix's setup
+    # script end to end, and the whole tree tracked and killed, with one stand-in playing umu-run,
+    # proton, wine and winetricks by the name it is started as
+    add_executable(fake-wine-tool fake-wine-tool.cpp)
+    xsemu_warnings(fake-wine-tool)
+    xsemu_test(tst_winelauncher)
+    add_dependencies(tst_winelauncher fake-wine-tool)
+    target_compile_definitions(tst_winelauncher PRIVATE XSEMU_FAKE_WINE_TOOL="$<TARGET_FILE:fake-wine-tool>")
+    # it starts a process named like an emulator, which the tests that ask "is another one running" would see
+    set_tests_properties(tst_winelauncher PROPERTIES RESOURCE_LOCK emulator_slot)
+endif()

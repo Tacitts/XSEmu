@@ -12,6 +12,7 @@
 #include "RunnerInstall.h"
 #include "RunnerManager.h"
 #include "TitleConfig.h"
+#include "WineLauncher.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -139,6 +140,19 @@ EmulatorController::LaunchCheck EmulatorController::checkLaunch(const Game& game
             return c;
         }
     }
+#ifdef Q_OS_LINUX
+    // a Windows program runs through Proton or Wine: without a tool for it, or the tools its prefix's
+    // first setup needs, Play says what to install instead of failing in a log
+    if (!spec.speaksCoreProtocol()) {
+        if (const QString program = m_runners->status(spec.id).executable; WineLauncher::isWindowsProgram(program)) {
+            if (const WineLauncher::Launch wine = WineLauncher::forRunner(spec, m_settings, QProcessEnvironment::systemEnvironment()); !wine.problem.isEmpty()) {
+                c.problem = LaunchCheck::Problem::RunnerRuntimeMissing;
+                c.reason = QStringLiteral("%1 Nothing was started.").arg(wine.problem);
+                return c;
+            }
+        }
+    }
+#endif
     if (!QFileInfo(game.folder).isDir() || GameManifestMissing(game)) {
         c.problem = LaunchCheck::Problem::GameFilesMissing;
         c.reason = QStringLiteral("The game folder %1 is missing or has no MicrosoftGame.config.").arg(QDir::toNativeSeparators(game.folder));
@@ -329,10 +343,31 @@ bool EmulatorController::startRunner(const RunnerSpec& spec, const Game& game, Q
         note(QStringLiteral("Mods: %1 file(s) from a linked copy of the game's folder, %2 plugin(s).").arg(mods.files).arg(mods.plugins));
     for (const QString& line : mods.skipped)
         note(line);
+    const QHash<QString, bool> choices = m_settings.runnerOptions(spec.id, game.titleId());
+    QProcessEnvironment environment = spec.processEnvironment(tokens, choices, true, overrides);
+    QString start = program;
+    QStringList arguments = spec.runArguments(tokens, choices, overrides);
+#ifdef Q_OS_LINUX
+    if (WineLauncher::isWindowsProgram(program)) {
+        const WineLauncher::Launch wine = WineLauncher::forRunner(spec, m_settings, environment);
+        if (!wine.problem.isEmpty()) {
+            ModDeploy::undo(modsRoot, game.titleId());
+            if (error)
+                *error = wine.problem;
+            m_gate.release(ProcessGate::Owner::Game);
+            return false;
+        }
+        note(QStringLiteral("%1 runs through %2, in the prefix %3.").arg(spec.name, wine.choice.why, wine.prefix));
+        const WineLauncher::Wrapped w = WineLauncher::wrap(wine.choice, spec, wine.prefix, program, arguments, environment, wine.gpuVendorId,
+                                                           WineLauncher::sharedFolders(spec, folder), tokens, wine.found);
+        environment = w.environment;
+        start = w.program;
+        arguments = w.arguments;
+    }
+#endif
     auto* p = new ProcessTree(this);
     m_process = p;
-    const QHash<QString, bool> choices = m_settings.runnerOptions(spec.id, game.titleId());
-    p->setProcessEnvironment(spec.processEnvironment(tokens, choices, true, overrides));
+    p->setProcessEnvironment(environment);
     p->setWorkingDirectory(QFileInfo(program).absolutePath());
     p->setProcessChannelMode(QProcess::MergedChannels);
     connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
@@ -347,7 +382,7 @@ bool EmulatorController::startRunner(const RunnerSpec& spec, const Game& game, Q
     m_windowReady = spec.windowReadyLine.isEmpty();
     m_killTimer.setInterval(spec.stopGraceMs);
     setState(State::Booting);
-    p->startTree(program, spec.runArguments(tokens, choices, overrides));
+    p->startTree(start, arguments);
     m_windowTimer.start();
     m_memoryTimer.start();
     pollMemory();

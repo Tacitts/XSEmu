@@ -115,6 +115,7 @@ add_library(xsemu_core STATIC
     src/core/TitleConfig.cpp src/core/TitleConfig.h
     src/core/Toolchains.cpp src/core/Toolchains.h
     src/core/WarmupController.cpp src/core/WarmupController.h
+    src/core/WineLauncher.cpp src/core/WineLauncher.h
 )
 target_include_directories(xsemu_core PUBLIC src src/core)
 target_compile_definitions(xsemu_core PUBLIC XSEMU_VERSION="${XSEMU_LAUNCHER_VERSION}")

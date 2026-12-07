@@ -10,6 +10,7 @@
 #include "RunnerInstall.h"
 #include "RunnerManager.h"
 #include "LaunchConfig.h"
+#include "WineLauncher.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -464,12 +465,32 @@ void WarmupController::startRunnerStep()
         return;
     }
 
-    auto* p = new ProcessTree(this);
-    m_process = p;
     // the game's choices reach a pre-cache the way they reach a run: its environment only, since
     // the pre-cache command line is the runner's own
-    p->setProcessEnvironment(m_spec->processEnvironment(tokens, m_settings.runnerOptions(m_spec->id, m_game.titleId()), true,
-                                                        m_settings.gameOverrides(m_game.titleId())));
+    QProcessEnvironment environment = m_spec->processEnvironment(tokens, m_settings.runnerOptions(m_spec->id, m_game.titleId()), true,
+                                                                 m_settings.gameOverrides(m_game.titleId()));
+    QString start = program;
+    // A full pass runs the rebuild arguments where the spec names them, so a runner whose
+    // incremental steps only cover what earlier runs drew warms every known pipeline instead.
+    QStringList arguments = RunnerSpec::expand(step.argsFor(m_progress.full), tokens);
+#ifdef Q_OS_LINUX
+    if (WineLauncher::isWindowsProgram(program)) {
+        const WineLauncher::Launch wine = WineLauncher::forRunner(*m_spec, m_settings, environment);
+        if (!wine.problem.isEmpty()) {
+            m_error = wine.problem;
+            onRunnerStepFinished(-1, static_cast<int>(QProcess::NormalExit));
+            return;
+        }
+        const WineLauncher::Wrapped w = WineLauncher::wrap(wine.choice, *m_spec, wine.prefix, program, arguments, environment, wine.gpuVendorId,
+                                                           WineLauncher::sharedFolders(*m_spec, m_game.folder), tokens, wine.found);
+        environment = w.environment;
+        start = w.program;
+        arguments = w.arguments;
+    }
+#endif
+    auto* p = new ProcessTree(this);
+    m_process = p;
+    p->setProcessEnvironment(environment);
     p->setWorkingDirectory(QFileInfo(program).absolutePath());
     connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
         while (p->canReadLine())
@@ -484,9 +505,7 @@ void WarmupController::startRunnerStep()
         }
     });
     emit progressChanged();
-    // A full pass runs the rebuild arguments where the spec names them, so a runner whose
-    // incremental steps only cover what earlier runs drew warms every known pipeline instead.
-    p->startTree(program, RunnerSpec::expand(step.argsFor(m_progress.full), tokens));
+    p->startTree(start, arguments);
 }
 
 void WarmupController::onRunnerLine(const QString& line)
