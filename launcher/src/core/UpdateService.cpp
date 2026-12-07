@@ -646,7 +646,8 @@ void UpdateService::replaceAppImage(const QString& asset, const ReleasePart& rel
     const QString previous = join(stagingDir(), QStringLiteral("previous.AppImage"));
     QFile::remove(previous);
     std::error_code linkError;
-    std::filesystem::create_hard_link(std::filesystem::path(m_appImage.toStdWString()), std::filesystem::path(previous.toStdWString()), linkError);
+    std::filesystem::create_hard_link(std::filesystem::path(QFile::encodeName(m_appImage).toStdString()),
+                                      std::filesystem::path(QFile::encodeName(previous).toStdString()), linkError);
     // a file system without hard links (FAT, exFAT, some network mounts) gets a copy instead
     if (linkError && !QFile::copy(m_appImage, previous)) {
         fail(QStringLiteral("Could not keep a copy of %1 to fall back on: %2; nothing was replaced.").arg(m_appImage, QString::fromStdString(linkError.message())));
@@ -664,8 +665,11 @@ void UpdateService::replaceAppImage(const QString& asset, const ReleasePart& rel
                                              "\"$2\"; code=$?; if [ $code -eq 126 ] || [ $code -eq 127 ]; then mv -f \"$3\" \"$2\" && exec \"$2\"; fi; exit $code"),
                               QStringLiteral("xsemu-launcher-update"), QString::number(QCoreApplication::applicationPid()), m_appImage, previous};
     if (!(m_startUpdater ? m_startUpdater(args) : QProcess::startDetached(QStringLiteral("/bin/sh"), args))) {
-        std::rename(QFile::encodeName(previous).constData(), QFile::encodeName(m_appImage).constData());
-        fail(QStringLiteral("Could not start the updater; XSEmu Launcher %1 was put back.").arg(launcherVersion()));
+        if (std::rename(QFile::encodeName(previous).constData(), QFile::encodeName(m_appImage).constData()) == 0)
+            fail(QStringLiteral("Could not start the updater; XSEmu Launcher %1 was put back.").arg(launcherVersion()));
+        else
+            fail(QStringLiteral("Could not start the updater. XSEmu Launcher %1 is in place at %2 (start it again); the previous one is kept at %3.")
+                     .arg(releasePart.version, m_appImage, previous));
         return;
     }
     restarting();

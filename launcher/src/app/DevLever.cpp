@@ -726,6 +726,7 @@ bool DevLever::prepare(const Options& o, QString* error)
     }
     seedShaderCache(); // the driver blobs the fixtures' finished warm-ups left
     qputenv("XSEMU_LAUNCHER_DATA", root(QStringLiteral("launcher")).toUtf8());
+    qunsetenv("APPIMAGE"); // the updater would otherwise tidy the folder beside a real AppImage
     qputenv("XCL_DATA_ROOT", root(QStringLiteral("xcl")).toUtf8());
     qputenv("XCL_DXIL_CACHE", root(QStringLiteral("dxil")).toUtf8());
     qputenv("XSEMU_RUNNERS_DIR", root(QStringLiteral("runners")).toUtf8());
