@@ -706,7 +706,7 @@ fn translate_with(
             let mut entry = Entry::new(Kind::Compute, MODEL);
             let StageIo::Cs(io) = &native.io else { return Err(Refusal::Stage(native.stage).into()) };
             entry.threads = [host_threads(layout, group_threads(io)?), 1, 1];
-            entry.wave_size = Some(32);
+            entry.wave_size = if std::env::var_os("ABL_NOPIN").is_some() { None } else { Some(32) };
             entry
         }
     };
