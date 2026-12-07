@@ -507,7 +507,11 @@ fn done(mut job: Job, landed: Landed) {
     let result = match plan.transform {
         Transform::Zlib => {
             stats::COUNTERS.inflated.fetch_add(1, Ordering::Relaxed);
-            timed_inflate(source, dst).inspect_err(|_| {
+            match timed_inflate(source, dst) {
+                Err(error::ZLIB_PARITY_FAIL) => inflate_again(&job, source, dst),
+                r => r,
+            }
+            .inspect_err(|_| {
                 stats::COUNTERS.inflate_failures.fetch_add(1, Ordering::Relaxed);
             })
         }
@@ -603,7 +607,8 @@ impl Failure {
     }
 
     /// Whether it can pass if the request runs again: memory the Core or the OS lacked for a moment, a page another
-    /// thread was changing, a read the OS turned away for its resources.
+    /// thread was changing, a read the OS turned away for its resources, a stream whose checksum failed twice (its
+    /// bytes may read whole again).
     fn passes(&self) -> bool {
         const NOT_ENOUGH_MEMORY: u32 = 8;
         const OUTOFMEMORY: u32 = 14;
@@ -616,6 +621,7 @@ impl Failure {
         const NOT_ENOUGH_QUOTA: u32 = 1816;
         match self.why {
             Why::Staging | Why::Landing | Why::Intermediate | Why::Pages | Why::Unwritable | Why::Unreadable => true,
+            Why::Inflate | Why::ZlibBcpack => self.hresult == error::ZLIB_PARITY_FAIL,
             Why::Read(e) => matches!(
                 e,
                 NOT_ENOUGH_MEMORY
@@ -682,10 +688,40 @@ fn failed(mut job: Job, f: Failure, read: u64) {
     finish(job, f.hresult, true, read, 0)
 }
 
+/// After `src` inflated into `dst` with a checksum that doesn't match: inflates it again into memory of its own and,
+/// if that matches, copies it to `dst`. The inflater reads back what it wrote, so a destination another writer changes
+/// meanwhile fails the checksum though the stream is whole; this tells the two apart in the log. A stream that fails
+/// again on its own has bad bytes, which a read again may not ([`Failure::passes`]).
+fn inflate_again(job: &Job, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
+    match timed(|| inflate::zlib_apart(src, dst)) {
+        Ok((n, differed)) => {
+            eprintln!(
+                "xsemu-core: DirectStorage: {} inflated with a checksum that didn't match, then whole into memory of its own: \
+                 its destination changed while it was inflated ({differed}; the memory there: {})",
+                described(job),
+                memory_at(dst.as_ptr() as u64 + differed.first as u64)
+            );
+            Ok(n)
+        }
+        Err(hr) => {
+            eprintln!(
+                "xsemu-core: DirectStorage: {} fails its checksum again inflated into memory of its own ({hr:#010x})",
+                described(job)
+            );
+            Err(hr)
+        }
+    }
+}
+
 /// Inflates zlib `src` into `dst`, timed under `storage.stage_times`.
 fn timed_inflate(src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
+    timed(|| inflate::zlib(src, dst))
+}
+
+/// An inflate, timed under `storage.stage_times`.
+fn timed<T>(inflate: impl FnOnce() -> Result<T, i32>) -> Result<T, i32> {
     let start = stats::stamp();
-    let result = inflate::zlib(src, dst);
+    let result = inflate();
     if let Some(start) = start {
         stats::COUNTERS.inflate_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
@@ -780,6 +816,25 @@ fn destination_view(pages: u64, offset: u32, size: u32) -> Option<xsemu_memory::
     xsemu_memory::core_view::CoreView::map(frames, u64::from(offset), u64::from(size)).ok()
 }
 
+/// What the memory at `at` is, as the OS has it: its type, protection, and the region and allocation it is in.
+fn memory_at(at: u64) -> String {
+    let mut m = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries this process's own address space into `m`.
+    if unsafe { VirtualQuery(Some(at as *const c_void), &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+        return "not known".into();
+    }
+    let kind = match m.Type.0 {
+        0x2_0000 => "private",
+        0x4_0000 => "mapped",
+        0x100_0000 => "image",
+        _ => "free",
+    };
+    format!(
+        "{kind}, protection {:#x}, in a region of {:#x} bytes at {:#x}, allocated at {:#x}",
+        m.Protect.0, m.RegionSize, m.BaseAddress as u64, m.AllocationBase as u64
+    )
+}
+
 fn writable(address: u64, len: usize) -> bool {
     let w = [PAGE_READWRITE, PAGE_WRITECOPY, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY];
     pages(address, len, |p| w.iter().any(|x| x.0 == p))
@@ -811,6 +866,8 @@ mod tests {
         assert!(!passes(error::END_OF_FILE, Why::PastEnd));
         assert!(!passes(error::END_OF_FILE, Why::Short(16)));
         assert!(!passes(error::ZLIB_BAD_DATA, Why::Inflate), "the same bytes inflate the same way");
+        assert!(passes(error::ZLIB_PARITY_FAIL, Why::Inflate), "a checksum failed on its own memory too: read again");
+        assert!(!passes(error::ZLIB_PARITY_FAIL, Why::Bcpack));
     }
 
     /// `pages` pages reserved, the first `committed` of them committed read-write and untouched.

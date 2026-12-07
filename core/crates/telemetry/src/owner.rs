@@ -28,7 +28,10 @@ pub enum Owner {
     /// thread stacks and the host DLLs' writable data.
     HostHeaps,
     /// Measured, never charged: write-combined and uncached private memory outside the Core's
-    /// ranges, what the GPU driver allocates for the GPU to read.
+    /// ranges: the GPU driver's view of each VRAM allocation, as many bytes as the allocation. It is
+    /// commit, not RAM: measured on an RTX 3080, 2 GB of textures, buffers or targets added 2 GB of
+    /// it and no working set, and only what spilled past VRAM took RAM (10 GB of targets on a 10 GB
+    /// card: 3.3 GB). The private working set (`ProcessMemory::private_working_set`) says what holds RAM.
     HostDriver,
     /// Measured, never charged: the private memory of the run's compile worker processes, which
     /// hold what the GPU driver allocates as it compiles. Outside this process, so not in its

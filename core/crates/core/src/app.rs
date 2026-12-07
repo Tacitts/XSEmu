@@ -175,6 +175,7 @@ fn main_loop(
 
     sampler::set_busy_cores(store.get(store.key::<bool>("telemetry.busy_cores").map_err(invalid)?));
     xsemu_telemetry::sites::set_on(store.get(store.key::<bool>("telemetry.memory_sites").map_err(invalid)?));
+    xsemu_telemetry::spans::set_on(store.get(store.key::<bool>("telemetry.memory_spans").map_err(invalid)?));
     let sample_store = store.clone();
     let sample_hz = keys.sample_hz;
     let _sampler = Sampler::start(move || Duration::from_secs_f64(1.0 / sample_store.get(sample_hz).clamp(1, 20) as f64))

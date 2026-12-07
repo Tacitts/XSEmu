@@ -10,7 +10,7 @@ use windows::Win32::System::Memory::{
     MemExtendedParameterAddressRequirements, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS,
     PAGE_READONLY, PAGE_READWRITE, VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect,
 };
-use xsemu_telemetry::ranges::{Span, span};
+use xsemu_telemetry::ranges::{Span, span_of};
 use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use crate::console::ADDRESS_END;
@@ -77,7 +77,7 @@ impl Region {
         if base.is_null() {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Region { base, len, committed: charge(owner, Domain::Ram, 0), _span: span(base as u64, len as u64) })
+        Ok(Region { base, len, committed: charge(owner, Domain::Ram, 0), _span: span_of(base as u64, len as u64, owner) })
     }
 
     fn reserve_as(at: Option<u64>, len: usize, owner: Owner, kind: VIRTUAL_ALLOCATION_TYPE) -> std::io::Result<Region> {
@@ -87,7 +87,7 @@ impl Region {
         if base.is_null() {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Region { base, len, committed: charge(owner, Domain::Ram, 0), _span: span(base as u64, len as u64) })
+        Ok(Region { base, len, committed: charge(owner, Domain::Ram, 0), _span: span_of(base as u64, len as u64, owner) })
     }
 
     pub fn base(&self) -> u64 {

@@ -30,7 +30,7 @@ use windows::core::Interface;
 use xsemu_memory::Region;
 use xsemu_memory::title_alloc::{self, ALLOCATOR_D3D, MemoryType, Pages};
 use xsemu_telemetry::alloc::owner_scope;
-use xsemu_telemetry::ranges::{Span, span};
+use xsemu_telemetry::ranges::{Span, span_of};
 use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use super::abi::Iface;
@@ -1439,7 +1439,7 @@ impl Resource {
                 true,
                 heap,
                 heap_flags,
-                Backing::Mapped { _span: span(at as u64, desc.Width) },
+                Backing::Mapped { _span: span_of(at as u64, desc.Width, Owner::TitleGraphics) },
                 Some(ram),
                 state,
             ));
