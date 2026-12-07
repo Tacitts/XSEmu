@@ -2,6 +2,7 @@
 
 #include "Game.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -15,6 +16,8 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #else
+#include <cerrno>
+#include <csignal>
 #include <unistd.h>
 #endif
 
@@ -124,10 +127,18 @@ Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot,
     Applied a;
     a.gameFolder = game.folder;
     const QString id = game.titleId();
-    QString why;
-    if (!undo(modsRoot, id, &why)) {
-        a.error = QStringLiteral("The mods an earlier run put in place could not all be taken out: %1").arg(why);
-        return a;
+    // what any earlier run left, for any game: plugins of another game may sit in this runner's folder
+    const QDir applied(QDir(modsRoot).filePath(QStringLiteral("applied")));
+    for (const QFileInfo& f : applied.entryInfoList({QStringLiteral("*.json")}, QDir::Files)) {
+        if (ownerRunning(modsRoot, f.completeBaseName())) {
+            a.error = QStringLiteral("Another XSEmu Launcher is playing a game with mods; close it before Play.");
+            return a;
+        }
+        QString why;
+        if (!undo(modsRoot, f.completeBaseName(), &why)) {
+            a.error = QStringLiteral("The mods an earlier run put in place could not all be taken out: %1").arg(why);
+            return a;
+        }
     }
     if (plan.isEmpty())
         return a;
@@ -155,7 +166,8 @@ Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot,
     // the record first, so whatever happens next can be undone
     const QString linked = linkFiles ? linkedFolder(game) : QString();
     const QString into = plugins.isEmpty() ? QString() : QDir::cleanPath(RunnerSpec::expand(spec.mods.pluginsInto, runnerTokens));
-    QJsonObject journal{{QStringLiteral("runner"), spec.id}, {QStringLiteral("linked"), linked}, {QStringLiteral("into"), into}};
+    QJsonObject journal{{QStringLiteral("runner"), spec.id}, {QStringLiteral("linked"), linked}, {QStringLiteral("into"), into},
+                        {QStringLiteral("pid"), QCoreApplication::applicationPid()}};
     QJsonArray entries;
     for (const auto& plugin : std::as_const(plugins))
         entries.append(QJsonObject{{QStringLiteral("name"), plugin.first}, {QStringLiteral("original"), QFileInfo::exists(QDir(into).filePath(plugin.first))}});
@@ -288,10 +300,36 @@ QStringList undoAll(const QString& modsRoot)
     QStringList left;
     const QDir dir(QDir(modsRoot).filePath(QStringLiteral("applied")));
     for (const QFileInfo& f : dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files)) {
-        if (!undo(modsRoot, f.completeBaseName()))
+        if (ownerRunning(modsRoot, f.completeBaseName()) || !undo(modsRoot, f.completeBaseName()))
             left << f.completeBaseName();
     }
     return left;
+}
+
+bool processRunning(qint64 pid)
+{
+    if (pid <= 0)
+        return false;
+#ifdef Q_OS_WIN
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!h)
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    DWORD code = 0;
+    const bool running = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return running;
+#else
+    return ::kill(pid_t(pid), 0) == 0 || errno == EPERM;
+#endif
+}
+
+bool ownerRunning(const QString& modsRoot, const QString& game)
+{
+    QFile f(journalPath(modsRoot, game));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const qint64 pid = qint64(QJsonDocument::fromJson(f.readAll()).object().value(QLatin1String("pid")).toDouble());
+    return pid != QCoreApplication::applicationPid() && processRunning(pid);
 }
 
 QString appliedFor(const QString& modsRoot, const QString& game)

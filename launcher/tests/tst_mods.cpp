@@ -10,6 +10,9 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtEndian>
@@ -31,6 +34,8 @@ private slots:
     void pluginsAreCopiedAndPutBack();
     void aRunnerWithoutModsPlaysTheGame();
     void switchingRunnerUndoesTheLastOne();
+    void anotherGamesPluginsAreTakenOutFirst();
+    void aRunningLaunchersModsAreLeftAlone();
     void catalogDeclaresHowEachRunnerLoadsMods();
     void catalogRefusesABadModsField_data();
     void catalogRefusesABadModsField();
@@ -439,6 +444,72 @@ void TestMods::switchingRunnerUndoesTheLastOne()
     QVERIFY(!QFileInfo::exists(secondInto));
     QVERIFY(!QFileInfo::exists(b.gameFolder));
     QCOMPARE(treeHash(game.folder), before);
+}
+
+// A plugin of one game's run that could not be taken out sits in a folder another game's runner loads
+// every DLL from: the next Play, of any game, takes it out first.
+void TestMods::anotherGamesPluginsAreTakenOutFirst()
+{
+    const Game a = makeGame(QStringLiteral("Coastline"));
+    const Game b = makeGame(QStringLiteral("Harbour"));
+    const ModLibrary lib(m_mods);
+    QString error;
+    write(QDir(m_dir->filePath(QStringLiteral("src/plugin"))).filePath(QStringLiteral("fps.dll")), "plugin");
+    QVERIFY(lib.add(m_dir->filePath(QStringLiteral("src/plugin")), a, QStringLiteral("FPS"), {}, &error));
+    const RunnerSpec spec = runner(QStringLiteral("dll-loader"), true, QStringLiteral("{runnerDir}/mods"), {QStringLiteral("dll")});
+    const QString into = QDir(Paths::runnerDir(spec.id)).filePath(QStringLiteral("mods"));
+    QVERIFY(ModDeploy::apply(spec, ModDeploy::plan(lib, a.titleId()), m_mods, a, spec.tokens(a.folder, {}, {}, {}, 0)).ok());
+    QVERIFY(QFileInfo::exists(QDir(into).filePath(QStringLiteral("fps.dll"))));
+
+    const ModDeploy::Applied run = ModDeploy::apply(spec, ModDeploy::plan(lib, b.titleId()), m_mods, b, spec.tokens(b.folder, {}, {}, {}, 0));
+    QVERIFY2(run.ok(), qPrintable(run.error));
+    QCOMPARE(run.gameFolder, b.folder);
+    QVERIFY(!QFileInfo::exists(QDir(into).filePath(QStringLiteral("fps.dll"))));
+    QVERIFY(ModDeploy::appliedFor(m_mods, a.titleId()).isEmpty());
+}
+
+// Another launcher still running put a game's mods in place: its game may be playing from them, so a
+// start leaves them and Play here refuses until that launcher is gone.
+void TestMods::aRunningLaunchersModsAreLeftAlone()
+{
+    const Game game = makeGame(QStringLiteral("Coastline"));
+    const ModLibrary lib(m_mods);
+    QString error;
+    write(QDir(m_dir->filePath(QStringLiteral("src/mod"))).filePath(QStringLiteral("Data/world.pak")), "world modded");
+    QVERIFY(lib.add(m_dir->filePath(QStringLiteral("src/mod")), game, QStringLiteral("World"), {}, &error));
+    const RunnerSpec spec = runner(QStringLiteral("linker"), true);
+    const ModDeploy::Applied first = ModDeploy::apply(spec, ModDeploy::plan(lib, game.titleId()), m_mods, game, spec.tokens(game.folder, {}, {}, {}, 0));
+    QVERIFY(first.ok());
+
+    QProcess other;
+#ifdef Q_OS_WIN
+    other.start(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("ping -n 30 127.0.0.1 >nul")});
+#else
+    other.start(QStringLiteral("sleep"), {QStringLiteral("30")});
+#endif
+    QVERIFY(other.waitForStarted());
+    QVERIFY(ModDeploy::processRunning(other.processId()));
+    const QString record = m_mods + QStringLiteral("/applied/") + game.titleId() + QStringLiteral(".json");
+    QFile f(record);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QJsonObject journal = QJsonDocument::fromJson(f.readAll()).object();
+    f.close();
+    journal.insert(QStringLiteral("pid"), double(other.processId()));
+    write(record, QJsonDocument(journal).toJson());
+
+    QVERIFY(ModDeploy::ownerRunning(m_mods, game.titleId()));
+    QCOMPARE(ModDeploy::undoAll(m_mods), QStringList{game.titleId()});
+    QVERIFY(QFileInfo::exists(first.gameFolder));
+    const ModDeploy::Applied refused = ModDeploy::apply(spec, ModDeploy::plan(lib, game.titleId()), m_mods, game, spec.tokens(game.folder, {}, {}, {}, 0));
+    QVERIFY(!refused.ok());
+    QVERIFY2(refused.error.contains(QStringLiteral("Another XSEmu Launcher")), qPrintable(refused.error));
+    QVERIFY(QFileInfo::exists(first.gameFolder));
+
+    other.kill();
+    QVERIFY(other.waitForFinished());
+    QVERIFY(!ModDeploy::ownerRunning(m_mods, game.titleId()));
+    QVERIFY(ModDeploy::undoAll(m_mods).isEmpty());
+    QVERIFY(!QFileInfo::exists(first.gameFolder));
 }
 
 void TestMods::catalogDeclaresHowEachRunnerLoadsMods()

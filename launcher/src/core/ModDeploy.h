@@ -56,7 +56,8 @@ struct Applied {
 };
 
 // Puts the plan in place for spec (runnerTokens: RunnerSpec::tokens, for {runnerDir}/{installDir}).
-// Undoes what an earlier run left first. A runner that loads no mods, or an empty plan, applies
+// Undoes what any earlier run left first, for every game, and refuses while that cannot be done or
+// another launcher that is still running put it there. A runner that loads no mods, or an empty plan, applies
 // nothing and plays the game's own folder.
 Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot, const Game& game,
               const QList<QPair<QString, QString>>& runnerTokens);
@@ -64,8 +65,13 @@ Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot,
 // Undoes what a run put in place for the game (nothing to undo: true). On false the record stays for
 // the next try, and error says what could not be put back.
 bool undo(const QString& modsRoot, const QString& game, QString* error = nullptr);
-// undo() for every game a run left something for; the games it could not undo.
+// undo() for every game a run left something for, except what a launcher still running put in place
+// (its game may be playing from it); the games it left.
 QStringList undoAll(const QString& modsRoot);
+// The launcher that put the game's mods in place is another process that is still running.
+bool ownerRunning(const QString& modsRoot, const QString& game);
+// Whether a process runs (OpenProcess on Windows, kill(pid, 0) elsewhere).
+bool processRunning(qint64 pid);
 // The runner the game's mods are in place for, while they are; empty when none are.
 QString appliedFor(const QString& modsRoot, const QString& game);
 

@@ -44,6 +44,13 @@ ModsCard::ModsCard(Services& services, bool manage, QWidget* parent)
     });
 }
 
+// the rows are rebuilt once the click or switch that changed them has returned: rebuilding deletes
+// the widget whose signal is still running
+void ModsCard::refreshLater()
+{
+    QMetaObject::invokeMethod(this, &ModsCard::refresh, Qt::QueuedConnection);
+}
+
 void ModsCard::setGame(const Game& game)
 {
     m_game = game;
@@ -174,12 +181,12 @@ void ModsCard::refresh()
         connect(up, &Button::clicked, this, [this, id, modId, i] {
             ModLibrary(Paths::modsDir()).move(id, modId, int(i) - 1);
             emit changed(id);
-            refresh();
+            refreshLater();
         });
         connect(down, &Button::clicked, this, [this, id, modId, i] {
             ModLibrary(Paths::modsDir()).move(id, modId, int(i) + 1);
             emit changed(id);
-            refresh();
+            refreshLater();
         });
         if (m_manage) {
             auto* remove = new Button({}, Button::Variant::Ghost, Button::Size::Tiny, QStringLiteral("trash"));
@@ -189,7 +196,7 @@ void ModsCard::refresh()
             connect(remove, &Button::clicked, this, [this, id, modId] {
                 ModLibrary(Paths::modsDir()).remove(modId);
                 emit changed(id);
-                refresh();
+                refreshLater();
             });
         }
         auto* on = new Toggle;
@@ -201,7 +208,7 @@ void ModsCard::refresh()
         connect(on, &Toggle::toggled, this, [this, id, modId](bool checked) {
             ModLibrary(Paths::modsDir()).setEnabled(id, modId, checked);
             emit changed(id);
-            refresh();
+            refreshLater();
         });
         add(row);
     }

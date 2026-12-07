@@ -22,6 +22,7 @@ signals:
     void changed(const QString& titleId); // a mod was switched, moved or removed
 
 private:
+    void refreshLater();
     Services& m_s;
     bool m_manage;
     Game m_game;
