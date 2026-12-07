@@ -141,6 +141,15 @@ elseif(UNIX AND NOT APPLE)
         endif()
     endif()
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # the GPU from Vulkan (HardwareInfo): the headers only, the loader is opened at run time
+    find_path(XSEMU_VULKAN_INCLUDE vulkan/vulkan_core.h)
+    if(NOT XSEMU_VULKAN_INCLUDE)
+        message(FATAL_ERROR "The Vulkan headers are needed on Linux (Ubuntu: libvulkan-dev).")
+    endif()
+    target_include_directories(xsemu_core PRIVATE ${XSEMU_VULKAN_INCLUDE})
+    target_link_libraries(xsemu_core PUBLIC ${CMAKE_DL_LIBS})
+endif()
 xsemu_warnings(xsemu_core)
 
 # ---- the launcher ----

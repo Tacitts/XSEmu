@@ -58,7 +58,7 @@ Linux (Ubuntu 24.04). Windows runners start through umu-run, Proton or Wine in a
 [docs/launcher-linux.md](../docs/launcher-linux.md) says how, and what is untested:
 
 ```sh
-sudo apt install cmake ninja-build g++ qt6-base-dev qt6-svg-dev
+sudo apt install cmake ninja-build g++ qt6-base-dev qt6-svg-dev libvulkan-dev
 cmake -S launcher -B build -G Ninja
 cmake --build build
 cd build && ctest --output-on-failure

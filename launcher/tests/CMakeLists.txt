@@ -127,4 +127,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(tst_winelauncher PRIVATE XSEMU_FAKE_WINE_TOOL="$<TARGET_FILE:fake-wine-tool>")
     # it starts a process named like an emulator, which the tests that ask "is another one running" would see
     set_tests_properties(tst_winelauncher PROPERTIES RESOURCE_LOCK emulator_slot)
+    # the GPU read from a Vulkan loader, with fake-vulkan standing in for libvulkan.so.1
+    add_library(fake-vulkan SHARED fake-vulkan.cpp)
+    target_include_directories(fake-vulkan PRIVATE ${XSEMU_VULKAN_INCLUDE})
+    xsemu_warnings(fake-vulkan)
+    xsemu_test(tst_hardwareinfo)
+    add_dependencies(tst_hardwareinfo fake-vulkan)
+    target_compile_definitions(tst_hardwareinfo PRIVATE XSEMU_FAKE_VULKAN="$<TARGET_FILE:fake-vulkan>")
 endif()

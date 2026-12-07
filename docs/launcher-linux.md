@@ -97,6 +97,17 @@ A game's mods for one run are a hard-linked copy of its folder beside it (docs/l
 made on the host, so the game must be on a file system that keeps hard links (ext4, Btrfs, XFS;
 not FAT or exFAT).
 
+## The GPU
+
+The runner recommendation, the runner cards and the Proton pick need the GPU's name, vendor and
+VRAM. On Linux `HardwareInfo` opens the system's Vulkan loader (`libvulkan.so.1`, at run time, so the
+launcher starts without one), makes an instance and lists the physical devices
+(`VulkanGpus::list`). The GPU is the discrete one with the most device-local memory, else an
+integrated one; a CPU renderer (llvmpipe, lavapipe) never counts (`VulkanGpus::pick`). Its VRAM is
+its largest device-local heap. With no loader or no driver, the first `/sys/class/drm/card*` with a
+vendor stands in: amdgpu names its card and VRAM there, NVIDIA's driver gives only the PCI ids.
+Building needs the Vulkan headers (Ubuntu: `libvulkan-dev`).
+
 ## Tracking and stopping a run
 
 A Wine run is not one process: umu-run starts pressure-vessel, which starts Proton's wine, which
@@ -113,7 +124,6 @@ wineserver included. The running-emulator scan reads a Wine process's Windows-st
 
 - The game opens in a window of its own with the launcher's game bar; it is not embedded in the
   launcher's window, and there is no Steam Deck Game Mode (gamescope) support.
-- The GPU is read from sysfs; a Vulkan device query (name, driver, VRAM) is the next step.
 - No Linux release package yet: build from source (launcher/README.md).
 
 ## Sources
