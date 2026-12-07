@@ -81,11 +81,22 @@ fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
     let mut out = Vec::new();
     // SAFETY: DRED's own structures, valid while the device lives.
     unsafe {
+        let plain = || dred.GetAutoBreadcrumbsOutput().map(|c| nodes(c.pHeadAutoBreadcrumbNode)).unwrap_or_default();
+        let unfinished = |n: &[Node]| n.iter().any(|n| n.done < n.count);
         let nodes = match dred.cast::<ID3D12DeviceRemovedExtendedData1>().and_then(|d| d.GetAutoBreadcrumbsOutput1()) {
-            Ok(crumbs) => nodes1(crumbs.pHeadAutoBreadcrumbNode),
+            Ok(crumbs) => {
+                let marked = nodes1(crumbs.pHeadAutoBreadcrumbNode);
+                let without = if unfinished(&marked) { Vec::new() } else { plain() };
+                if unfinished(&without) {
+                    out.push("dred: the breadcrumbs with markers show no unfinished list; those without do".into());
+                    without
+                } else {
+                    marked
+                }
+            }
             Err(e) => {
                 out.push(format!("dred: the breadcrumbs come without their markers ({e})"));
-                dred.GetAutoBreadcrumbsOutput().map(|c| nodes(c.pHeadAutoBreadcrumbNode)).unwrap_or_default()
+                plain()
             }
         };
         let marked: usize = nodes.iter().map(|n| n.marks.len()).sum();
@@ -107,10 +118,21 @@ fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
                 .map_or_else(|| unmarked(&n.marks, marked, marks()), |(at, text)| format!(", after marker {at}: {text}"));
             out.push(format!("dred: queue {}, list {}: {done} of {} commands done, stopped at {stopped}{mark}", n.queue, n.list, n.count));
         }
-        if out.len() == before {
-            out.push("dred: no unfinished list (breadcrumbs off, or the fault was outside a list)".into());
+        let listed = out.len() > before;
+        let fault = dred.GetPageFaultAllocationOutput().ok().filter(|f| f.PageFaultVA != 0);
+        if !listed {
+            out.push("dred: no unfinished list (breadcrumbs off, or the removal came from outside a list)".into());
         }
-        if let Ok(fault) = dred.GetPageFaultAllocationOutput() {
+        if fault.is_none() {
+            out.push(if listed {
+                "dred: no page fault".into()
+            } else {
+                "dred: no page fault either: the GPU wasn't stopped in a command of the Core's; the driver removed the device itself \
+                 (on NVIDIA, often its shader heap filling up as pipelines are made, or a reset)"
+                    .into()
+            });
+        }
+        if let Some(fault) = fault {
             let count = |mut n: *const D3D12_DRED_ALLOCATION_NODE| {
                 let mut names = Vec::new();
                 while let Some(a) = n.as_ref() {
