@@ -132,7 +132,7 @@ fn desc_key(d: &D3D12_RESOURCE_DESC) -> Desc {
 }
 
 /// Each queue's fence and the submit count it reaches once the work given to it by some moment is done.
-type Work = Vec<(ID3D12Fence, u64)>;
+pub(super) type Work = Vec<(ID3D12Fence, u64)>;
 
 impl Device {
     /// The host buffer standing in as `host` for buffers placed on title memory not all mapped: 64 KiB of VRAM, made
@@ -270,11 +270,13 @@ impl Device {
         let now = self.submitted_now();
         let released = {
             let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
-            views.stamp(now);
+            views.stamp(now.clone());
             // SAFETY: plain queries on live fences.
             views.release(|work| work.iter().all(|(fence, n)| unsafe { fence.GetCompletedValue() } >= *n))
         };
         drop(released);
+        // SAFETY: plain queries on live fences.
+        drop(self.chunks.settle(&now, |work| work.iter().all(|(fence, n)| unsafe { fence.GetCompletedValue() } >= *n)));
         super::activity::add(super::activity::Count::SyncUs, started.elapsed().as_micros() as u64);
     }
 

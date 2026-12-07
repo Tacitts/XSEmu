@@ -37,9 +37,10 @@ use super::abi::Iface;
 use super::bindless::AddressIndex;
 use super::com::{Class, Com, ComPtr, E_INVALIDARG, Hresult, S_OK, Unknown};
 use super::descriptors::HostView;
-use super::device::Device;
+use super::device::{Device, Work};
 use super::fill;
 use super::heaps::{Bindless, Bound, Views};
+use super::retire::Retiring;
 use super::small::Block;
 use super::states;
 use super::translate::Target;
@@ -78,6 +79,27 @@ pub struct Chunk {
     /// A section's view the heap was opened from, unmapped after the heap and its buffer are released: the last field,
     /// so it drops after them.
     _view: Option<SectionView>,
+    /// Where its heap, buffer, views and section view go when it does, until the GPU is done with them.
+    retired: Arc<Mutex<Retiring<Remains, Work>>>,
+}
+
+/// What a chunk leaves the GPU when it goes: kept until every queue has finished the work submitted while the
+/// directory could reach it ([`super::retire`]), then its views' slots go back to the bindless heap, its buffer and heap
+/// are released and its section view is unmapped, in that order.
+pub struct Remains {
+    views: Option<Views>,
+    bindless: Arc<Bindless>,
+    _raw: Option<ID3D12Resource>,
+    _heap: ID3D12Heap,
+    _view: Option<SectionView>,
+}
+
+impl Drop for Remains {
+    fn drop(&mut self) {
+        if let Some(v) = self.views.take() {
+            self.bindless.free_views(v);
+        }
+    }
 }
 
 /// A view of a window of a section, mapped for the Core alone.
@@ -187,9 +209,14 @@ impl Drop for Chunk {
                 None => self.bindless.unmap_pages(r.start, r.end - r.start),
             }
         }
-        if let Some(v) = self.views.take() {
-            self.bindless.free_views(v);
-        }
+        let remains = Remains {
+            views: self.views.take(),
+            bindless: self.bindless.clone(),
+            _raw: self._raw.take(),
+            _heap: self.heap.clone(),
+            _view: self._view.take(),
+        };
+        self.retired.lock().unwrap_or_else(|e| e.into_inner()).retire(remains);
     }
 }
 
@@ -380,6 +407,8 @@ pub struct Chunks {
     /// The largest window opened: a window covering a byte starts less than this before it.
     largest: AtomicU64,
     raw: Mutex<RawPages>,
+    /// What closed chunks left the GPU, until it's done with it.
+    retired: Arc<Mutex<Retiring<Remains, Work>>>,
 }
 
 /// The 64 KiB title pages placed raw buffer views named, kept in the address directory as whatever is mapped there for
@@ -418,6 +447,12 @@ enum RawPage {
 }
 
 impl Chunks {
+    /// A descriptor sync before a submit: releases what closed chunks left once the queues' work it was stamped with is
+    /// `done`, and stamps what closed since the last with the work submitted as of `now` ([`Retiring::settle`]).
+    pub fn settle(&self, now: &Work, done: impl Fn(&Work) -> bool) -> Vec<Remains> {
+        self.retired.lock().unwrap_or_else(|e| e.into_inner()).settle(now, done)
+    }
+
     /// Keeps the 64 KiB pages under `[address, address + len)` in the directory for a placed raw buffer view, as
     /// whatever is mapped there, from now on: no resource is made for it. Pages a raw view named before are left as they
     /// are, as they follow their mapping on their own, but for those with nothing mapped when last taken, taken again.
@@ -769,6 +804,7 @@ impl Chunks {
                 confirmed: AtomicU64::new(0),
                 generation: 0,
                 _view: view,
+                retired: self.retired.clone(),
             });
         }
         let Source::Allocation(base) = source else { return Err(invalid("a section's window opened as an allocation")) };
@@ -794,6 +830,7 @@ impl Chunks {
             confirmed: AtomicU64::new(0),
             generation,
             _view: None,
+            retired: self.retired.clone(),
         })
     }
 }
