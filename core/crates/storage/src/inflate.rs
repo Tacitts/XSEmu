@@ -65,6 +65,8 @@ pub struct Differed {
     pub first: usize,
     pub last: usize,
     pub zeros: usize,
+    /// The first few that differed: offset, the byte the destination held and the output's.
+    pub seen: [(usize, u8, u8); 4],
 }
 
 impl Differed {
@@ -74,6 +76,9 @@ impl Differed {
             if h != w {
                 if d.bytes == 0 {
                     d.first = i;
+                }
+                if let Some(s) = d.seen.get_mut(d.bytes) {
+                    *s = (i, h, w);
                 }
                 d.bytes += 1;
                 d.last = i;
@@ -88,7 +93,13 @@ impl std::fmt::Display for Differed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.bytes {
             0 => write!(f, "it held the whole output by then"),
-            n => write!(f, "{n} bytes differed, from {:#x} to {:#x}, {} of them zero", self.first, self.last, self.zeros),
+            n => {
+                write!(f, "{n} bytes differed, from {:#x} to {:#x}, {} of them zero:", self.first, self.last, self.zeros)?;
+                for (at, held, whole) in &self.seen[..n.min(self.seen.len())] {
+                    write!(f, " at {at:#x} {held:#04x} for {whole:#04x}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -144,19 +155,19 @@ mod tests {
     #[test]
     fn a_stream_inflated_apart_lands_whole_and_a_failed_one_leaves_the_destination() {
         let packed = compress_to_vec_zlib(&data(), 6);
-        let mut out = data();
-        out[100..110].fill(0);
-        out[5000] ^= 0xFF;
-        let differed = zlib_apart(&packed, &mut out).map(|(n, d)| (n, d, d.to_string()));
-        let zeros = data()[100..110].iter().filter(|&&b| b != 0).count();
-        assert_eq!(
-            differed,
-            Ok((
-                20_000,
-                Differed { bytes: zeros + 1, first: 100, last: 5000, zeros },
-                format!("{} bytes differed, from 0x64 to 0x1388, {zeros} of them zero", zeros + 1)
-            ))
+        let whole = data();
+        let mut out = whole.clone();
+        out[0x64] ^= 1;
+        out[0x1388] ^= 0xFF;
+        let differed = zlib_apart(&packed, &mut out).map(|(n, d)| (n, d.bytes, d.first, d.last, d.zeros, d.to_string()));
+        let text = format!(
+            "2 bytes differed, from 0x64 to 0x1388, 0 of them zero: at 0x64 {:#04x} for {:#04x} at 0x1388 {:#04x} for {:#04x}",
+            whole[0x64] ^ 1,
+            whole[0x64],
+            whole[0x1388] ^ 0xFF,
+            whole[0x1388]
         );
+        assert_eq!(differed, Ok((20_000, 2, 0x64, 0x1388, 0, text)));
         assert_eq!(out, data());
         let mut sum = packed.clone();
         let last = sum.len() - 1;

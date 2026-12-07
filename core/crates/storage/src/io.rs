@@ -697,8 +697,9 @@ fn inflate_again(job: &Job, src: &[u8], dst: &mut [u8]) -> Result<usize, i32> {
         Ok((n, differed)) => {
             eprintln!(
                 "xsemu-core: DirectStorage: {} inflated with a checksum that didn't match, then whole into memory of its own: \
-                 its destination changed while it was inflated ({differed})",
-                described(job)
+                 its destination changed while it was inflated ({differed}; the memory there: {})",
+                described(job),
+                memory_at(dst.as_ptr() as u64 + differed.first as u64)
             );
             Ok(n)
         }
@@ -813,6 +814,25 @@ fn destination_view(pages: u64, offset: u32, size: u32) -> Option<xsemu_memory::
     // SAFETY: the title's array of `count` page numbers, readable (checked just now).
     let frames = unsafe { std::slice::from_raw_parts(pages as *const u64, count) };
     xsemu_memory::core_view::CoreView::map(frames, u64::from(offset), u64::from(size)).ok()
+}
+
+/// What the memory at `at` is, as the OS has it: its type, protection, and the region and allocation it is in.
+fn memory_at(at: u64) -> String {
+    let mut m = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries this process's own address space into `m`.
+    if unsafe { VirtualQuery(Some(at as *const c_void), &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+        return "not known".into();
+    }
+    let kind = match m.Type.0 {
+        0x2_0000 => "private",
+        0x4_0000 => "mapped",
+        0x100_0000 => "image",
+        _ => "free",
+    };
+    format!(
+        "{kind}, protection {:#x}, in a region of {:#x} bytes at {:#x}, allocated at {:#x}",
+        m.Protect.0, m.RegionSize, m.BaseAddress as u64, m.AllocationBase as u64
+    )
 }
 
 fn writable(address: u64, len: usize) -> bool {
