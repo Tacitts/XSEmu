@@ -360,7 +360,7 @@ QWidget* FirstLaunchPage::buildConsole()
     row->addWidget(seriesX);
     c->addLayout(row);
 
-    auto* note = new InfoNote({});
+    auto* note = new InfoNote;
     c->addWidget(note);
     // the hardware is read in the background when the launcher starts; the note fills in when it lands
     const auto showHardware = [this, note] {
