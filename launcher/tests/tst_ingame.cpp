@@ -113,7 +113,7 @@ void TestInGame::initTestCase()
     QVERIFY(!standIn.id.isEmpty());
     standIn.id = kStandIn;
     standIn.name = QStringLiteral("Stand-in fork");
-    standIn.windowsOnly = false;
+    standIn.linuxBuild.support = RunnerSpec::LinuxSupport::Supported;
     standIn.executable = QStringLiteral("native/kelvaroq-engine.exe");
     standIn.windowReadyLine = QStringLiteral("presenting to a window");
     standIn.options.clear();

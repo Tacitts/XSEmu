@@ -28,7 +28,7 @@ NV = {
     "summary": "A runner.",
     "licence": "GPL-3.0",
     "note": "Starts in Series S mode. DLSL needs NVIDIA's files. The runner can fetch optional graphics components itself.",
-    "windowsOnly": True,
+    "linux": {"support": "experimental", "note": "Experimental on Linux."},
     "install": "release",
     "releaseTag": "v2026.11.28.03",
     "assetName": "victory.exe",

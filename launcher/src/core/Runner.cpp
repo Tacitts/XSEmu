@@ -16,6 +16,8 @@
 #include <QUrl>
 #include <QRegularExpression>
 
+#include <algorithm>
+
 QString RunnerSpec::pinnedVersion() const
 {
     if (isLocal())
@@ -76,12 +78,63 @@ QString RunnerSpec::runtimeProblem() const
         .arg(name, QDir::toNativeSeparators(path), runtimeHint);
 }
 
+bool RunnerSpec::availableHere() const
+{
+#ifdef Q_OS_WIN
+    return true;
+#else
+    return linuxBuild.support != LinuxSupport::None;
+#endif
+}
+
+QString RunnerSpec::notHereReason() const
+{
+    if (availableHere())
+        return {};
+    return linuxBuild.note.isEmpty() ? QStringLiteral("Runs on Windows only.") : linuxBuild.note;
+}
+
+RunnerSpec RunnerSpec::forLinux() const
+{
+    RunnerSpec s = *this;
+    LinuxBuild& l = s.linuxBuild;
+    if (l.hasOwnPin()) {
+        s.releaseTag = l.releaseTag;
+        s.assetName = l.assetName;
+        s.assetSha256 = l.assetSha256;
+        s.assetUrl = l.assetUrl;
+        if (!l.executable.isEmpty())
+            s.executable = l.executable;
+        s.fileSha256 = l.fileSha256;
+        s.brokenVersions.clear();
+        for (Mirror& m : s.mirrors)
+            m.assetUrl.clear();
+        s.mirrors.erase(std::remove_if(s.mirrors.begin(), s.mirrors.end(), [](const Mirror& m) { return m.repo.isEmpty(); }), s.mirrors.end());
+        l.releaseTag.clear();
+        l.assetName.clear();
+        l.assetSha256.clear();
+        l.assetUrl.clear();
+        l.executable.clear();
+        l.fileSha256.clear();
+    }
+    s.setup.erase(std::remove_if(s.setup.begin(), s.setup.end(), [&l](const SetupStep& step) { return l.skipSetup.contains(step.key); }), s.setup.end());
+    if (!l.recommendFor.isEmpty()) {
+        s.recommendFor = l.recommendFor.first();
+        s.recommendAlsoFor = l.recommendFor.mid(1);
+    } else {
+        s.recommendFor = Vendor::Any;
+        s.recommendAlsoFor.clear();
+        s.recommendMaxVramBytes = 0;
+    }
+    if (l.support == LinuxSupport::Experimental && !l.note.isEmpty() && !s.disclaimer.startsWith(l.note))
+        s.disclaimer = s.disclaimer.isEmpty() ? l.note : l.note + QLatin1Char(' ') + s.disclaimer;
+    return s;
+}
+
 bool RunnerSpec::isPinned() const
 {
-#ifndef Q_OS_WIN
-    if (windowsOnly)
+    if (!availableHere())
         return false;
-#endif
     switch (install) {
     case Install::BuiltIn: return true;
     case Install::ReleaseAsset: return !releaseTag.isEmpty() && !assetName.isEmpty() && assetSha256.size() == 64;

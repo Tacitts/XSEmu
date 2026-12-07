@@ -86,7 +86,54 @@
         "disclaimer": {"type": "string"},
         "replacedBy": {"type": "string", "description": "Id of the runner that took this one's place."},
         "consoleOnly": {"enum": ["anaconda", "lockhart"]},
-        "windowsOnly": {"type": "boolean"},
+        "linux": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["support"],
+          "description": "How the runner fares on Linux, where the launcher runs its Windows program through Proton (umu-run) or Wine in a prefix of the runner's own (docs/launcher-linux.md). Without this block the runner is not available on Linux. The Windows launcher ignores it.",
+          "properties": {
+            "support": {
+              "enum": ["none", "experimental", "supported"],
+              "description": "none: not installable on Linux. experimental: installable, its card warns with the note. supported: installable and recommended for recommendFor."
+            },
+            "note": {"type": "string", "description": "Shown on the runner's card on Linux: why it is experimental or not available. Required unless supported."},
+            "releaseTag": {"type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$", "description": "A Linux package of the runner, pinned in place of the Windows one: releaseTag, assetName and assetSha256 together."},
+            "assetName": {"type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$"},
+            "assetSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "assetUrl": {"type": "string", "pattern": "^https://[^\\s]+$"},
+            "executable": {"type": "string", "description": "The program inside the Linux package; absent: the Windows one's path."},
+            "fileSha256": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+            "recommendFor": {"type": "array", "items": {"enum": ["amd", "nvidia"]}, "description": "The GPU vendors the recommendation picks it for on Linux; absent: none. Supported runners only."},
+            "wine": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The runner's prefix and the environment of its Wine runs.",
+              "properties": {
+                "winetricks": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9_]{1,64}$"}, "description": "winetricks verbs run once in its prefix, in order."},
+                "prefixFiles": {
+                  "type": "array",
+                  "description": "Files put into the prefix once after the verbs, from a pinned download.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["url", "sha256", "to"],
+                    "properties": {
+                      "url": {"type": "string", "pattern": "^https://[^\\s]+$"},
+                      "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Of the file put in place (the member, for a cabinet)."},
+                      "cabMember": {"type": "string", "description": "The member of the downloaded cabinet to take (needs cabextract)."},
+                      "to": {"type": "string", "description": "Its path under the prefix's drive_c."},
+                      "replaces": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "description": "Put in place only over a file with one of these SHA-256s; absent: only where there is none."}
+                    }
+                  }
+                },
+                "environment": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*="}},
+                "nvidiaEnvironment": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*="}},
+                "amdEnvironment": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*="}},
+                "skipSetup": {"type": "array", "items": {"type": "string"}, "description": "Keys of its setup steps that do not apply under Wine (a Windows driver profile)."}
+              }
+            }
+          }
+        },
         "recommendFor": {"enum": ["amd", "nvidia"]},
         "recommendWhy": {"type": "string"},
         "recommendMinRamGiB": {"type": "integer", "minimum": 0, "maximum": 4096},

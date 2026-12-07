@@ -729,8 +729,8 @@ void FirstLaunchPage::refreshRunners()
         if (status.state == State::UpdateAvailable)
             row.status->setText(QStringLiteral("Installed · update available"));
         RunnerUi::updatePrecacheBadge(row.precache, *spec, m_s.settings.xsemuWarmup());
-        if (status.state == State::Unavailable && spec->windowsOnly)
-            row.status->setToolTip(QStringLiteral("Runs on Windows only."));
+        if (status.state == State::Unavailable && !spec->availableHere())
+            row.status->setToolTip(spec->notHereReason());
     }
     // a runner the catalogue no longer has (the user removed one) leaves no row behind
     for (auto it = m_runnerCards.begin(); it != m_runnerCards.end();) {

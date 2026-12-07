@@ -543,7 +543,7 @@ private slots:
         Catalog catalog([&](RunnerSpec& r) {
             if (r.id != u"larp"_s)
                 return;
-            r.windowsOnly = false;
+            r.linuxBuild.support = RunnerSpec::LinuxSupport::Supported;
             r.assetName = u"larp.exe"_s;
             r.assetUrl = QUrl::fromLocalFile(asset).toString();
             r.assetSha256 = sha(read(asset));

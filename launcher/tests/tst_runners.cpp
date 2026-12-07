@@ -1247,7 +1247,7 @@ void TestRunners::sandbarInstallsFromItsZip()
 #endif
     RunnerSpec spec = *Runners::find(QStringLiteral("sandbar"));
     spec.id = QStringLiteral("sandbar-fixture");
-    spec.windowsOnly = false;
+    spec.linuxBuild.support = RunnerSpec::LinuxSupport::Supported;
     spec.assetUrl = QUrl::fromLocalFile(zip).toString();
     // the fixture stands in for every home: its copy on the community mirror would serve the real release
     spec.mirrors.clear();

@@ -142,7 +142,7 @@ void TestControllers::initTestCase()
         RunnerSpec r = entry(id);
         r.id = as;
         r.name = as;
-        r.windowsOnly = false;
+        r.linuxBuild.support = RunnerSpec::LinuxSupport::Supported;
         return r;
     };
     QCOMPARE(entry(QStringLiteral("victory-lite")).precache.size(), 1);

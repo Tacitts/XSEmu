@@ -27,7 +27,33 @@
       "recommendWhy": "larp's author lists an NVIDIA GPU as a requirement",
       "licence": "GPL-3.0-or-later",
       "note": "The author's release package, hosted by XSEmu with larp's source beside it; from 2026.12.06 XSEmu's copy adds NVIDIA's DLSS and Streamline and AMD's FSR, which the author's package leaves for its own script to download, the same files under their own licences. It includes larp's compiled replacement shaders, made from game files. larp needs one NVIDIA driver setting, a larger shader heap: the launcher checks it before Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below). The first run holds the game at its menu, with a count across the top, until about 58,000 pipelines are made: minutes to an hour depending on the processor. Later runs reuse them, so keep the cache. Its author lists an NVIDIA card with a current driver as a requirement.",
-      "windowsOnly": true,
+      "linux": {
+        "support": "experimental",
+        "note": "Experimental on Linux: the Windows package runs through Proton, and nobody has reported it playing there yet.",
+        "wine": {
+          "winetricks": ["d3dcompiler_47"],
+          "prefixFiles": [
+            {
+              "url": "https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab",
+              "sha256": "3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914",
+              "cabMember": "fil3585cb2ea5db13cc0838f8d06b5c9679",
+              "to": "windows/system32/d3dcompiler_47.dll",
+              "replaces": ["e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4"]
+            }
+          ],
+          "environment": ["VKD3D_CONFIG=pipeline_library_app_cache"],
+          "nvidiaEnvironment": [
+            "PROTON_FORCE_NVAPI=1",
+            "VKD3D_FILTER_DEVICE_NAME=NVIDIA",
+            "DXVK_FILTER_DEVICE_NAME=NVIDIA",
+            "__GL_SHADER_DISK_CACHE=1",
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+            "__GL_SHADER_DISK_CACHE_PATH={runnerDir}/cache/gl-shader-cache"
+          ],
+          "amdEnvironment": ["AMD_VULKAN_ICD=RADV", "PROTON_FSR4_UPGRADE=1"],
+          "skipSetup": ["nvidiaProfile"]
+        }
+      },
       "install": "release",
       "releaseTag": "2026.12.06",
       "assetName": "larp-win64-xsemu.zip",
@@ -246,7 +272,32 @@
       "recommendWhy": "larp (AMD) is larp with fixes for Radeon GPUs",
       "licence": "GPL-3.0-or-later",
       "note": "Its author's release package, unchanged. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS files under NVIDIA's own licence (unused on AMD cards). The first start translates every shader and builds the pipelines: 20 to 30 minutes once, and again after an update. For NVIDIA cards, use larp.",
-      "windowsOnly": true,
+      "linux": {
+        "support": "experimental",
+        "note": "Experimental on Linux: the Windows package runs through Proton, and nobody has reported it playing there yet.",
+        "wine": {
+          "winetricks": ["d3dcompiler_47"],
+          "prefixFiles": [
+            {
+              "url": "https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab",
+              "sha256": "3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914",
+              "cabMember": "fil3585cb2ea5db13cc0838f8d06b5c9679",
+              "to": "windows/system32/d3dcompiler_47.dll",
+              "replaces": ["e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4"]
+            }
+          ],
+          "environment": ["VKD3D_CONFIG=pipeline_library_app_cache"],
+          "nvidiaEnvironment": [
+            "PROTON_FORCE_NVAPI=1",
+            "VKD3D_FILTER_DEVICE_NAME=NVIDIA",
+            "DXVK_FILTER_DEVICE_NAME=NVIDIA",
+            "__GL_SHADER_DISK_CACHE=1",
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+            "__GL_SHADER_DISK_CACHE_PATH={runnerDir}/cache/gl-shader-cache"
+          ],
+          "amdEnvironment": ["AMD_VULKAN_ICD=RADV", "PROTON_FSR4_UPGRADE=1"]
+        }
+      },
       "install": "release",
       "releaseTag": "v2026.12.06-amd-4.5.1",
       "assetName": "larp-amd-fix-4.5.1.zip",
@@ -594,7 +645,33 @@
       "recommendWhy": "GIMZZY's notes list an NVIDIA GPU with a current driver as a requirement",
       "licence": "GPL-3.0-or-later",
       "note": "Its author's package, hosted by XSEmu less two third-party mods it carried without their licences; its author published no source with this build. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS and Streamline files under NVIDIA's own licence. The first start compiles every pipeline at the title's menu: about 13 minutes, once. Against crashes it needs one NVIDIA driver setting: the launcher checks it before Play and sets it with its author's script on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove puts it back).",
-      "windowsOnly": true,
+      "linux": {
+        "support": "experimental",
+        "note": "Experimental on Linux: the Windows package runs through Proton, and nobody has reported it playing there yet.",
+        "wine": {
+          "winetricks": ["d3dcompiler_47"],
+          "prefixFiles": [
+            {
+              "url": "https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab",
+              "sha256": "3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914",
+              "cabMember": "fil3585cb2ea5db13cc0838f8d06b5c9679",
+              "to": "windows/system32/d3dcompiler_47.dll",
+              "replaces": ["e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4"]
+            }
+          ],
+          "environment": ["VKD3D_CONFIG=pipeline_library_app_cache"],
+          "nvidiaEnvironment": [
+            "PROTON_FORCE_NVAPI=1",
+            "VKD3D_FILTER_DEVICE_NAME=NVIDIA",
+            "DXVK_FILTER_DEVICE_NAME=NVIDIA",
+            "__GL_SHADER_DISK_CACHE=1",
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+            "__GL_SHADER_DISK_CACHE_PATH={runnerDir}/cache/gl-shader-cache"
+          ],
+          "amdEnvironment": ["AMD_VULKAN_ICD=RADV", "PROTON_FSR4_UPGRADE=1"],
+          "skipSetup": ["nvidiaProfile"]
+        }
+      },
       "install": "release",
       "releaseTag": "2.0.0",
       "assetName": "Gimzzy-Larp_3-xsemu.zip",
@@ -1005,7 +1082,37 @@
       "recommendWhy": "larp (Community) publishes its Windows release for NVIDIA GPUs",
       "licence": "GPL-3.0-or-later",
       "note": "Its maintainers' release package, unchanged. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS files under NVIDIA's own licence. Against the game stopping with a removed device on an NVIDIA card it needs the driver's shader heap raised once: the launcher asks before the first Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove takes it away). The first start translates every shader and builds the pipelines; later runs and most updates reuse them, so keep the cache.",
-      "windowsOnly": true,
+      "linux": {
+        "support": "supported",
+        "note": "Runs through Proton with the Linux package its maintainers publish on their Linux test channel. Their Linux reports are mostly crashes after some minutes of play, more often on AMD cards.",
+        "releaseTag": "v1.2.3-linux.1",
+        "assetName": "larp-v1.2.3-linux.1-linux-FULL.zip",
+        "assetSha256": "1e168d21a0dc693abd8da6fc4e63f37bfcb3bba7a16383b1182b4279ebe611de",
+        "recommendFor": ["nvidia", "amd"],
+        "wine": {
+          "winetricks": ["d3dcompiler_47"],
+          "prefixFiles": [
+            {
+              "url": "https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab",
+              "sha256": "3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914",
+              "cabMember": "fil3585cb2ea5db13cc0838f8d06b5c9679",
+              "to": "windows/system32/d3dcompiler_47.dll",
+              "replaces": ["e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4"]
+            }
+          ],
+          "environment": ["VKD3D_CONFIG=pipeline_library_app_cache"],
+          "nvidiaEnvironment": [
+            "PROTON_FORCE_NVAPI=1",
+            "VKD3D_FILTER_DEVICE_NAME=NVIDIA",
+            "DXVK_FILTER_DEVICE_NAME=NVIDIA",
+            "__GL_SHADER_DISK_CACHE=1",
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+            "__GL_SHADER_DISK_CACHE_PATH={runnerDir}/cache/gl-shader-cache"
+          ],
+          "amdEnvironment": ["AMD_VULKAN_ICD=RADV", "LARP_AMD_GLASS_PREPASS=1", "PROTON_FSR4_UPGRADE=1"],
+          "skipSetup": ["nvidiaProfile"]
+        }
+      },
       "install": "release",
       "releaseTag": "v1.2.3",
       "assetName": "larp-v1.2.3-windows-FULL.zip",
@@ -1328,12 +1435,22 @@
       "licence": "GPL-3.0-or-later",
       "note": "Without GPU upload heaps it still runs, a little slower, and says so in a message box at the start. RTX 20 runs it without the memory model; GTX cards do not run it. Needs 32 GB of RAM. Its first start asks whether to fetch NVIDIA's DLSS files from NVIDIA's GitHub (and on Windows 10 Microsoft's Direct3D 12 runtime); the runner does that itself, this launcher never does. MFG Unlocker, a third-party mod it can load, stays off. It doesn't check the console licence. victory.exe is unsigned, so Windows and some antivirus programs warn about it.",
       "disclaimer": "SandBar's memory model puts the title's memory in the card's own memory through resizable BAR (ReBar), using Direct3D 12 GPU upload heaps. Microsoft's runtime offers them only on Windows 11 24H2 (build 26100) or newer, and only when all of the card's memory is visible through ReBar. Windows 10 and Windows 11 23H2 or older never offer them, even with ReBar on. NVIDIA gives GeForce RTX 20 and GTX 16 cards no ReBar support, so they cannot use it at all.",
-      "windowsOnly": true,
       "recommendFor": "nvidia",
       "recommendWhy": "SandBar continues the TrustNo1 NVIDIA fork with a memory model for GeForce RTX cards with resizable BAR",
       "recommendMinRamGiB": 30,
       "recommendNeedsMeshShaders": true,
       "recommendNeedsGpuUploadHeaps": true,
+      "linux": {
+        "support": "experimental",
+        "note": "Experimental on Linux: its authors' own Proton runs were short, and they do not show it is stable or playable there. Its memory model needs GPU upload heaps, which Proton's Direct3D 12 may not offer.",
+        "wine": {
+          "nvidiaEnvironment": [
+            "__GL_SHADER_DISK_CACHE=1",
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+            "__GL_SHADER_DISK_CACHE_PATH={runnerDir}/cache/gl-shader-cache"
+          ]
+        }
+      },
       "install": "release",
       "releaseTag": "v0.3.2",
       "assetName": "VIctory-SandBar-0.3.2-5f53e6a5.zip",
@@ -1538,9 +1655,19 @@
       "badge": "NVIDIA RTX",
       "licence": "GPL-3.0",
       "note": "Starts in Series S mode. DLSS needs NVIDIA's files, which this release does not include. The runner can fetch optional graphics components itself, including the Direct3D 12 runtime on Windows 10. MFG Unlocker, a third-party mod it can load, stays off. Its first start reads the F1 settings TrustNo1 NVIDIA saved.",
-      "windowsOnly": true,
       "recommendFor": "nvidia",
       "recommendWhy": "Darner (formerly the TrustNo1 NVIDIA fork) is tuned for NVIDIA RTX GPUs",
+      "linux": {
+        "support": "experimental",
+        "note": "Experimental on Linux: its authors' own Proton runs were short, and they do not show it is stable or playable there.",
+        "wine": {
+          "nvidiaEnvironment": [
+            "__GL_SHADER_DISK_CACHE=1",
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+            "__GL_SHADER_DISK_CACHE_PATH={runnerDir}/cache/gl-shader-cache"
+          ]
+        }
+      },
       "install": "release",
       "releaseTag": "v2026.12.04.01",
       "assetName": "darner.exe",
@@ -1780,12 +1907,15 @@
       "licence": "GPL-3.0",
       "note": "The first setup is a long build, and its first start translates the game's shaders (minutes with a black screen) unless you warm up first. Needs a GPU with hardware mesh shaders and shader model 6.6 (GTX 16xx, RTX 20xx and later, RX 6000 and later, or Arc). Always runs the game as a Series S, as its own 4 GB launcher does. On Windows 10, put Microsoft's D3D12Core.dll (Agility SDK 1.620.2) in a D3D12 folder beside victory.exe first, as its README's troubleshooting table says; this launcher does not place it.",
       "consoleOnly": "lockhart",
-      "windowsOnly": true,
       "recommendWhy": "LITE 4 GB is tuned for a 4 GB VRAM, 16 GB RAM PC and needs hardware mesh shaders (GTX 16xx or later, RX 6000 or later, or Arc)",
       "recommendMinRamGiB": 14,
       "recommendMinVramGiB": 2,
       "recommendMaxVramGiB": 6,
       "recommendNeedsMeshShaders": true,
+      "linux": {
+        "support": "none",
+        "note": "Not available on Linux: it builds from source with Visual Studio's C++ tools, which the launcher cannot set up there."
+      },
       "install": "source",
       "commit": "7b26ecbae1ada4f6015503439c1bba134f3b0213",
       "tree": "afa3dba71e2ba0837d549af191148f0fdfa190e2",

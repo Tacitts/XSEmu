@@ -14,6 +14,9 @@ schema cannot say:
   * a mirror is not the runner's own repository, and no mirror is listed twice,
   * brokenVersions never names the pin (the launcher would refuse to run the version it installs), and
     is not set on a replaced runner (it has no update to offer),
+  * a "linux" block pins releaseTag, assetName and assetSha256 together or not at all, only for a
+    release runner; says why in a note unless the runner is supported there; is recommended only when
+    supported; and skips only setup steps the runner has,
   * a switch that passes "--" (what follows is the game's) is the last to pass arguments: the launcher
     passes each switch's arguments in order and then each setting's, so any that came later would
     reach the game,
@@ -94,6 +97,29 @@ def problems(path: Path, validator) -> list[str]:
             if "--" in args:
                 out.append(f"{runner_id}: the switch {key!r} passes \"--\" but {passing[n + 1][0]!r} passes arguments after it, "
                            "which would reach the game")
+
+    for runner in runners:
+        linux = runner.get("linux")
+        if not isinstance(linux, dict):
+            continue
+        runner_id = runner.get("id")
+        pinned = [key for key in ("releaseTag", "assetName", "assetSha256") if linux.get(key)]
+        if pinned and len(pinned) != 3:
+            out.append(f"{runner_id}: linux names releaseTag, assetName and assetSha256 together, or none of them")
+        if pinned and runner.get("install") != "release":
+            out.append(f"{runner_id}: linux pins a release asset for a runner that is not installed from one")
+        if linux.get("assetUrl") and not pinned:
+            out.append(f"{runner_id}: linux names an assetUrl without a Linux pin")
+        support = linux.get("support")
+        if support != "supported" and not linux.get("note"):
+            out.append(f"{runner_id}: linux needs a note saying why it is {support}")
+        if support != "supported" and linux.get("recommendFor"):
+            out.append(f"{runner_id}: linux recommends a runner that is not supported there")
+        wine = linux.get("wine") if isinstance(linux.get("wine"), dict) else {}
+        steps = {s.get("key") for s in runner.get("setup", []) if isinstance(s, dict)}
+        for key in wine.get("skipSetup", []) if isinstance(wine.get("skipSetup"), list) else []:
+            if key not in steps:
+                out.append(f"{runner_id}: linux skips the setup step {key!r}, which it does not have")
 
     for runner in runners:
         broken = runner.get("brokenVersions")

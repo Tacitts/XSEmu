@@ -191,6 +191,31 @@ class Check(unittest.TestCase):
         self.assertRefused(edited(mirror([{"repo": "a/b", "forge": 123}])), "sandbar", "is not of type")
         self.assertRefused(edited(mirror({"repo": "a/b"})), "sandbar", "is not of type")
 
+    def test_a_linux_block_is_checked(self):
+        def half_pin(c):
+            del runner(c, "larp-community")["linux"]["assetSha256"]
+        self.assertRefused(edited(half_pin), "larp-community", "together, or none of them")
+
+        def no_note(c):
+            del runner(c, "larp")["linux"]["note"]
+        self.assertRefused(edited(no_note), "larp", "needs a note")
+
+        def recommends_experimental(c):
+            runner(c, "larp")["linux"]["recommendFor"] = ["nvidia"]
+        self.assertRefused(edited(recommends_experimental), "larp", "not supported there")
+
+        def skips_unknown(c):
+            runner(c, "larp-community")["linux"]["wine"]["skipSetup"] = ["noSuchStep"]
+        self.assertRefused(edited(skips_unknown), "larp-community", "'noSuchStep'")
+
+        def bad_support(c):
+            runner(c, "darner")["linux"]["support"] = "maybe"
+        self.assertRefused(edited(bad_support), "darner", "linux/support")
+
+        def bad_verb(c):
+            runner(c, "larp")["linux"]["wine"]["winetricks"] = ["d3dcompiler_47; rm"]
+        self.assertRefused(edited(bad_verb), "larp", "linux/wine/winetricks")
+
     def test_a_file_that_is_not_json_is_named(self):
         code, out = run("{")
         self.assertEqual(code, 1)

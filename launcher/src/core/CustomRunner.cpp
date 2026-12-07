@@ -232,7 +232,7 @@ std::optional<RunnerSpec> victory(const QString& repo, const QJsonObject& source
     spec.badge = QStringLiteral("Custom");
     spec.summary = QStringLiteral("User-added community-runtime source build.");
     spec.custom = true;
-    spec.windowsOnly = true;
+    spec.linuxBuild.support = RunnerSpec::LinuxSupport::None;
     spec.install = RunnerSpec::Install::BuildFromSource;
     spec.commit = commit;
     spec.tree = tree;
@@ -280,7 +280,7 @@ std::optional<RunnerSpec> victoryLocal(const QString& name, const QString& dir, 
     const QString summary = source.value(QStringLiteral("summary")).toString().trimmed().left(kLocalSummaryMaxLength);
     spec.summary = summary.isEmpty() ? defaultLocalSummary() : summary;
     spec.custom = true;
-    spec.windowsOnly = true;
+    spec.linuxBuild.support = RunnerSpec::LinuxSupport::None;
     spec.install = RunnerSpec::Install::BuildFromSource;
     spec.localSource = dir;
     // A Victory source build needs the Agility runtime on Windows 10, like the curated

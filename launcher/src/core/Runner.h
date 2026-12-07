@@ -48,6 +48,8 @@ struct RunnerSpec {
     QString author;          // who makes it, when repo cannot say ("the Whiplash team"); empty: repo's owner
     QString badge;           // "AMD", "Vendor-neutral · tuned on RTX 5080"; empty: none
     Vendor recommendFor = Vendor::Any; // the GPU vendor the recommendation picks it for
+    QList<Vendor> recommendAlsoFor;    // more vendors it is picked for (on Linux, from linuxBuild.recommendFor)
+    bool recommendedFor(Vendor v) const { return recommendFor == v || recommendAlsoFor.contains(v); }
     QString recommendWhy;    // why, as a clause: "it was tuned on an RTX 5080"
     QString summary;         // one line for the picker
     QString licence;         // SPDX id of the runner's licence
@@ -62,7 +64,43 @@ struct RunnerSpec {
     // either. A game that runs with it starts as that console whatever the settings say.
     QString consoleOnly;
     bool custom = false;
-    bool windowsOnly = false; // ships for Windows only
+    // How the runner fares on Linux, where a Windows program runs through Proton or Wine
+    // (WineLauncher, docs/launcher-linux.md): not at all (not installable there), experimental
+    // (installable, with a warning) or supported. Specs the launcher makes itself (the protocol Core,
+    // a test's stand-in) run as they are, so the default is Supported; a catalog entry without a
+    // "linux" block, and a custom runner, are None.
+    enum class LinuxSupport { None, Experimental, Supported };
+    // What a runner is on Linux, from the catalog's "linux" block. Its own pin (a Linux package of the
+    // same runner) replaces the Windows one there; the rest says how its prefix is made and run.
+    struct LinuxBuild {
+        LinuxSupport support = LinuxSupport::Supported;
+        QString note;        // why it is experimental or not available, or what to know; shown on its card
+        QString releaseTag;  // its own pin, all four or none: the release, the asset, its SHA-256
+        QString assetName;
+        QString assetSha256;
+        QString assetUrl;    //   empty: the forge's release URL
+        QString executable;  //   empty: the Windows one
+        QList<QPair<QString, QString>> fileSha256;
+        QList<Vendor> recommendFor; // the GPU vendors the recommendation picks it for there; empty: none
+        // A file put into the prefix once, from a pinned download (a cabinet's member when cabMember is
+        // set): to is under drive_c, and it replaces only a file there whose SHA-256 is in replaces, or a
+        // missing one when replaces is empty.
+        struct PrefixFile {
+            QString url;
+            QString sha256;
+            QString cabMember;
+            QString to;
+            QStringList replaces;
+        };
+        QStringList winetricks;         // verbs run once in the runner's prefix, in order
+        QList<PrefixFile> prefixFiles;  // after the verbs
+        QList<QPair<QString, QString>> environment;       // set for every Wine run (host paths, tokens allowed)
+        QList<QPair<QString, QString>> nvidiaEnvironment; // and on an NVIDIA GPU
+        QList<QPair<QString, QString>> amdEnvironment;    // and on an AMD GPU
+        QStringList skipSetup;          // setup step keys that mean nothing under Wine (a Windows driver profile)
+        bool hasOwnPin() const { return !assetName.isEmpty(); }
+    };
+    LinuxBuild linuxBuild;
     // The launcher's own copy in runners\<id>, even while an adopted install runs from its own folder:
     // what an install or update of an adopted runner writes into.
     bool launcherCopy = false;
@@ -290,6 +328,15 @@ struct RunnerSpec {
     QString pinnedVersion() const;
     // True when the list pins something installable on this OS (a tag with asset and hash, or a commit).
     bool isPinned() const;
+    // Whether it can run on this OS at all: always on Windows; on Linux unless linuxBuild says None.
+    bool availableHere() const;
+    // Why not, as a sentence, when it cannot: its Linux note, else that it runs on Windows only.
+    QString notHereReason() const;
+    // The spec as Linux uses it (the catalog applies it there): linuxBuild's pin in place of the Windows
+    // one (mirrors then serve it from their forge's release, not an assetUrl of the Windows asset),
+    // the setup steps it skips taken out, the recommendation's vendors its own, and an experimental
+    // runner's note put first in its disclaimer. Applying it twice changes nothing more.
+    RunnerSpec forLinux() const;
     bool isBrokenVersion(const QString& version) const { return !version.isEmpty() && brokenVersions.contains(version, Qt::CaseInsensitive); }
     QString repoUrl() const;     // the repository's web page: https://github.com/<repo>, or <forge>/<repo>
     QString forgeName() const;   // who answers for the repository, for people: "GitHub", a named forge's name, or the forge's host
@@ -428,7 +475,7 @@ Recommendation recommend(quint32 gpuVendorId, const QString& gpuName, quint64 vr
         if (r.recommendMaxVramBytes == 0 || vramBytes == 0 || vramBytes > r.recommendMaxVramBytes
             || (r.recommendMinVramBytes != 0 && vramBytes < r.recommendMinVramBytes)
             || (r.recommendNeedsMeshShaders && !gpuRunsMeshShaders(gpuVendorId, gpuName))
-            || (r.recommendFor != RunnerSpec::Vendor::Any && r.recommendFor != want)
+            || (r.recommendFor != RunnerSpec::Vendor::Any && !r.recommendedFor(want))
             || ramBytes < r.recommendMinRamBytes || !installable(r.id))
             continue;
         const double gb = double(vramBytes) / (1024.0 * 1024.0 * 1024.0);
@@ -440,7 +487,7 @@ Recommendation recommend(quint32 gpuVendorId, const QString& gpuName, quint64 vr
         // a runner passed over because this PC cannot give it GPU upload heaps: said after the pick
         QString passedOver;
         for (const RunnerSpec& r : curated()) {
-            if (r.recommendFor != want || ramBytes < r.recommendMinRamBytes || !installable(r.id)
+            if (!r.recommendedFor(want) || ramBytes < r.recommendMinRamBytes || !installable(r.id)
                 || (r.recommendNeedsMeshShaders && !gpuRunsMeshShaders(gpuVendorId, gpuName)))
                 continue;
             if (r.recommendNeedsGpuUploadHeaps) {

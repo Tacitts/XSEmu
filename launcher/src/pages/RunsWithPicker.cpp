@@ -53,7 +53,7 @@ QString pickerLine(Services& s, const RunnerSpec& spec)
     case S::Missing: line = QStringLiteral("Not found \u00B7 its folder is gone"); break;
     case S::Unavailable:
         line = !spec.replacedBy.isEmpty() ? QStringLiteral("Replaced by %1").arg((Runners::find(spec.replacedBy) ? Runners::find(spec.replacedBy)->name : spec.replacedBy))
-               : spec.windowsOnly         ? QStringLiteral("Runs on Windows only")
+               : !spec.availableHere()    ? QStringLiteral("Not available on Linux")
                                           : QStringLiteral("Not available on this PC");
         break;
     }

@@ -84,6 +84,7 @@ QJsonObject releaseRunner(const QString& id, const QString& tag = QStringLiteral
                        {QStringLiteral("assetName"), id + QStringLiteral(".zip")},
                        {QStringLiteral("assetSha256"), QString(64, QLatin1Char('a'))},
                        {QStringLiteral("executable"), id + QStringLiteral(".exe")},
+                       {QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("supported")}}},
                        {QStringLiteral("environment"), QJsonArray{QStringLiteral("B_SECOND=2"), QStringLiteral("A_FIRST={runnerDir}/x=y")}}};
 }
 
@@ -127,6 +128,7 @@ private slots:
     void theCommunityMirrorIsShownByItsName();
     void whatPeopleSeeOfABuiltInRunnerNeverShowsTheMirrorsHost();
     void setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLeavesTheEntryOut();
+    void theLinuxBlockIsReadAndForLinuxAppliesIt();
 
 private:
     QTemporaryDir m_dir;
@@ -926,6 +928,75 @@ void TestRunnerCatalog::whatPeopleSeeOfABuiltInRunnerNeverShowsTheMirrorsHost()
     QVERIFY(anyOnTheMirror); // the catalog still fetches from it
 }
 
+
+// The catalog's "linux" block (docs/launcher-linux.md): larp (Community) is supported with its own Linux
+// package, the other larp builds and the two from SandBar's line experimental, victory-lite not at all;
+// forLinux puts the Linux pin in place and is what Linux uses.
+void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
+{
+    const RunnerCatalog c = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    QVERIFY2(c.skipped.isEmpty(), qPrintable(c.skipped.join(QLatin1Char('\n'))));
+    const auto byId = [&c](const char* id) {
+        for (const RunnerSpec& r : c.runners)
+            if (r.id == QLatin1String(id))
+                return r;
+        return RunnerSpec{};
+    };
+    using S = RunnerSpec::LinuxSupport;
+    const RunnerSpec community = byId("larp-community");
+    QCOMPARE(community.linuxBuild.support, S::Supported);
+    QVERIFY(community.assetName.contains(QStringLiteral("windows")));
+    QCOMPARE(community.linuxBuild.winetricks, QStringList{QStringLiteral("d3dcompiler_47")});
+    QCOMPARE(community.linuxBuild.prefixFiles.size(), 1);
+    QCOMPARE(community.linuxBuild.prefixFiles.first().to, QStringLiteral("windows/system32/d3dcompiler_47.dll"));
+    QCOMPARE(community.setup.size(), 1);
+    const RunnerSpec onLinux = community.forLinux();
+    QCOMPARE(onLinux.releaseTag, community.linuxBuild.releaseTag);
+    QCOMPARE(onLinux.assetName, QStringLiteral("larp-v1.2.3-linux.1-linux-FULL.zip"));
+    QCOMPARE(onLinux.assetSha256, community.linuxBuild.assetSha256);
+    QCOMPARE(onLinux.executable, community.executable);
+    QVERIFY(onLinux.setup.isEmpty()); // the NVIDIA driver profile means nothing under Proton
+    QVERIFY(onLinux.recommendedFor(RunnerSpec::Vendor::Nvidia) && onLinux.recommendedFor(RunnerSpec::Vendor::Amd));
+    QVERIFY(onLinux.isPinned());
+    const RunnerSpec twice = onLinux.forLinux();
+    QCOMPARE(twice.assetName, onLinux.assetName);
+    QCOMPARE(twice.disclaimer, onLinux.disclaimer);
+
+    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "sandbar", "darner"}) {
+        const RunnerSpec r = byId(id);
+        QCOMPARE(r.linuxBuild.support, S::Experimental);
+        const RunnerSpec l = r.forLinux();
+        QCOMPARE(l.assetName, r.assetName); // the Windows package, run through Proton
+        QVERIFY2(l.disclaimer.startsWith(QStringLiteral("Experimental on Linux")), id);
+        QCOMPARE(l.forLinux().disclaimer, l.disclaimer);
+        QCOMPARE(l.recommendFor, RunnerSpec::Vendor::Any); // never recommended there
+        QVERIFY(l.setup.isEmpty());
+    }
+    const RunnerSpec lite = byId("victory-lite");
+    QCOMPARE(lite.linuxBuild.support, S::None);
+    QCOMPARE(lite.forLinux().recommendMaxVramBytes, quint64(0));
+#ifdef Q_OS_WIN
+    QVERIFY(lite.availableHere() && lite.notHereReason().isEmpty());
+#else
+    QVERIFY(!lite.availableHere() && !lite.isPinned());
+    QVERIFY(lite.notHereReason().startsWith(QStringLiteral("Not available on Linux")));
+#endif
+
+    // an entry with half a Linux pin, or a recommendation for an experimental one, is left out
+    QJsonObject half = releaseRunner(QStringLiteral("half"));
+    half.insert(QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("supported")}, {QStringLiteral("releaseTag"), QStringLiteral("v1")}});
+    QJsonObject eager = releaseRunner(QStringLiteral("eager"));
+    eager.insert(QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("experimental")}, {QStringLiteral("note"), QStringLiteral("x")},
+                                                      {QStringLiteral("recommendFor"), QJsonArray{QStringLiteral("amd")}}});
+    QJsonObject quiet = releaseRunner(QStringLiteral("quiet"));
+    quiet.insert(QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("none")}});
+    QJsonObject verb = releaseRunner(QStringLiteral("verb"));
+    verb.insert(QStringLiteral("linux"), QJsonObject{{QStringLiteral("support"), QStringLiteral("supported")},
+                                                     {QStringLiteral("wine"), QJsonObject{{QStringLiteral("winetricks"), QJsonArray{QStringLiteral("a b")}}}}});
+    const RunnerCatalog bad = RunnerCatalog::parse(document({half, eager, quiet, verb, releaseRunner(QStringLiteral("fine"))}));
+    QCOMPARE(bad.skippedIds, (QStringList{QStringLiteral("half"), QStringLiteral("eager"), QStringLiteral("quiet"), QStringLiteral("verb")}));
+    QCOMPARE(bad.runners.size(), 1);
+}
 
 void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLeavesTheEntryOut()
 {
