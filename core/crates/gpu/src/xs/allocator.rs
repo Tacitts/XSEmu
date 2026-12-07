@@ -30,7 +30,7 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use xsemu_telemetry::alloc::owner_scope;
-use xsemu_telemetry::ranges::{Span, span};
+use xsemu_telemetry::ranges::{Span, span_of};
 use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
 use super::abi::Iface;
@@ -118,6 +118,8 @@ pub struct Segment {
     recording: bool,
     kind: Kind,
     device: ComPtr<Device>,
+    /// Which recording it is, process-wide: a host list taken back from the pool records anew under another.
+    pub recording_id: u64,
 }
 
 // SAFETY: as for `Pools`: one user at a time, by ownership.
@@ -138,7 +140,9 @@ impl Segment {
             // SAFETY: a valid device and an allocator of this type; the list starts recording.
             None => unsafe { device.inner.gpu.device.CreateCommandList(0, kind.host(), allocator, None)? },
         };
-        Ok(Segment { list: Some(list), wait: None, signal: None, recording: true, kind, device: device.clone() })
+        static RECORDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let recording_id = RECORDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Segment { list: Some(list), wait: None, signal: None, recording: true, kind, device: device.clone(), recording_id })
     }
 
     /// Ends recording.
@@ -215,7 +219,13 @@ impl Constants {
                 // SAFETY: a plain query.
                 let gpu = unsafe { buffer.GetGPUVirtualAddress() };
                 let _charge = charge(Owner::GpuStaging, Domain::Ram, CONSTANTS_CHUNK);
-                self.chunks.push(Chunk { buffer, _span: span(at as u64, CONSTANTS_CHUNK), at: at.cast(), gpu, _charge });
+                self.chunks.push(Chunk {
+                    buffer,
+                    _span: span_of(at as u64, CONSTANTS_CHUNK, Owner::GpuStaging),
+                    at: at.cast(),
+                    gpu,
+                    _charge,
+                });
             }
         }
         let c = &self.chunks[self.chunk];
@@ -400,15 +410,21 @@ pub struct Allocator {
     pub calls: Mutex<super::call_times::Timed>,
     /// Its lists' reads of the dword `gpu.probe` watches, read at each reset.
     pub probes: Mutex<super::probe::Probes>,
+    /// Its lists' indirect guard budgets and logs, read at each reset.
+    pub clamps: Mutex<super::clamp::Clamps>,
     /// What its lists' `AllocateFromCommandAllocatorX` hands out.
     blocks: Mutex<Blocks>,
     /// Descriptor tables outside the shader-visible heaps its lists bound: the newest by address and kind, and the
     /// ones they replaced, which lists recorded before may still read; all given back when the title resets it.
     loose: Mutex<Loose>,
     /// The descriptors of the UAV clears its lists recorded ([`super::heaps::ClearViews::pair`]) and the host resources
-    /// they view, which may be retired before the lists run: given back and let go when the title resets it.
-    clears: Mutex<Vec<(u32, ID3D12Resource)>>,
+    /// they view, which may be retired before the lists run, and for a raw view's clear the chunk of title memory it
+    /// goes through: given back and let go when the title resets it.
+    clears: Mutex<Vec<HeldClear>>,
 }
+
+/// A recorded UAV clear's descriptor, host resource and chunk ([`Allocator::hold_clear`]).
+type HeldClear = (u32, ID3D12Resource, Option<std::sync::Arc<super::resource::Chunk>>);
 
 impl Drop for Allocator {
     fn drop(&mut self) {
@@ -467,14 +483,14 @@ impl Allocator {
     }
 
     /// Holds a UAV clear's descriptors and the resource they view until the reset.
-    pub fn hold_clear(&self, pair: u32, resource: ID3D12Resource) {
-        self.clears.lock().unwrap_or_else(|e| e.into_inner()).push((pair, resource));
+    pub fn hold_clear(&self, pair: u32, resource: ID3D12Resource, chunk: Option<std::sync::Arc<super::resource::Chunk>>) {
+        self.clears.lock().unwrap_or_else(|e| e.into_inner()).push((pair, resource, chunk));
     }
 
     fn free_clears(&self) {
         let clears = std::mem::take(&mut *self.clears.lock().unwrap_or_else(|e| e.into_inner()));
         if !clears.is_empty() {
-            self.device.inner.bindless.free_clears(clears.into_iter().map(|(pair, _)| pair).collect());
+            self.device.inner.bindless.free_clears(clears.into_iter().map(|(pair, ..)| pair).collect());
         }
     }
 
@@ -498,6 +514,7 @@ impl Allocator {
             stamps: Mutex::default(),
             calls: Mutex::default(),
             probes: Mutex::default(),
+            clamps: Mutex::default(),
             blocks: Mutex::default(),
             loose: Mutex::default(),
             clears: Mutex::default(),
@@ -651,12 +668,21 @@ unsafe extern "system" fn reset(p: This) -> Hresult {
                 // SAFETY: as above.
                 unsafe { (*p).inner.stamps.lock().unwrap_or_else(|e| e.into_inner()).used = 0 };
                 // SAFETY: as above.
-                unsafe { (*p).inner.calls.lock().unwrap_or_else(|e| e.into_inner()).harvest() };
+                unsafe {
+                    let queue = match (*p).inner.kind {
+                        Kind::Direct => "direct",
+                        Kind::Compute => "compute",
+                        Kind::Dma => "dma",
+                    };
+                    (*p).inner.calls.lock().unwrap_or_else(|e| e.into_inner()).harvest(queue)
+                };
                 // SAFETY: as above.
                 unsafe {
                     let kind = format!("{:?}", (*p).inner.kind);
                     (*p).inner.probes.lock().unwrap_or_else(|e| e.into_inner()).harvest(&kind)
                 };
+                // SAFETY: as above.
+                unsafe { (*p).inner.clamps.lock().unwrap_or_else(|e| e.into_inner()).harvest() };
                 // SAFETY: as above.
                 unsafe { (*p).inner.blocks.lock().unwrap_or_else(|e| e.into_inner()).rewind() };
                 S_OK

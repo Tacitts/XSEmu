@@ -15,8 +15,10 @@ mod arguments;
 mod barrier;
 pub mod binder;
 pub mod bindless;
+pub mod binds;
 pub mod call_times;
 pub mod capture;
+pub mod clamp;
 #[cfg(windows)]
 mod code;
 pub mod com;
@@ -35,12 +37,16 @@ mod dxgi;
 #[cfg(windows)]
 mod entry;
 pub mod failures;
+pub mod feeds;
 #[cfg(windows)]
 mod fence;
 #[cfg(windows)]
 mod fill;
 #[cfg(windows)]
 mod frame;
+#[cfg(windows)]
+pub mod frame_diag;
+pub mod frame_image;
 pub mod graphics;
 #[cfg(windows)]
 pub mod heaps;
@@ -62,6 +68,7 @@ pub mod probe;
 #[cfg(windows)]
 mod queue;
 pub mod rawviews;
+pub mod record;
 #[cfg(windows)]
 mod resource;
 pub mod rootsig;
@@ -77,6 +84,7 @@ pub mod tiles;
 mod timing;
 pub mod translate;
 pub mod untile;
+pub mod untile_gpu;
 pub mod views;
 
 #[cfg(windows)]
@@ -85,6 +93,8 @@ pub use entry::{install, set_place, set_title_gdk};
 pub use fence::signal_from_cpu as signal_fence;
 #[cfg(windows)]
 pub use frame::{Plane, ScreenFrame};
+#[cfg(windows)]
+pub use pipeline::warm;
 #[cfg(windows)]
 pub use queue::presents;
 #[cfg(windows)]
@@ -139,6 +149,19 @@ pub struct Export {
     pub module: &'static str,
     pub name: &'static str,
     pub address: u64,
+}
+
+static FILL_PLANS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets `gpu.fill_plans`: whether fills from now on plan a texture from its description's layout, made once and
+/// shared, instead of laying out its description at every fill.
+pub fn set_fill_plans(on: bool) {
+    FILL_PLANS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether fills plan from shared layouts (`gpu.fill_plans`).
+pub fn fill_plans() -> bool {
+    FILL_PLANS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Everything the Core answers for `d3d12_xs`: the entry points (Windows) and the IIDs.

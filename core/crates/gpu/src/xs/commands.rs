@@ -180,6 +180,37 @@ impl HostBarriers {
         }
     }
 
+    /// Every host barrier, in order, and the resources the steps copy between, for `gpu.frame_diag`.
+    pub(super) fn all(&self) -> (Vec<&D3D12_RESOURCE_BARRIER>, Vec<usize>) {
+        let mut barriers = Vec::new();
+        let mut copied = Vec::new();
+        for s in &self.steps {
+            match s {
+                Step::Barriers(run) => barriers.extend(run.iter()),
+                Step::Copy(c) => copied.extend([c.to.as_raw() as usize, c.from.as_raw() as usize]),
+            }
+        }
+        (barriers, copied)
+    }
+
+    /// What `gpu.time_calls` times them as: barriers, or barriers with a depth target's shadow copies.
+    pub(super) fn work(&self) -> super::call_times::Kind {
+        match self.steps.iter().any(|s| matches!(s, Step::Copy(_))) {
+            true => super::call_times::Kind::Shadow,
+            false => super::call_times::Kind::Barriers,
+        }
+    }
+
+    /// Records them on `l`, then under `gpu.frame_diag` copies each texture they move out of a write state, for the
+    /// list `rec`.
+    pub(super) fn record_for(&self, l: &ID3D12GraphicsCommandList, rec: &super::list::Recorder) {
+        self.record(l);
+        if super::frame_diag::recording() {
+            let (barriers, copied) = self.all();
+            super::frame_diag::after_barriers(&rec.device().inner.gpu.device, l, rec as *const _ as usize, &barriers, &copied);
+        }
+    }
+
     /// Records them on `l`, in order.
     pub(super) fn record(&self, l: &ID3D12GraphicsCommandList) {
         for step in &self.steps {
@@ -444,11 +475,12 @@ pub(super) fn buffer_states(kind: Kind, count: u32, list: *const Barrier) -> Vec
 
 /// `ResourceBarrier` returns the console's "barrier actions" (u64): none to report.
 unsafe extern "system" fn resource_barrier<T: List>(p: *mut Com<T>, count: u32, list: *const Barrier) -> u64 {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Barrier);
     let _scope = owner_scope(Owner::GpuObjects);
     let mut b = barriers(count, list);
     b.for_queue(rec(p).kind);
     if !b.is_empty() {
-        rec(p).record(|l| b.record(l));
+        rec(p).record_as(b.work(), |l| b.record_for(l, rec(p)));
         rec(p).transitions(filled_transitions(count, list));
         rec(p).note_buffer_states(buffer_states(rec(p).kind, count, list));
     }
@@ -473,6 +505,7 @@ fn unknown_view(what: &str, handle: u64, kind: u32) {
 }
 
 unsafe extern "system" fn clear_rtv(p: *mut Com<GraphicsList>, handle: u64, color: *const [f32; 4], count: u32, list: *const RECT) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Clear);
     // SAFETY: a render target view descriptor in title memory.
     let Some((r, h)) = (unsafe { host_view(handle, RTV) }) else { return unknown_view("ClearRenderTargetView", handle, RTV) };
     // SAFETY: the title's colour.
@@ -481,17 +514,25 @@ unsafe extern "system" fn clear_rtv(p: *mut Com<GraphicsList>, handle: u64, colo
         color[3] = 1.0;
     }
     let rects = rects(count, list);
+    super::frame_diag::clear(rec(p) as *const _ as usize, "render target", r.inner.host().as_raw() as usize, color);
     // SAFETY: a live host view.
-    rec(p).record(|l| unsafe { l.ClearRenderTargetView(h, &color, (!rects.is_empty()).then_some(rects)) });
+    rec(p)
+        .record_as(super::call_times::Kind::Clear, |l| unsafe { l.ClearRenderTargetView(h, &color, (!rects.is_empty()).then_some(rects)) });
 }
 
 /// The host views of a UAV clear: the console slot at `gpu` in the list's heap, holding the descriptor the title
 /// wrote at `cpu`, read from those bytes. `None`, with the clear named once, when it names nothing the
 /// host can write.
 fn clear_views(p: *mut Com<GraphicsList>, what: &'static str, gpu: u64, cpu: u64) -> Option<super::heaps::ClearViews> {
-    let views = rec(p).device().inner.bindless.clear_views(gpu, || {
+    let device = rec(p).device();
+    let read = || {
         // SAFETY: a readable 32-byte console descriptor.
         super::fill::readable(cpu, 32).then(|| unsafe { std::ptr::read_unaligned(cpu as *const [u32; 8]) })
+    };
+    let inner = &device.inner;
+    let views = inner.bindless.clear_views(gpu, read, |a, bytes| {
+        let _placing = super::resource::placing();
+        inner.chunks.target_at(&inner.gpu.device, &inner.bindless, a, bytes)
     });
     if views.is_none() {
         failures::failed(E_NOTIMPL, what, || format!("view at {gpu:#x} (CPU {cpu:#x}) names nothing the host can write; skipped"));
@@ -509,6 +550,7 @@ unsafe extern "system" fn clear_uav_uint(
     count: u32,
     list: *const RECT,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Clear);
     let Some(v) = clear_views(p, "ClearUnorderedAccessViewUint", gpu, cpu) else { return };
     // SAFETY: the title's four values.
     let values = unsafe { values.as_ref() }.copied().unwrap_or_default();
@@ -535,6 +577,7 @@ unsafe extern "system" fn clear_uav_float(
     count: u32,
     list: *const RECT,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Clear);
     let Some(v) = clear_views(p, "ClearUnorderedAccessViewFloat", gpu, cpu) else { return };
     // SAFETY: the title's four values.
     let values = unsafe { values.as_ref() }.copied().unwrap_or_default();
@@ -560,11 +603,18 @@ unsafe extern "system" fn clear_dsv(
     count: u32,
     list: *const RECT,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Clear);
     // SAFETY: a depth view descriptor in title memory.
-    let Some((_r, h)) = (unsafe { host_view(handle, DSV) }) else { return unknown_view("ClearDepthStencilView", handle, DSV) };
+    let Some((r, h)) = (unsafe { host_view(handle, DSV) }) else { return unknown_view("ClearDepthStencilView", handle, DSV) };
+    super::frame_diag::clear(
+        rec(p) as *const _ as usize,
+        "depth",
+        r.inner.host().as_raw() as usize,
+        [depth, f32::from(stencil), flags as f32, 0.0],
+    );
     let rects = rects(count, list);
     // SAFETY: a live host view.
-    rec(p).record(|l| unsafe {
+    rec(p).record_as(super::call_times::Kind::Clear, |l| unsafe {
         l.ClearDepthStencilView(h, D3D12_CLEAR_FLAGS(flags as i32), depth, stencil, (!rects.is_empty()).then_some(rects))
     });
 }
@@ -577,9 +627,10 @@ unsafe extern "system" fn copy_buffer_region<T: List>(
     src_offset: u64,
     bytes: u64,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     let (Some(d), Some(s)) = (resource(dst), resource(src)) else { return };
     let copies = buffer_copies(d, dst_offset, s, src_offset, bytes);
-    rec(p).record(|l| {
+    rec(p).record_as(super::call_times::Kind::Copy, |l| {
         for (d, d_at, s, s_at, n) in &copies {
             // SAFETY: live host buffers.
             unsafe { l.CopyBufferRegion(d, *d_at, s, *s_at, *n) };
@@ -661,6 +712,7 @@ unsafe extern "system" fn copy_texture_region<T: List>(
     src: *const Location,
     area: *const D3D12_BOX,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     // SAFETY: the title's locations, or null.
     let named = |l: *const Location| unsafe { l.as_ref() }.and_then(|l| resource(l.resource));
     if let (Some(d), Some(s)) = (named(dst), named(src))
@@ -683,7 +735,7 @@ unsafe extern "system" fn copy_texture_region<T: List>(
     }
     let (Some(d), Some(s)) = (location(dst), location(src)) else { return };
     // SAFETY: live host resources; the title's box, or null.
-    rec(p).record(|l| unsafe { l.CopyTextureRegion(&d, x, y, z, &s, (!area.is_null()).then_some(area)) });
+    rec(p).record_as(super::call_times::Kind::Copy, |l| unsafe { l.CopyTextureRegion(&d, x, y, z, &s, (!area.is_null()).then_some(area)) });
     rec(p).probe("CopyTextureRegion");
 }
 
@@ -712,12 +764,14 @@ unsafe extern "system" fn copy_texture_region_x(
     area: *const D3D12_BOX,
     _flags: u32,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     // SAFETY: the same shape without the flags.
     unsafe { copy_texture_region(p, dst, x, y, z, src, area) }
 }
 
 /// A buffer that starts inside its host buffer copies as a region of its own width.
 unsafe extern "system" fn copy_resource<T: List>(p: *mut Com<T>, dst: *mut c_void, src: *mut c_void) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     let (Some(dr), Some(sr)) = (resource(dst), resource(src)) else { return };
     if stored_apart("ID3D12GraphicsCommandList::CopyResource", dr, sr) {
         return;
@@ -728,12 +782,12 @@ unsafe extern "system" fn copy_resource<T: List>(p: *mut Com<T>, dst: *mut c_voi
     if d_at == 0 && s_at == 0 && dr.whole() && sr.whole() && dr.shared().is_none() && sr.shared().is_none() {
         let (d, s) = (dr.host(), sr.host());
         // SAFETY: live host resources.
-        rec(p).record(|l| unsafe { l.CopyResource(d, s) });
+        rec(p).record_as(super::call_times::Kind::Copy, |l| unsafe { l.CopyResource(d, s) });
         rec(p).probe("CopyResource");
         return;
     }
     let copies = buffer_copies(dr, 0, sr, 0, dr.desc.Width);
-    rec(p).record(|l| {
+    rec(p).record_as(super::call_times::Kind::Copy, |l| {
         for (d, d_at, s, s_at, n) in &copies {
             // SAFETY: live host buffers.
             unsafe { l.CopyBufferRegion(d, *d_at, s, *s_at, *n) };
@@ -743,6 +797,7 @@ unsafe extern "system" fn copy_resource<T: List>(p: *mut Com<T>, dst: *mut c_voi
 }
 
 unsafe extern "system" fn copy_resource_x(p: *mut Com<GraphicsList>, dst: *mut c_void, src: *mut c_void, _flags: u32) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     // SAFETY: the same shape without the flags.
     unsafe { copy_resource(p, dst, src) }
 }
@@ -755,7 +810,7 @@ unsafe extern "system" fn copy_resource_x(p: *mut Com<GraphicsList>, dst: *mut c
 /// device's features, resolve ones on sampler feedback). Without them, it is the widest legacy
 /// pair: every UAV access, and an aliasing barrier over every placed resource.
 unsafe extern "system" fn sync_x(p: *mut Com<GraphicsList>, _sync: u32, _control: u32, _address: u64, _size: usize) {
-    rec(p).record(|l| {
+    rec(p).record_as(super::call_times::Kind::Barriers, |l| {
         if let Some(l7) = enhanced(l) {
             let global = D3D12_GLOBAL_BARRIER {
                 SyncBefore: D3D12_BARRIER_SYNC_ALL,
@@ -1130,6 +1185,7 @@ unsafe extern "system" fn wait64<T: List>(p: *mut Com<T>, address: u64, func: u3
 
 /// `CopyMemoryToMemoryX(dst, src, bytes, flags)`: a buffer copy between title GPU addresses.
 unsafe extern "system" fn copy_memory<T: List>(p: *mut Com<T>, dst: u64, src: u64, bytes: u64, _flags: u32) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     const SITE: &str = "ID3D12GraphicsCommandList::CopyMemoryToMemoryX";
     if bytes == 0 {
         return;
@@ -1143,7 +1199,7 @@ unsafe extern "system" fn copy_memory<T: List>(p: *mut Com<T>, dst: u64, src: u6
             return;
         }
     };
-    rec.record_holding(d_chunk.into_iter().chain(s_chunk), |l| {
+    rec.record_holding_as(super::call_times::Kind::Copy, d_chunk.into_iter().chain(s_chunk), |l| {
         // One copy per stretch that lies in one piece on both sides.
         let (mut di, mut si, mut d_used, mut s_used) = (0, 0, 0, 0);
         while di < d.len() && si < s.len() {
@@ -1197,7 +1253,7 @@ fn fill<T: List>(p: *mut Com<T>, site: &'static str, dst: u64, bytes: u64, value
         }
         None => return,
     };
-    rec.record_holding(chunk, |l| {
+    rec.record_holding_as(super::call_times::Kind::Clear, chunk, |l| {
         // Each piece reads the pattern from its own phase in it: a piece may start mid-value. The
         // pattern is one value longer than any copy, for that.
         let mut start = 0;
@@ -1217,16 +1273,19 @@ fn fill<T: List>(p: *mut Com<T>, site: &'static str, dst: u64, bytes: u64, value
 
 /// `FillMemoryWith32BitValueX(dst, bytes, value, flags)`.
 unsafe extern "system" fn fill32<T: List>(p: *mut Com<T>, dst: u64, bytes: u64, value: u32, _flags: u32) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     fill(p, "ID3D12GraphicsCommandList::FillMemoryWith32BitValueX", dst, bytes, &[value]);
 }
 
 /// `FillMemoryWith64BitValueX(dst, bytes, value, flags)`.
 unsafe extern "system" fn fill64(p: *mut Com<GraphicsList>, dst: u64, bytes: u64, value: u64, _flags: u32) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     fill(p, "ID3D12GraphicsCommandList::FillMemoryWith64BitValueX", dst, bytes, &[value as u32, (value >> 32) as u32]);
 }
 
 /// `FillMemoryWith128BitValueX(dst, bytes, value[4], flags)`.
 unsafe extern "system" fn fill128(p: *mut Com<GraphicsList>, dst: u64, bytes: u64, value: *const [u32; 4], _flags: u32) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     // SAFETY: the title's four values, or null.
     let Some(v) = (unsafe { value.as_ref() }) else { return };
     fill(p, "ID3D12GraphicsCommandList::FillMemoryWith128BitValueX", dst, bytes, v);
@@ -1241,6 +1300,7 @@ unsafe extern "system" fn resolve_subresource(
     src_sub: u32,
     format: u32,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Copy);
     let (Some(d), Some(s)) = (resource(dst), resource(src)) else { return };
     if stored_apart("ID3D12GraphicsCommandList::ResolveSubresource", d, s) {
         return;

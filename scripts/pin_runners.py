@@ -18,12 +18,15 @@ moves the pin to it when, and only when, nothing else has to change:
     any other renamed asset is a layout change to review,
   * when the release also publishes a checksum file for the asset (`<asset stem>.sha256`), it names
     the same SHA-256 as the digest,
-  * the newest release is newer than the pin by version order.
+  * the newest release is newer than the pin by version order,
+  * the newest release is not a pre-release and is not a version the runner lists in brokenVersions
+    (a release its author withdrew, or a test build).
 
 A runner with no Git home is hosted as archives on a mirror: a source archive (install "source" with
-no commit, such as Whiplash on files.zortos.me) or a release asset (install "release" with no repo,
-such as larp), its assetUrl holding {tag}. Its newest release is read
-from the index.json beside the {tag} folders, which scripts/whiplash_mirror.py writes: the newest
+no commit) or a release asset (install "release" with no repo, such as larp), its assetUrl holding
+{tag}. Its newest release is read
+from the index.json beside the {tag} folders (every version, newest first, each with its archives'
+names and SHA-256s): the newest
 version that carries the pinned archive name, with that archive's SHA-256, under the same rules.
 
 A pin that also names files inside its asset (fileSha256) moves with them: the new asset is
@@ -115,6 +118,7 @@ class Pin:
     # (forge, repo) of each mirror with a repository, asked in order when its own forge fails
     mirrors: tuple[tuple[str, str], ...] = ()
     via: str = ""  # the mirror whose answer the last look used; empty: its own forge
+    broken: tuple[str, ...] = ()  # brokenVersions, lowercased: never a pin
 
     def describe(self) -> str:
         return f"{self.runner_id} ({self.index or self.repo_label()}) {self.tag} {self.asset}"
@@ -199,6 +203,7 @@ def read_pins(catalog: dict) -> list[Pin]:
                 executable=_inner_path(values.get("executable")),
                 copy_from=_copy_from(values.get("copyFiles")),
                 mirrors=_mirrors(values.get("mirrors")),
+                broken=tuple(v.lower() for v in values.get("brokenVersions") or [] if isinstance(v, str)),
             )
         )
     return pins
@@ -386,6 +391,8 @@ def decide(pin: Pin, release: dict | None) -> tuple[str, str, str] | None:
     tag = str(release.get("tag_name", "")).strip()
     if not tag or release.get("draft") or not is_newer(tag, pin.tag) or (pin.pins_inner_files and not pin.inner_files):
         return None
+    if release.get("prerelease") or tag.lower() in pin.broken:
+        return None
     asset = matching_asset(pin, release)
     if asset is None or not ASSET.fullmatch(str(asset.get("name", ""))):
         return None
@@ -412,6 +419,10 @@ def refusal(pin: Pin, release: dict | None) -> str | None:
         return None
     if not TAG.fullmatch(tag):
         return f"{tag!r} is not a plain version tag, so it is never written into the catalog"
+    if release.get("prerelease"):
+        return f"{tag} is a pre-release, so it is never a pin"
+    if tag.lower() in pin.broken:
+        return f"{tag} is listed in brokenVersions, so it is never a pin"
     if pin.pins_inner_files and not pin.inner_files:
         return f"{tag} is newer, but the pin's fileSha256 is not all plain paths with SHA-256s, so only a person can move it"
     assets = release.get("assets") or []
@@ -591,7 +602,7 @@ def _tag_numbers(tag: str) -> tuple[int, ...]:
 def change_is_pins(old_text: str, new_text: str) -> bool:
     """True when both catalogs parse, list the same runners in the same order, and differ only in the
     values of releaseTag, assetSha256, assetName and fileSha256 (the same paths), each changed value a
-    plain tag, asset name or SHA-256, and no tag moved to an older one."""
+    plain tag, asset name or SHA-256, and no tag moved to an older one or to one in brokenVersions."""
     try:
         old = json.loads(old_text, object_pairs_hook=_refuse_duplicates)
         new = json.loads(new_text, object_pairs_hook=_refuse_duplicates)
@@ -615,6 +626,9 @@ def change_is_pins(old_text: str, new_text: str) -> bool:
             if key in after and after[key] != before[key] and not (isinstance(after[key], str) and pattern.fullmatch(after[key])):
                 return False
         if "releaseTag" in after and after["releaseTag"] != before["releaseTag"] and _tag_numbers(after["releaseTag"]) < _tag_numbers(before["releaseTag"]):
+            return False
+        broken = after.get("brokenVersions") or []
+        if "releaseTag" in after and after["releaseTag"] != before["releaseTag"] and str(after["releaseTag"]).lower() in {str(v).lower() for v in broken}:
             return False
         if "fileSha256" in after and after["fileSha256"] != before["fileSha256"]:
             files, was = after["fileSha256"], before["fileSha256"]

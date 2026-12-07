@@ -33,6 +33,11 @@ struct Keys {
     frame_cap: Key<i64>,
     sample_hz: Key<i64>,
     compile_threads: Key<i64>,
+    analysis_threads: Key<i64>,
+    untile_on_gpu: Key<bool>,
+    fill_plans: Key<bool>,
+    untile_pool_windows: Key<bool>,
+    untile_verify: Key<i64>,
 }
 
 /// Runs the title whose image range `reserved` holds, or the harness when there is none. A title
@@ -154,10 +159,23 @@ fn main_loop(
         frame_cap: store.key("present.frame_cap").map_err(invalid)?,
         sample_hz: store.key("telemetry.sample_hz").map_err(invalid)?,
         compile_threads: store.key("gpu.compile_threads").map_err(invalid)?,
+        analysis_threads: store.key("gpu.analysis_threads").map_err(invalid)?,
+        untile_on_gpu: store.key("gpu.untile_on_gpu").map_err(invalid)?,
+        fill_plans: store.key("gpu.fill_plans").map_err(invalid)?,
+        untile_pool_windows: store.key("gpu.untile_pool_windows").map_err(invalid)?,
+        untile_verify: store.key("gpu.untile_verify").map_err(invalid)?,
     };
+    xsemu_gpu::xs::compile::set_stack_mb(store.get(store.key::<i64>("gpu.compile_stack_mb").map_err(invalid)?).max(0) as usize);
     xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
+    xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
+    xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
+    xsemu_gpu::xs::set_fill_plans(store.get(keys.fill_plans));
+    xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
+    xsemu_gpu::xs::untile_gpu::set_verify(store.get(keys.untile_verify).clamp(0, 4096) as u32);
 
     sampler::set_busy_cores(store.get(store.key::<bool>("telemetry.busy_cores").map_err(invalid)?));
+    xsemu_telemetry::sites::set_on(store.get(store.key::<bool>("telemetry.memory_sites").map_err(invalid)?));
+    xsemu_telemetry::spans::set_on(store.get(store.key::<bool>("telemetry.memory_spans").map_err(invalid)?));
     let sample_store = store.clone();
     let sample_hz = keys.sample_hz;
     let _sampler = Sampler::start(move || Duration::from_secs_f64(1.0 / sample_store.get(sample_hz).clamp(1, 20) as f64))
@@ -199,7 +217,11 @@ fn main_loop(
         xsemu_gpu::xs::activity::start();
     }
     xsemu_gpu::xs::call_times::set_on(store.get(store.key::<bool>("gpu.time_calls").map_err(invalid)?));
+    xsemu_gpu::cpu_times::set_on(store.get(store.key::<bool>("gpu.cpu_times").map_err(invalid)?));
+    xsemu_gpu::xs::pipeline_stats::set_slow_compiles(store.get(store.key::<i64>("gpu.slow_compiles").map_err(invalid)?).max(0) as u64);
     xsemu_gpu::xs::probe::set(store.get(store.key::<i64>("gpu.probe").map_err(invalid)?) as u64);
+    xsemu_gpu::xs::binds::set(store.get(store.key::<i64>("gpu.binds_diag").map_err(invalid)?).max(0) as u64);
+    xsemu_gpu::xs::clamp::set(store.get(store.key::<i64>("gpu.indirect_budget").map_err(invalid)?).max(0) as u64);
     let synthetic = game.is_none() && store.get(store.key::<bool>("harness.title").map_err(invalid)?);
     // A title's frames, or the synthetic title's, are what the window shows.
     let mut screen = if game.is_some() || synthetic { Some(Screen::new(&gpu.device)?) } else { None };
@@ -212,11 +234,39 @@ fn main_loop(
                     eprintln!("xsemu-core: gpu.capture_shaders: {e}");
                 }
             }
+            let diag_at = store.get(store.key::<i64>("gpu.frame_diag_at").map_err(invalid)?).max(0) as u64;
+            if diag_at > 0 {
+                let every = store.get(store.key::<i64>("gpu.frame_diag_every").map_err(invalid)?).max(1) as u64;
+                let count = store.get(store.key::<i64>("gpu.frame_diag_count").map_err(invalid)?).max(1) as u32;
+                let int = |id: &str| store.key::<i64>(id).map(|k| store.get(k).max(0)).map_err(invalid);
+                let reads = xsemu_gpu::xs::frame_diag::Reads {
+                    min_size: int("gpu.frame_diag_min_size")? as u32,
+                    buffers_of: int("gpu.frame_diag_buffers_of")? as u32,
+                    buffers_also: int("gpu.frame_diag_buffers_also")? as u32,
+                    buffer_bytes: int("gpu.frame_diag_buffer_bytes")? as u32,
+                    watch_at: int("gpu.frame_diag_watch_at")? as u64,
+                    watch_bytes: int("gpu.frame_diag_watch_bytes")? as u32,
+                };
+                match std::path::absolute(sandbox.join("xsemu-frame-diag")) {
+                    Ok(f) => xsemu_gpu::xs::frame_diag::set(Some(f), diag_at, every, count, reads),
+                    Err(e) => eprintln!("xsemu-core: gpu.frame_diag: {e}"),
+                }
+            }
             xsemu_gpu::xs::compile::set_async(store.get(store.key::<bool>("gpu.async_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_skip(store.get(store.key::<bool>("gpu.skip_compiling").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_wait_dispatches(
+                store.get(store.key::<i64>("gpu.wait_small_dispatches").map_err(invalid)?).max(0) as u32
+            );
+            xsemu_gpu::xs::compile::set_wait_limit(store.get(store.key::<i64>("gpu.wait_limit_ms").map_err(invalid)?).max(0) as u32);
+            xsemu_gpu::xs::compile::set_wait_budget(store.get(store.key::<i64>("gpu.wait_budget_ms").map_err(invalid)?).max(0) as u32);
+            xsemu_gpu::xs::feeds::set(store.get(store.key::<bool>("gpu.wait_feeding_passes").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_lazy(store.get(store.key::<bool>("gpu.lazy_pipelines").map_err(invalid)?));
             xsemu_gpu::xs::compile::set_specialize(store.get(store.key::<bool>("gpu.specialize_buffers").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_specialize_volatile(store.get(store.key::<bool>("gpu.specialize_volatile").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_ray_misses(store.get(store.key::<bool>("gpu.ray_misses").map_err(invalid)?));
+            xsemu_gpu::xs::compile::set_analysis_lane(store.get(store.key::<bool>("gpu.analysis_lane").map_err(invalid)?));
             xsemu_gpu::xs::binder::set_spill(store.get(store.key::<bool>("gpu.spill_user_data").map_err(invalid)?));
+            xsemu_gpu::xs::pages::set_queued(store.get(store.key::<bool>("gpu.queued_remaps").map_err(invalid)?));
             if store.get(store.key::<bool>("gpu.shader_cache").map_err(invalid)?) {
                 let folder = std::path::absolute(sandbox.join("xsemu-shader-cache"));
                 if let Err(e) = folder.and_then(|f| xsemu_shader::cache::set_folder(Some(f))) {
@@ -249,8 +299,10 @@ fn main_loop(
             xsemu_storage::set_mode(xsemu_storage::Mode::from_choice(store.get(dstorage)));
             xsemu_storage::set_fence_signal(xsemu_gpu::xs::signal_fence);
             xsemu_storage::stats::set_stage_times(store.get(store.key::<bool>("storage.stage_times").map_err(invalid)?));
+            xsemu_storage::set_unbuffered(store.get(store.key::<bool>("storage.unbuffered").map_err(invalid)?));
             let output: Key<u32> = store.key("audio.output").map_err(invalid)?;
             xsemu_audio::output::set_mode(xsemu_audio::output::Mode::from_choice(store.get(output)));
+            xsemu_audio::output::mix::set_mix_times(store.get(store.key::<bool>("audio.mix_times").map_err(invalid)?));
             let bcpack: Key<u32> = store.key("storage.bcpack_tables").map_err(invalid)?;
             xsemu_storage::tables_file::start(store.get(bcpack) == 0);
             Work::Title(
@@ -449,10 +501,19 @@ fn main_loop(
             && take(g, &presenter, &name)
         {
             g.taken(elapsed);
-            if let Some(s) = sampler::try_latest() {
-                for line in s.memory_lines() {
-                    eprintln!("xsemu-core: {name}: {line}");
-                }
+            let memory = sampler::try_latest().map(|s| {
+                let f = &s.frame;
+                let frames = format!(
+                    "frames: {:.1} fps, mean {:.1} ms, p99 {:.1} ms, worst {:.1} ms over the last second",
+                    f.fps, f.mean_ms, f.p99_ms, f.worst_ms
+                );
+                s.memory_lines().into_iter().chain([s.sampler_line(), frames]).collect::<Vec<_>>()
+            });
+            let pipelines = xsemu_gpu::xs::pipeline_stats::progress();
+            for line in
+                memory.unwrap_or_default().into_iter().chain([pipelines]).chain(xsemu_storage::status()).chain(xsemu_audio::status())
+            {
+                eprintln!("xsemu-core: {name}: {line}");
             }
         }
         if let (Some(token), Some(s)) = (shown, &mut screen) {
@@ -469,6 +530,11 @@ fn main_loop(
         }
 
         xsemu_gpu::xs::compile::set_threads(store.get(keys.compile_threads) as usize);
+        xsemu_gpu::xs::compile::set_analysis_threads(store.get(keys.analysis_threads) as usize);
+        xsemu_gpu::xs::untile_gpu::set_on(store.get(keys.untile_on_gpu));
+        xsemu_gpu::xs::set_fill_plans(store.get(keys.fill_plans));
+        xsemu_gpu::xs::untile_gpu::set_pool_windows(store.get(keys.untile_pool_windows));
+        xsemu_gpu::xs::untile_gpu::set_verify(store.get(keys.untile_verify).clamp(0, 4096) as u32);
         let cap = store.get(keys.frame_cap);
         let refresh_ms = presenter.refresh_hz().map(|hz| 1000.0 / hz);
         let cap_ms: Option<f32> = (cap > 0).then(|| 1000.0 / cap as f32);
@@ -507,8 +573,13 @@ fn main_loop(
 /// Where the title's files go: `--sandbox`, else run-sandbox beside the executable, made absolute
 /// before the title's start moves the working directory to its package.
 fn sandbox(opts: &RunOptions) -> windows::core::Result<std::path::PathBuf> {
+    sandbox_of(opts.sandbox.as_deref())
+}
+
+/// The sandbox `given`, else run-sandbox beside the executable, made absolute: the run's, and a warm-up's.
+pub fn sandbox_of(given: Option<&std::path::Path>) -> windows::core::Result<std::path::PathBuf> {
     let os = |e: std::io::Error| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string());
-    match &opts.sandbox {
+    match given {
         Some(s) => std::path::absolute(s).map_err(os),
         None => Ok(std::env::current_exe().map_err(os)?.with_file_name("run-sandbox")),
     }
@@ -634,8 +705,15 @@ fn crash_notes() {
 }
 
 fn stop_notes() {
-    let memory = xsemu_telemetry::sampler::try_latest().map(|s| s.memory_lines()).unwrap_or_default();
-    let modules = xsemu_storage::status().into_iter().chain(xsemu_audio::status()).chain(xsemu_gpu::xs::pipeline_stats::status());
+    xsemu_gpu::xs::record::finish(Duration::from_secs(5));
+    let memory = xsemu_telemetry::sampler::try_latest()
+        .map(|s| s.memory_lines().into_iter().chain([s.sampler_line()]).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let modules = xsemu_storage::status()
+        .into_iter()
+        .chain(xsemu_audio::status())
+        .chain(xsemu_gpu::xs::pipeline_stats::status())
+        .chain(xsemu_memory::watch::status());
     for line in memory.into_iter().chain(modules).chain(xsemu_telemetry::sampler::busy_cores()) {
         eprintln!("xsemu-core: {line}");
     }

@@ -92,6 +92,7 @@ fn read_process() -> ProcessMemory {
     ProcessMemory {
         private_bytes: kb_field(&status, "RssAnon:") + kb_field(&status, "VmSwap:"),
         working_set: kb_field(&status, "VmRSS:"),
+        private_working_set: kb_field(&status, "RssAnon:"),
         ..Default::default()
     }
 }
@@ -108,4 +109,9 @@ fn read_system() -> SystemMemory {
 
 pub(crate) fn module_at(_: u64) -> Option<String> {
     None
+}
+
+/// The committed private bytes in a range: not counted here.
+pub(crate) fn private_in(_: u64, _: u64) -> u64 {
+    0
 }

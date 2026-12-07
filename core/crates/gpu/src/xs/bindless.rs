@@ -201,6 +201,11 @@ impl Directory {
 
     /// Unmaps the pages of `[address, address + bytes)`.
     pub fn unmap(&mut self, address: u64, bytes: u64) {
+        self.unmap_where(address, bytes, |_| true);
+    }
+
+    /// Unmaps the pages of `[address, address + bytes)` whose entries name a view `owns` says is its.
+    pub fn unmap_where(&mut self, address: u64, bytes: u64, owns: impl Fn(u32) -> bool) {
         let pages = bytes.div_ceil(1 << PAGE_SHIFT);
         for i in 0..pages {
             let (top, page) = split(address + (i << PAGE_SHIFT));
@@ -209,7 +214,8 @@ impl Directory {
                 continue;
             }
             let b = b as usize;
-            if self.blocks[b][page].srv != NONE {
+            let srv = self.blocks[b][page].srv;
+            if srv != NONE && owns(srv) {
                 self.blocks[b][page] = Entry::UNMAPPED;
                 self.dirty.push(b * BLOCK_PAGES + page);
                 self.mapped[b] -= 1;
@@ -301,6 +307,25 @@ impl Directory {
             (page, at) = (end + 1, next);
         }
         Some((e.srv, e.uav, e.offset.wrapping_sub(address as u32 & !((1 << PAGE_SHIFT) - 1))))
+    }
+
+    /// The bytes from `address` that one run of pages holds, 0 where its page is unmapped: [`Directory::run_covering`]
+    /// finds a run for `[address, address + bytes)` exactly when `bytes.max(1)` is at most this. What a bind asked of
+    /// the directory, kept so a warm-up can ask it again of any range from `address` (`binder::Facts`).
+    pub fn run_extent(&self, address: u64) -> u64 {
+        if self.lookup(address).srv == NONE {
+            return 0;
+        }
+        let (mut page, mut at) = (address >> PAGE_SHIFT, self.lookup(address));
+        loop {
+            let end = page + u64::from(at.run);
+            let next = self.lookup((end + 1) << PAGE_SHIFT);
+            if (end + 1) >> (TOP_SHIFT - PAGE_SHIFT) != end >> (TOP_SHIFT - PAGE_SHIFT) || !continues(self.lookup(end << PAGE_SHIFT), next)
+            {
+                return ((end + 1) << PAGE_SHIFT) - address;
+            }
+            (page, at) = (end + 1, next);
+        }
     }
 
     /// The entry at `slot` of the flat array of blocks.
@@ -504,6 +529,11 @@ impl<T: Copy> AddressIndex<T> {
         })
     }
 
+    /// Every texture: its start, serial and resource, by start.
+    pub fn textures(&self) -> impl Iterator<Item = (u64, u64, T)> + '_ {
+        self.textures.iter().map(|(&(start, serial), &v)| (start, serial, v))
+    }
+
     /// The newest buffer holding `address`, or with `buffer` false the newest texture starting
     /// there, with its serial.
     pub fn find(&self, address: u64, buffer: bool) -> Option<(u64, T)> {
@@ -569,8 +599,7 @@ impl SamplerPool {
             self.entries.push((words, 0));
             self.entries.len() as u32 - 1
         } else if let Some(free) = self.entries.iter().position(|&(_, refs)| refs == 0) {
-            let old = self.entries[free].0;
-            self.by_bytes.remove(&old);
+            self.evict(free);
             self.entries[free] = (words, 0);
             free as u32
         } else {
@@ -603,7 +632,7 @@ impl SamplerPool {
             self.entries.len() as u32 - 1
         } else {
             let free = self.entries.iter().position(|&(_, refs)| refs == 0)?;
-            self.by_bytes.remove(&self.entries[free].0);
+            self.evict(free);
             self.entries[free] = (words, 0);
             free as u32
         };
@@ -611,6 +640,38 @@ impl SamplerPool {
         self.entries[index as usize].1 = 1;
         self.pinned.insert(index);
         Some(Placed { index, make: true })
+    }
+
+    /// The host sampler `index` pinned for `words` as [`SamplerPool::pin`] does, before anything else is placed: where
+    /// an earlier run placed it, so its programs translate as they did then. `None` past the pool or where `index` is
+    /// held already; a sampler already pinned elsewhere stays there.
+    pub fn pin_at(&mut self, words: [u32; 4], index: u32) -> Option<Placed> {
+        if self.by_bytes.contains_key(&words) {
+            return self.pin(words);
+        }
+        if index >= self.capacity {
+            return None;
+        }
+        while self.entries.len() <= index as usize {
+            self.entries.push(([0; 4], 0));
+        }
+        if self.entries[index as usize].1 != 0 {
+            return None;
+        }
+        self.evict(index as usize);
+        self.entries[index as usize] = (words, 1);
+        self.by_bytes.insert(words, index);
+        self.pinned.insert(index);
+        Some(Placed { index, make: true })
+    }
+
+    /// Forgets the S# host sampler `index` was made from, where it is still that S#'s; one [`SamplerPool::pin_at`] left
+    /// unmade names none.
+    fn evict(&mut self, index: usize) {
+        let old = self.entries[index].0;
+        if self.by_bytes.get(&old) == Some(&(index as u32)) {
+            self.by_bytes.remove(&old);
+        }
     }
 
     /// Lets go of whatever remap index `slot` names.
@@ -699,6 +760,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unmap_by_owner_leaves_the_pages_another_view_took() {
+        const P: u64 = 1 << PAGE_SHIFT;
+        let mut d = Directory::new(4);
+        assert!(d.map(0, 4 * P, 10, 11, 0));
+        assert!(d.map(2 * P, 2 * P, 20, 21, 0), "another heap's views cover two pages");
+        d.unmap_where(0, 4 * P, |srv| srv == 10);
+        assert_eq!(d.lookup(0), Entry::UNMAPPED);
+        assert_eq!(d.lookup(P), Entry::UNMAPPED);
+        assert_eq!(d.lookup(2 * P).srv, 20, "the other views' pages stay");
+        assert_eq!(d.lookup(3 * P).srv, 20);
+        d.unmap(0, 4 * P);
+        assert_eq!(d.lookup(3 * P), Entry::UNMAPPED, "an unmap takes any");
+    }
+
+    #[test]
     fn slots_naming_an_address_go_stale_when_a_resource_changes_there() {
         let mut d = Dependents::default();
         d.named(0x1000, Some(0x50_0000));
@@ -716,6 +792,27 @@ mod tests {
         assert_eq!(d.take_stale(), [0x1040], "a gone heap's slots are forgotten");
         d.changed(0x50_0000, 0x1000);
         assert!(d.take_stale().is_empty());
+    }
+
+    #[test]
+    fn a_run_extent_answers_every_range_from_its_address_as_run_covering_does() {
+        const P: u64 = 1 << PAGE_SHIFT;
+        let mut d = Directory::new(8);
+        let edge = (1u64 << TOP_SHIFT) - 3 * P;
+        assert!(d.map(0, 300 * P, 1, 2, 0), "past one run's cap");
+        assert!(d.map(300 * P, 4 * P, 3, 4, 0), "other views right after");
+        assert!(d.map(310 * P, 2 * P, 5, 6, 0x100), "a gap before");
+        assert!(d.map(edge, 6 * P, 7, 8, 0), "across a top entry");
+        let mut addresses = vec![0, 7, P - 1, 44 * P + 5, 299 * P, 299 * P + P / 2, 300 * P + 9, 304 * P, 310 * P + 1, 311 * P];
+        addresses.extend([edge, edge + 2 * P + 7, 1 << TOP_SHIFT, (1 << TOP_SHIFT) + 3 * P - 1, 1 << 40]);
+        for &a in &addresses {
+            let extent = d.run_extent(a);
+            for bytes in [0, 1, 2, P - 1, P, 3 * P, 256 * P, 257 * P, 300 * P, 1 << 30, extent.saturating_sub(1), extent, extent + 1] {
+                assert_eq!(d.run_covering(a, bytes).is_some(), bytes.max(1) <= extent, "{a:#x}+{bytes:#x}, extent {extent:#x}");
+            }
+        }
+        assert_eq!(d.run_extent(305 * P), 0, "an unmapped page");
+        assert_eq!(d.run_extent(5), 300 * P - 5);
     }
 
     #[test]
@@ -934,6 +1031,24 @@ mod tests {
         assert_eq!(p.pin(s(3)), None, "every host sampler held: no place for another");
         p.release(11);
         assert_eq!(p.pin(s(3)), Some(Placed { index: 2, make: true }));
+    }
+
+    #[test]
+    fn samplers_pinned_where_a_run_placed_them_keep_their_places_and_leave_the_gaps_to_others() {
+        let mut p = SamplerPool::new(6);
+        let s = |n: u32| [n, 0, 0, 0];
+        assert_eq!(p.pin_at(s(5), 3), Some(Placed { index: 3, make: true }));
+        assert_eq!(p.pin_at(s(0), 1), Some(Placed { index: 1, make: true }), "an S# of zeros is no gap's");
+        assert_eq!(p.pin_at(s(6), 3), None, "a place held already");
+        assert_eq!(p.pin_at(s(5), 9), Some(Placed { index: 3, make: false }), "a sampler pinned already stays where it is");
+        assert_eq!(p.pin_at(s(7), 6), None, "past the pool");
+        assert_eq!(p.pin(s(5)), Some(Placed { index: 3, make: false }));
+        assert_eq!(p.assign(10, s(8)), Placed { index: 4, make: true });
+        assert_eq!(p.assign(11, s(9)), Placed { index: 5, make: true });
+        assert_eq!(p.assign(12, s(10)), Placed { index: 0, make: true }, "the gaps are free");
+        assert_eq!(p.assign(13, s(11)), Placed { index: 2, make: true });
+        assert_eq!(p.refs(&s(0)), 1, "filling a gap never forgets a pinned S#");
+        assert_eq!(p.pin(s(0)), Some(Placed { index: 1, make: false }));
     }
 
     #[test]

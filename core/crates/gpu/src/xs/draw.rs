@@ -45,6 +45,12 @@ pub struct DrawState {
     pub applied: bool,
     /// The expansion of the pipeline it was applied for, whose draws take the host topology it names.
     pub applied_expansion: Expanded,
+    /// How many passes back from the present the nearest render or depth target that feeds it is ([`super::feeds`]): its
+    /// draws wait for their pipeline.
+    pub feeds: Option<u8>,
+    /// Under `gpu.frame_diag`, the host resources of the render targets and depth target.
+    pub diag_targets: Vec<usize>,
+    pub diag_depth: Option<usize>,
 }
 
 /// D3D12's state for a list that set none: blend factor ones, everything else zero or none.
@@ -63,6 +69,9 @@ impl Default for DrawState {
             vertex_buffers: [[0; 4]; VERTEX_BUFFER_SLOTS as usize],
             applied: false,
             applied_expansion: Expanded::None,
+            feeds: None,
+            diag_targets: Vec::new(),
+            diag_depth: None,
         }
     }
 }
@@ -223,6 +232,7 @@ unsafe extern "system" fn set_render_targets(
             _ => view(SITE, h, RTV),
         })
         .collect();
+    let depth_handle = depth;
     // SAFETY: the title's depth handle, or null; a null depth view is no depth buffer.
     let depth = unsafe { depth.as_ref() }.copied().filter(|&h| !unsafe { ViewRecord::read(h, DSV) }.is_some_and(|r| r.is_null()));
     let depth = depth.map(|h| view(SITE, h, DSV));
@@ -231,7 +241,35 @@ unsafe extern "system" fn set_render_targets(
         (Some(v), Some(Some(d))) => (v, Some(d)),
         _ => (Vec::new(), None),
     };
-    rec(p).draw_state(|s| (s.targets, s.depth) = (targets, depth));
+    let feeds = if super::feeds::any() {
+        let written = |h: u64, kind: u32| {
+            // SAFETY: a view descriptor in title memory, read once above.
+            unsafe { ViewRecord::read(h, kind) }
+                .filter(|r| !r.is_null())
+                .and_then(|r| super::commands::resource(r.resource as *mut c_void))
+                .map(|r| r.address)
+        };
+        // SAFETY: the title's depth handle, or null.
+        let depth = unsafe { depth_handle.as_ref() }.copied().and_then(|h| written(h, DSV));
+        super::feeds::nearest(handles.iter().filter_map(|&h| written(h, RTV)).chain(depth))
+    } else {
+        None
+    };
+    let (diag_targets, diag_depth) = if super::frame_diag::armed() {
+        let host = |h: u64, kind: u32| {
+            // SAFETY: a view descriptor in title memory, read once above.
+            unsafe { ViewRecord::read(h, kind) }
+                .filter(|r| !r.is_null())
+                .and_then(|r| super::commands::resource(r.resource as *mut c_void))
+                .map(|r| r.host().as_raw() as usize)
+        };
+        // SAFETY: as above.
+        let d = unsafe { depth_handle.as_ref() }.copied().and_then(|h| host(h, DSV));
+        (handles.iter().filter_map(|&h| host(h, RTV)).collect(), d)
+    } else {
+        (Vec::new(), None)
+    };
+    rec(p).draw_state(|s| (s.targets, s.depth, s.feeds, s.diag_targets, s.diag_depth) = (targets, depth, feeds, diag_targets, diag_depth));
 }
 
 /// `D3D12_INDEX_BUFFER_VIEW` as the title gives it: at its console address.
@@ -310,6 +348,7 @@ pub(super) fn draw_with(
     mesh: bool,
     issue: impl FnOnce(&ID3D12GraphicsCommandList),
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Draw);
     match rec(p).draw(start_instance, first_vertex, mesh, issue) {
         Ok(()) => {
             super::activity::add(super::activity::Count::Draw, 1);
@@ -433,7 +472,7 @@ impl Source {
     /// it, and bytes across two or more are copied into a gather buffer of `rec`'s allocator first.
     #[cfg(test)]
     pub(super) fn of(rec: &Recorder, raw: *mut c_void, at: u64, len: u64) -> Result<Source, String> {
-        let plan = Source::plan(rec, raw, at, (len, len), None)?;
+        let plan = Source::plan(rec, raw, at, (len, len), None, false)?;
         Ok(Source::ready(rec, vec![plan])?.remove(0))
     }
 
@@ -453,18 +492,19 @@ impl Source {
         let flatten = rec.device().inner.flatten.get_or_init(|| Flatten::new(&rec.device().inner.gpu.device)).clone()?;
         let available = width(raw)?.saturating_sub(at);
         let len = extent(commands, stride, Indirect::DispatchMesh.bytes(), available);
-        Source::plan(rec, raw, at, len, Some((flatten, commands, stride)))
+        Source::plan(rec, raw, at, len, Some((flatten, commands, stride)), false)
     }
 
     /// Where the host reads `len.1` bytes at `at` of the title buffer `raw`, or the first `len.0` when the rest isn't all
-    /// mapped: in place when one host buffer holds them all and nothing flattens them, else gathered from the state
-    /// `rec`'s own transitions left the buffer in, or else the one its resource keeps.
+    /// mapped: in place when one host buffer holds them all and nothing flattens or `copy` asks for a copy of them,
+    /// else gathered from the state `rec`'s own transitions left the buffer in, or else the one its resource keeps.
     pub(super) fn plan(
         rec: &Recorder,
         raw: *mut c_void,
         at: u64,
         len: (u64, u64),
         flatten: Option<(Flatten, u32, u32)>,
+        copy: bool,
     ) -> Result<Plan, String> {
         // SAFETY: the title's resource pointer.
         let r = &unsafe { downcast::<Resource>(raw) }.ok_or("not a resource the Core made")?.inner;
@@ -476,7 +516,7 @@ impl Source {
         let Some((mut pieces, len)) = covering(len).map(|p| (p, len)).or_else(|| covering(least).map(|p| (p, least))) else {
             return Err(format!("{least:#x} bytes at {at:#x} aren't all mapped"));
         };
-        if pieces.len() == 1 && flatten.is_none() {
+        if pieces.len() == 1 && flatten.is_none() && !copy {
             let (host, offset, _) = pieces.remove(0);
             return Ok(Plan::Direct(host, offset));
         }
@@ -634,7 +674,8 @@ impl Flatten {
 /// command's own first instance and first vertex stay in GPU memory, so `b1` gives 0 for both: a vertex program's
 /// vertex index and its per-instance fetches read as if the command started at vertex and instance 0. The arguments
 /// and the count are read wherever the title's buffers hold them, and a mesh dispatch's arguments are flattened into
-/// one row of groups first, as [`dispatch_mesh`] issues them ([`Source`]).
+/// one row of groups first, as [`dispatch_mesh`] issues them ([`Source`]). Dispatches' and draws' arguments and count are
+/// copied and checked by the indirect guard first ([`super::clamp`]); a mesh dispatch's rows are capped by the flattening.
 unsafe extern "system" fn execute_indirect(
     p: *mut Com<GraphicsList>,
     signature: *mut c_void,
@@ -644,6 +685,7 @@ unsafe extern "system" fn execute_indirect(
     count: *mut c_void,
     count_at: u64,
 ) {
+    let _cpu = crate::cpu_times::time(crate::cpu_times::Call::Indirect);
     const SITE: &str = "command list::ExecuteIndirect";
     let _scope = owner_scope(Owner::GpuObjects);
     let inputs =
@@ -681,10 +723,28 @@ unsafe extern "system" fn execute_indirect(
         super::activity::add(super::activity::Count::IndirectDropped, 1);
         return;
     }
+    let guard = (kind != Indirect::DispatchMesh).then(super::clamp::budget).flatten().and_then(|budget| {
+        let device = &rec.device().inner;
+        match device.clamp.get_or_init(|| super::clamp::Pass::new(&device.gpu.device)) {
+            Ok(pass) => Some((pass, budget)),
+            Err(why) => {
+                failed(E_NOTIMPL, SITE, || format!("{why}; indirect calls run unguarded"));
+                None
+            }
+        }
+    });
+    let copy = guard.is_some();
+    // SAFETY: the title's resource pointers, which the planning below finds to be the Core's.
+    let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
+    let draw_guard = guard.filter(|_| kind != Indirect::Dispatch).map(|(pass, budget)| {
+        let call = super::call_times::Call::new(super::call_times::Kind::Draw, rec.programs());
+        let args = address(arguments, at).unwrap_or(0);
+        (pass, budget, rec.allocator(), super::clamp::Checked { call, args, threads: 1, shape: super::clamp::Shape::Draw })
+    });
     let args = match kind {
         Indirect::DispatchMesh => Source::plan_mesh(rec, arguments, at, max, s.inner.stride),
         _ => width(arguments)
-            .and_then(|w| Source::plan(rec, arguments, at, extent(max, s.inner.stride, kind.bytes(), w.saturating_sub(at)), None)),
+            .and_then(|w| Source::plan(rec, arguments, at, extent(max, s.inner.stride, kind.bytes(), w.saturating_sub(at)), None, copy)),
     };
     let args = match args {
         Ok(a) => a,
@@ -694,7 +754,7 @@ unsafe extern "system" fn execute_indirect(
             return;
         }
     };
-    let counted = match (!count.is_null()).then(|| Source::plan(rec, count, count_at, (4, 4), None)).transpose() {
+    let counted = match (!count.is_null()).then(|| Source::plan(rec, count, count_at, (4, 4), None, copy)).transpose() {
         Ok(c) => c,
         Err(why) => {
             failed(E_NOTIMPL, SITE, || format!("{}: the count: {why}; the commands are dropped", inputs()));
@@ -702,44 +762,104 @@ unsafe extern "system" fn execute_indirect(
             return;
         }
     };
-    let counting = counted.is_some();
-    let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
-        Ok(s) => s.into_iter(),
-        Err(why) => {
-            failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
-            super::activity::add(super::activity::Count::IndirectDropped, 1);
-            return;
-        }
+    // A call its bind will skip while its pipeline compiles takes no gather room and runs none of its gathers; should
+    // the pipeline be done by the bind, that one call is skipped all the same.
+    let recorded = if rec.may_issue(kind != Indirect::Dispatch) {
+        let counting = counted.is_some();
+        let mut sources = match Source::ready(rec, std::iter::once(args).chain(counted).collect()) {
+            Ok(s) => s.into_iter(),
+            Err(why) => {
+                failed(E_NOTIMPL, SITE, || format!("{}: {why}; the commands are dropped", inputs()));
+                super::activity::add(super::activity::Count::IndirectDropped, 1);
+                return;
+            }
+        };
+        let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
+        let copying = |l: &ID3D12GraphicsCommandList| {
+            let a = args.record(l);
+            let c = counted.as_ref().map_or((None, 0), |c| {
+                let (b, at) = c.record(l);
+                (Some(b), at)
+            });
+            if let Some((pass, budget, Some(allocator), checked)) = &draw_guard {
+                let records = super::clamp::Records {
+                    args: (&a.0, a.1),
+                    count: c.0.as_ref().map(|b| (b, c.1)),
+                    commands: max,
+                    stride: s.inner.stride,
+                    budget: *budget,
+                    predicate: None,
+                };
+                let gpu = &rec.device().inner.gpu.device;
+                allocator.inner.clamps.lock().unwrap_or_else(|e| e.into_inner()).record(gpu, pass, l, *checked, &records);
+            }
+            (a, c)
+        };
+        let gather = match (&args, &counted) {
+            (Source::Gathered { flatten: Some(_), .. }, _) => super::call_times::Kind::Flatten,
+            (Source::Gathered { .. }, _) | (_, Some(Source::Gathered { .. })) => super::call_times::Kind::Gather,
+            _ => super::call_times::Kind::InPlace,
+        };
+        let recorded = if guard.is_some() { rec.record_lifted_as(gather, copying) } else { rec.record_as(gather, copying) };
+        let Some(recorded) = recorded else { return };
+        Some(recorded)
+    } else {
+        None
     };
-    let (Some(args), counted) = (sources.next(), sources.next().filter(|_| counting)) else { return };
-    let Some(((a, a_at), (c, c_at))) = rec.record(|l| {
-        let a = args.record(l);
-        let c = counted.as_ref().map_or((None, 0), |c| {
-            let (b, at) = c.record(l);
-            (Some(b), at)
-        });
-        (a, c)
-    }) else {
-        return;
-    };
+    let mark = crate::removed::marks().then(|| {
+        let programs: Vec<String> = rec.programs().iter().map(|p| format!("{:016x}/{}", p.id, p.dwords)).collect();
+        format!(
+            "ExecuteIndirect {kind:?} of {}, at most {max} records of {} bytes at {:#x}, count at {:#x}",
+            programs.join("+"),
+            s.inner.stride,
+            address(arguments, at).unwrap_or(0),
+            (!count.is_null()).then(|| address(count, count_at)).flatten().unwrap_or(0)
+        )
+    });
     // SAFETY: a recording host list; the buffers are the title's, live until the GPU is done with them, or the
     // allocator's, kept until it is reset.
-    let issue = |l: &ID3D12GraphicsCommandList| unsafe { l.ExecuteIndirect(&host, max, &a, a_at, c.as_ref(), c_at) };
+    let issue = |l: &ID3D12GraphicsCommandList| {
+        if let Some(((a, a_at), (c, c_at))) = &recorded {
+            if let Some(text) = &mark {
+                crate::removed::mark(l, text);
+            }
+            unsafe { l.ExecuteIndirect(&host, max, a, *a_at, c.as_ref(), *c_at) }
+        }
+    };
     match kind {
         Indirect::Draw | Indirect::DrawIndexed => draw_with(p, SITE, 0, 0, false, issue),
         Indirect::DispatchMesh => draw_with(p, SITE, 0, 0, true, issue),
-        Indirect::Dispatch => match rec.dispatch(|l, _| {
-            issue(l);
-            // SAFETY: the title's resource pointers, which the planning above found to be the Core's.
-            let address = |raw: *mut c_void, at: u64| unsafe { downcast::<Resource>(raw) }.map(|r| r.inner.address + at);
-            super::call_times::Shape::Indirect {
-                args: address(arguments, at).unwrap_or(0),
-                max,
-                count: (!count.is_null()).then(|| address(count, count_at)).flatten(),
-                held: None,
-                counted: None,
-            }
-        }) {
+        Indirect::Dispatch => match rec.dispatch_prepared(
+            |l, allocator, call, threads, predicate| {
+                let (Some((pass, budget)), Some(((a, a_at), (c, c_at)))) = (guard, &recorded) else { return };
+                let checked = super::clamp::Checked {
+                    call,
+                    args: address(arguments, at).unwrap_or(0),
+                    threads: threads.iter().product(),
+                    shape: super::clamp::Shape::Dispatch,
+                };
+                let records = super::clamp::Records {
+                    args: (a, *a_at),
+                    count: c.as_ref().map(|c| (c, *c_at)),
+                    commands: max,
+                    stride: s.inner.stride,
+                    budget,
+                    predicate,
+                };
+                let gpu = &rec.device().inner.gpu.device;
+                allocator.clamps.lock().unwrap_or_else(|e| e.into_inner()).record(gpu, pass, l, checked, &records);
+            },
+            |l, _| {
+                issue(l);
+                super::call_times::Shape::Indirect {
+                    args: address(arguments, at).unwrap_or(0),
+                    max,
+                    count: (!count.is_null()).then(|| address(count, count_at)).flatten(),
+                    held: None,
+                    counted: None,
+                }
+            },
+        ) {
             Ok(()) => super::activity::add(super::activity::Count::Dispatch, 1),
             Err((super::compile::COMPILING, _)) => {}
             Err((super::compile::RAYS_OFF, _)) => {

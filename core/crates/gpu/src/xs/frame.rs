@@ -323,6 +323,7 @@ pub unsafe fn planes(count: u32, planes: *const PlaneParams) -> Result<(u64, Vec
         // SAFETY: a live object the title holds a reference to.
         let Some(keep) = (unsafe { ComPtr::upgrade(r as *const _ as *mut super::com::Com<Resource>) }) else { return Err(E_INVALIDARG) };
         token = token.max(p.token);
+        super::feeds::presented(keep.inner.address);
         // SAFETY: the title's optional rectangle and placement.
         let (source, dest) = unsafe { (p.source_rects.as_ref().copied(), p.dest.as_ref().copied().unwrap_or([0.0, 0.0, 1.0, 1.0])) };
         let desc = &keep.inner.desc;

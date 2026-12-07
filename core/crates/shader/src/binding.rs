@@ -37,11 +37,20 @@
 //!   reaches the memory it names through the [`directory`]. Every table and heap a draw or dispatch can reach is in the
 //!   directory while its lists can run: shader-visible heaps for their lifetime, other tables until their allocator's
 //!   reset.
+//! - Looked up by its words, for an image or sampler descriptor that reaches the program in SGPRs from anywhere else
+//!   (loaded from an address the program works out, built or changed by scalar ALU, chosen between definitions): the
+//!   shader looks its words up in the [`dynamic`] table, whose entry names a remap position the host mirrored the
+//!   descriptor into, and reads that remap entry as for a table's. A descriptor the table doesn't hold reads remap
+//!   position 0, which the host keeps null in both remaps for the device's life (the null pair, a sampler of its
+//!   own), and its first lane asks the host for it ([`dynamic::REQUESTS`]); the host mirrors what was asked for at a
+//!   later sync, so the draws and dispatches after it with those words find it.
 //! - A known run, for a buffer access whose V# a pipeline was built knowing (`translate::Known::buffer_runs`): its
 //!   whole range in one directory run, whose views and offset the binder puts in [`Bindings::known_runs`] entry `k`.
 //!   The access keeps the V#'s own range check and reads no directory entry: where the check passes, address `a` is at
 //!   byte `(a as u32).wrapping_add(delta)` of the entry's views. The translation takes it only where that check bounds
-//!   the address by the range the binder checked ([`KnownRun`]).
+//!   the address by the range the binder checked ([`KnownRun`]). A V# the title may still change until the list runs
+//!   (`translate::Known::buffer_guarded`) is checked against the words its run was found for, [`Bindings::known_words`]
+//!   entry `k`: where the V# holds others, the access reaches nothing.
 //!
 //! Typed UAV loads depend on the host: [`UavFormats`] says per device which formats load through a typed UAV.
 
@@ -136,16 +145,66 @@ pub const SAMPLER_STRIDE: u32 = 16;
 /// to the `_c` samples and a host comparison sampler takes only comparison samples. Half the host's sampler heap.
 pub const PLAIN_SAMPLERS: u32 = 1024;
 
+/// The table descriptors looked up by their words are found in ([`Bindings::dynamic`]): one buffer the host writes the
+/// entries of and shaders write their requests into, in this byte layout.
+pub mod dynamic {
+    /// Dword 0 counts every request ever written ([`REQUESTS`]), wrapping; the rest is zero.
+    pub const HEADER: u32 = 0;
+    /// One bit per hash value modulo `REQUESTED_BITS`: set by the first request of words with that hash, all cleared by
+    /// the host at each take, so a wave asks only for words whose bit no request has set since then.
+    pub const REQUESTED: u32 = 16;
+    pub const REQUESTED_BITS: u32 = 8192;
+    /// The requests, a ring of [`MAX_REQUESTS`] records of [`RECORD`] bytes, request `n` at record `n % MAX_REQUESTS`:
+    /// dword 0 is `n + 1`, dword 1 the bank (0 a T#, 1 an S#) and the number of words above bit 8, then the words,
+    /// zero past their number. The shader writes dword 0 last, behind a fence over device memory, so request `n` is
+    /// written once record `n % MAX_REQUESTS` holds `n + 1`.
+    pub const REQUESTS: u32 = REQUESTED + REQUESTED_BITS / 8;
+    pub const RECORD: u32 = 48;
+    pub const MAX_REQUESTS: u32 = 128;
+    /// The T# entries, [`RESOURCE_BUCKET`] bytes each: eight words (zero past the descriptor's), then one more than the
+    /// resource remap position mirroring them (0 for an empty bucket).
+    pub const RESOURCES: u32 = 8192;
+    pub const RESOURCE_BUCKETS: u32 = 4096;
+    pub const RESOURCE_BUCKET: u32 = 48;
+    /// The S# entries, [`SAMPLER_BUCKET`] bytes each: four words, then one more than the sampler remap position.
+    pub const SAMPLERS: u32 = RESOURCES + RESOURCE_BUCKETS * RESOURCE_BUCKET;
+    pub const SAMPLER_BUCKETS: u32 = 1024;
+    pub const SAMPLER_BUCKET: u32 = 32;
+    /// The reports, a dword each: a program built for the common case of its image accesses
+    /// (`translate::Known::images_common`) writes 1 to its word ([`report`]) where one finds otherwise as it runs, and
+    /// the host builds it for every case from then on. Never cleared; programs whose tags share a word are built for every case together.
+    pub const REPORTS: u32 = SAMPLERS + SAMPLER_BUCKETS * SAMPLER_BUCKET;
+    pub const REPORT_WORDS: u32 = 1024;
+    pub const BYTES: u32 = REPORTS + 4 * REPORT_WORDS;
+    /// Buckets a lookup tries: the hash's, then the next ones, wrapping. The host puts words in the first empty one of
+    /// these and holds no more that hash there.
+    pub const PROBES: u32 = 4;
+
+    /// The byte of the [`REPORTS`] word of the program tagged `tag` (`translate::report_tag`).
+    pub fn report(tag: u64) -> u32 {
+        REPORTS + 4 * (hash(&[tag as u32, (tag >> 32) as u32]) % REPORT_WORDS)
+    }
+
+    /// The hash words are found by: FNV-1a over the words as dwords, folded.
+    pub fn hash(words: &[u32]) -> u32 {
+        let h = words.iter().fold(0x811C_9DC5u32, |h, &w| (h ^ w).wrapping_mul(0x0100_0193));
+        h ^ h >> 15
+    }
+}
+
 /// [`Bindings::known_runs`] entries a draw or dispatch has: one per V# place a pipeline knows a run for, over all its
 /// stages.
-pub const KNOWN_RUNS: u32 = 8;
+pub const KNOWN_RUNS: u32 = 32;
 
 /// One entry of [`Bindings::known_runs`]: what the directory holds for the run covering one V#'s range, when the list's
 /// work runs (the host checks each one recorded as the list is submitted and rewrites it in place; a range that is no
-/// longer one run gets the null pair). The range is the one the V#'s OOB_SELECT bounds an access to without its SGPR
-/// offset or index stride: `[base, base + records)` for OOB_SELECT 3 (raw), `[base, base + records * stride)` for 0
-/// (structured, offset within the stride); other modes, a range of no bytes or one past the 47-bit address space have none
-/// (a range over more than one block is in no run, so the host finds none for it).
+/// longer one run gets the null pair). The range holds every byte the V#'s OOB_SELECT bounds a vector access to without
+/// its SGPR offset or index stride, and every byte a scalar load (`s_buffer_load_*`, bounded by its records, times its
+/// stride where it has one) can reach: `[base, base + records)` for OOB_SELECT 3 (raw), to `records * stride` where
+/// that is more; `[base, base + records * stride)` for 0 (structured, offset within the stride); for 1 and 2, which
+/// leave a vector access's offset unchecked, only the scalar loads' (`records` bytes, times the stride where it has
+/// one), and the translation reads only scalar loads through it. A range of no bytes or one past the 47-bit address
+/// space has none (a range over more than one block is in no run, so the host finds none for it).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KnownRun {
@@ -161,15 +220,16 @@ pub struct KnownRun {
 }
 
 impl KnownRun {
-    /// The range a known run must cover for the V# `words`, `(base, bytes)` as [`KnownRun`] says; `None` for a mode
-    /// with none, a range of no bytes, or one that passes the 47-bit address space.
+    /// The range a known run must cover for the V# `words`, `(base, bytes)` as [`KnownRun`] says; `None` for a range of
+    /// no bytes or one that passes the 47-bit address space.
     pub fn range(words: [u32; 4]) -> Option<(u64, u64)> {
         let base = u64::from(words[0]) | u64::from(words[1] & 0xFFFF) << 32;
         let (stride, records) = (u64::from(words[1] >> 16 & 0x3FFF), u64::from(words[2]));
         let bytes = match words[3] >> 28 & 3 {
-            3 => records,
+            3 => records.max(records * stride),
             0 => records * stride,
-            _ => return None,
+            _ if stride == 0 => records,
+            _ => records * stride,
         };
         (bytes > 0 && base + bytes <= 1 << 47).then_some((base, bytes))
     }
@@ -211,28 +271,35 @@ pub struct Bindings {
     /// what a memory access the directory doesn't map, or a lane that doesn't take part, reads 0 from and writes
     /// nothing through, so it needs no branch.
     pub null_view: u32,
+    /// `ResourceDescriptorHeap` index of the [`dynamic`] table's raw write view (a `RWByteAddressBuffer`).
+    pub dynamic: u32,
     /// Zero: keeps [`Bindings::vertex_buffers`] on a 16-byte row.
-    pub reserved: [u32; 2],
+    pub reserved: u32,
     /// A draw's [`VERTEX_BUFFER_SLOTS`] V#s, one per input-assembler slot ([`vertex_buffer`]), each in a 16-byte row of
     /// `b1` so a fetch reads one with a single constant-buffer load; all zero for a dispatch.
     pub vertex_buffers: [[u32; 4]; VERTEX_BUFFER_SLOTS as usize],
     /// The draw's or dispatch's [`KnownRun`]s, each in a 16-byte row; unused entries zero.
     pub known_runs: [KnownRun; KNOWN_RUNS as usize],
+    /// The V# words each of [`Bindings::known_runs`] was found for, in a 16-byte row; a guarded access reads through
+    /// its run only while its V# holds them.
+    pub known_words: [[u32; 4]; KNOWN_RUNS as usize],
 }
 
 impl Bindings {
     /// The dword where [`Bindings::tables`] starts.
     pub const TABLES_DWORD: u32 = 5;
     /// The dword of [`Bindings::start_instance`], then [`Bindings::clock`]'s two (low, then high), then
-    /// [`Bindings::first_vertex`], [`Bindings::null_view`], and where [`Bindings::vertex_buffers`] starts, at the next
-    /// 16-byte row.
+    /// [`Bindings::first_vertex`], [`Bindings::null_view`], [`Bindings::dynamic`], and where [`Bindings::vertex_buffers`]
+    /// starts, at the next 16-byte row.
     pub const START_INSTANCE_DWORD: u32 = Self::TABLES_DWORD + TABLES as u32;
     pub const CLOCK_DWORD: u32 = Self::START_INSTANCE_DWORD + 1;
     pub const FIRST_VERTEX_DWORD: u32 = Self::CLOCK_DWORD + 2;
     pub const NULL_VIEW_DWORD: u32 = Self::FIRST_VERTEX_DWORD + 1;
-    pub const VERTEX_BUFFERS_DWORD: u32 = (Self::NULL_VIEW_DWORD + 1).next_multiple_of(4);
+    pub const DYNAMIC_DWORD: u32 = Self::NULL_VIEW_DWORD + 1;
+    pub const VERTEX_BUFFERS_DWORD: u32 = (Self::DYNAMIC_DWORD + 2).next_multiple_of(4);
     pub const KNOWN_RUNS_DWORD: u32 = Self::VERTEX_BUFFERS_DWORD + 4 * VERTEX_BUFFER_SLOTS;
-    pub const DWORDS: u32 = Self::KNOWN_RUNS_DWORD + 4 * KNOWN_RUNS;
+    pub const KNOWN_WORDS_DWORD: u32 = Self::KNOWN_RUNS_DWORD + 4 * KNOWN_RUNS;
+    pub const DWORDS: u32 = Self::KNOWN_WORDS_DWORD + 4 * KNOWN_RUNS;
 
     pub fn dwords(&self) -> [u32; Self::DWORDS as usize] {
         let mut out = [0; Self::DWORDS as usize];
@@ -244,11 +311,13 @@ impl Bindings {
         out[Self::CLOCK_DWORD as usize + 1] = (self.clock >> 32) as u32;
         out[Self::FIRST_VERTEX_DWORD as usize] = self.first_vertex as u32;
         out[Self::NULL_VIEW_DWORD as usize] = self.null_view;
+        out[Self::DYNAMIC_DWORD as usize] = self.dynamic;
         out[Self::VERTEX_BUFFERS_DWORD as usize..Self::KNOWN_RUNS_DWORD as usize].copy_from_slice(self.vertex_buffers.as_flattened());
         for (k, r) in self.known_runs.iter().enumerate() {
             let at = Self::KNOWN_RUNS_DWORD as usize + 4 * k;
             out[at..at + 4].copy_from_slice(&[r.srv, r.uav, r.delta, r.reserved]);
         }
+        out[Self::KNOWN_WORDS_DWORD as usize..].copy_from_slice(self.known_words.as_flattened());
         out
     }
 }
@@ -382,12 +451,13 @@ mod tests {
             (Bindings::START_INSTANCE_DWORD, Bindings::CLOCK_DWORD, Bindings::FIRST_VERTEX_DWORD, Bindings::VERTEX_BUFFERS_DWORD),
             (133, 134, 136, 140)
         );
-        assert_eq!((Bindings::KNOWN_RUNS_DWORD, Bindings::DWORDS), (268, 300));
+        assert_eq!((Bindings::KNOWN_RUNS_DWORD, Bindings::KNOWN_WORDS_DWORD, Bindings::DWORDS), (268, 396, 524));
         assert_eq!(
             (std::mem::offset_of!(Bindings, first_vertex), std::mem::offset_of!(Bindings, vertex_buffers)),
             (Bindings::FIRST_VERTEX_DWORD as usize * 4, Bindings::VERTEX_BUFFERS_DWORD as usize * 4)
         );
         assert_eq!(std::mem::offset_of!(Bindings, known_runs), Bindings::KNOWN_RUNS_DWORD as usize * 4);
+        assert_eq!(std::mem::offset_of!(Bindings, known_words), Bindings::KNOWN_WORDS_DWORD as usize * 4);
         assert_eq!(size_of::<directory::Entry>(), 16);
         let mut tables = [UNRESOLVED; TABLES];
         tables[3] = 77;
@@ -402,33 +472,41 @@ mod tests {
             clock: 0x1234_5678_9ABC_DEF0,
             first_vertex: -3,
             null_view: 6,
-            reserved: [0; 2],
+            dynamic: 7,
+            reserved: 0,
             vertex_buffers: [[0; 4]; VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
+            known_words: Default::default(),
         };
         b.vertex_buffers[31] = vertex_buffer(0x1_2345_6780, 4096, 24);
         b.known_runs[7] = KnownRun { srv: 10, uav: 11, delta: 0xFFFF_0000, reserved: 0 };
+        b.known_words[0] = [1, 2, 3, 4];
         let d = b.dwords();
         assert_eq!(d[..5], [1, 2, 3, 4, 5]);
         assert_eq!(d[(Bindings::TABLES_DWORD + 3) as usize], 77);
         assert_eq!(d[Bindings::TABLES_DWORD as usize], UNRESOLVED);
         assert_eq!(
             d[Bindings::START_INSTANCE_DWORD as usize..Bindings::VERTEX_BUFFERS_DWORD as usize],
-            [9, 0x9ABC_DEF0, 0x1234_5678, -3i32 as u32, 6, 0, 0]
+            [9, 0x9ABC_DEF0, 0x1234_5678, -3i32 as u32, 6, 7, 0]
         );
         assert_eq!(d[264..268], [0x2345_6780, 24 << 16 | 1, 4096, 0x3100_0FAC]);
         assert_eq!(d[268..296], [0; 28]);
-        assert_eq!(d[296..], [10, 11, 0xFFFF_0000, 0]);
+        assert_eq!(d[296..300], [10, 11, 0xFFFF_0000, 0]);
+        assert_eq!(d[300..396], [0; 96]);
+        assert_eq!(d[396..400], [1, 2, 3, 4]);
+        assert_eq!(d[400..], [0; 124]);
         assert_eq!(vertex_buffer(0x1_2345_6780, 4096, 24), [0x2345_6780, 24 << 16 | 1, 4096, 0x3100_0FAC]);
     }
 
     #[test]
     fn a_known_run_covers_the_range_the_vsharps_mode_bounds() {
         let v = |stride: u32, records: u32, oob: u32| [0x2345_6780, 0x1 | stride << 16, records, 0xFAC | oob << 28];
-        assert_eq!(KnownRun::range(v(12, 100, 3)), Some((0x1_2345_6780, 100)), "raw: the records are bytes");
+        assert_eq!(KnownRun::range(v(0, 100, 3)), Some((0x1_2345_6780, 100)), "raw: the records are bytes");
+        assert_eq!(KnownRun::range(v(12, 100, 3)), Some((0x1_2345_6780, 1200)), "and a scalar load's are of its stride");
         assert_eq!(KnownRun::range(v(12, 100, 0)), Some((0x1_2345_6780, 1200)), "structured: records of a stride");
-        assert_eq!(KnownRun::range(v(12, 100, 1)), None, "the offset unchecked");
-        assert_eq!(KnownRun::range(v(12, 100, 2)), None, "unchecked");
+        assert_eq!(KnownRun::range(v(12, 100, 1)), Some((0x1_2345_6780, 1200)), "the offset unchecked: a scalar load's range");
+        assert_eq!(KnownRun::range(v(0, 100, 1)), Some((0x1_2345_6780, 100)), "a scalar load's records are bytes with no stride");
+        assert_eq!(KnownRun::range(v(12, 100, 2)), Some((0x1_2345_6780, 1200)), "unchecked: a scalar load's range");
         assert_eq!(KnownRun::range(v(0, 100, 0)), None, "no bytes");
         assert_eq!(KnownRun::range([0xFFFF_FFF0, 0x7FFF, 32, 3 << 28]), None, "past the address space");
     }

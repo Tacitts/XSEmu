@@ -630,6 +630,10 @@ GameDetailsPage::GameDetailsPage(Services& services, QWidget* parent)
             refresh();
     });
     connect(&m_s.shaderCache, &ShaderCacheMonitor::changed, this, &GameDetailsPage::refresh);
+    connect(&m_s.warmup, &WarmupController::checked, this, [this](const QString& titleId) {
+        if (titleId == m_game.titleId())
+            refresh();
+    });
     connect(&m_s.emulator, &EmulatorController::stateChanged, this, &GameDetailsPage::refresh);
     connect(&m_s.emulator, &EmulatorController::statsChanged, this, &GameDetailsPage::onStats);
     connect(&m_s.emulator, &EmulatorController::exited, this, &GameDetailsPage::onExit);
@@ -673,6 +677,8 @@ void GameDetailsPage::setGame(const Game& game)
     m_game = game;
     m_runsWith->setGame(game);
     refresh();
+    if (!m_s.warmup.unwarmed(game.titleId()) && !m_s.warmup.asked(game.titleId()) && !m_s.emulator.isActive())
+        m_s.warmup.check(game);
 }
 
 void GameDetailsPage::requestPlay()

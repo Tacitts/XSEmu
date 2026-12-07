@@ -73,6 +73,20 @@ fn compute_cases_cut_into_parts_that_validate() {
     assert!(cut > uncut, "{cut} cut, {uncut} with too few places");
 }
 
+#[test]
+fn the_reference_runs_a_whole_wave_section_in_the_lanes_past_the_group() {
+    for case in cases().into_iter().filter(|c| c.name.starts_with("section-partial")) {
+        for t in 0..case.threads {
+            let v3 = match t {
+                _ if t % 16 == 15 => 0,
+                _ if t + 1 >= case.threads => 0xDEAD,
+                _ => t + 2,
+            };
+            assert_eq!(dump_of(&case, 1, t), vec![t + 1, v3, v3.wrapping_add(t + 1)], "{} {t}", case.name);
+        }
+    }
+}
+
 /// Every case of the suite runs in the reference, translates, passes the validator where one is set up, and takes the
 /// layout its kind is for.
 #[test]
@@ -1025,11 +1039,22 @@ fn buffers_read_from_a_table_translate_for_the_words_a_bind_read() {
     let native = case.native();
     let known = case.known(&native);
     assert_eq!(known.buffer_word3.len(), 5, "{known:?}");
-    assert_eq!(known.buffer_runs.iter().map(|(_, k)| *k).collect::<Vec<_>>(), [0, 1, 2], "the raw V#s: {known:?}");
+    assert_eq!(
+        known.buffer_runs.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4],
+        "every V#, the structured ones for their scalar loads: {known:?}"
+    );
     let generic = crate::translate::translate_dumping(&native, &case.dump).unwrap();
-    let words = Known { buffer_runs: Vec::new(), ..known.clone() };
-    let words = crate::translate::translate_dumping_known(&native, &case.dump, &words).unwrap();
+    let words = crate::translate::translate_dumping_known(&native, &case.dump, &words_known(&known)).unwrap();
     let specialized = case.translate().unwrap();
+    let guarded = Known { buffer_guarded: known.buffer_word3.iter().map(|&(p, _)| p).collect(), ..words_known(&known) };
+    let guarded = crate::translate::translate_dumping_known(&native, &case.dump, &guarded).unwrap();
+    assert!(
+        guarded.container.len() * 10 < generic.container.len() * 9,
+        "guarded words stay specialized: {} bytes, {} generic",
+        guarded.container.len(),
+        generic.container.len()
+    );
     eprintln!(
         "{} bytes of DXIL specialized with known runs, {} with words alone, {} generic",
         specialized.container.len(),
@@ -1045,6 +1070,10 @@ fn buffers_read_from_a_table_translate_for_the_words_a_bind_read() {
     );
 }
 
+fn words_known(known: &Known) -> Known {
+    Known { buffer_runs: Vec::new(), ..known.clone() }
+}
+
 /// The per-operation tally counts each lowered operation and the instructions it became.
 #[test]
 fn the_op_cost_tally_counts_each_operation_and_its_instructions() {
@@ -1058,4 +1087,83 @@ fn the_op_cost_tally_counts_each_operation_and_its_instructions() {
     assert!(loads.is_some_and(|c| c.lowered >= 5), "the program's five, and any a test beside it lowered: {costs:?}");
     assert!(costs.iter().all(|c| c.lowered > 0) && costs.iter().any(|c| c.made > 0), "{costs:?}");
     assert!(costs.iter().all(|c| c.kept <= c.made) && costs.iter().any(|c| c.kept < c.made), "{costs:?}");
+}
+
+/// An image access whose T#'s number class a bind read translates for that class alone: smaller than the generic
+/// switch over all three, and a guarded one, which works the class out as it runs too, still smaller.
+#[test]
+fn images_of_a_known_class_translate_for_that_class() {
+    let case = suite().into_iter().find(|c| c.name == "image-samples-W32").unwrap();
+    let native = case.native();
+    let places = crate::translate::image_places(&native);
+    assert!(!places.is_empty());
+    let generic = crate::translate::translate_dumping_known(&native, &case.dump, &Known::default()).unwrap();
+    let classes: Vec<_> = places.iter().map(|&p| (p, 0)).collect();
+    let known = Known { image_classes: classes.clone(), ..Known::default() };
+    let classed = crate::translate::translate_dumping_known(&native, &case.dump, &known).unwrap();
+    let known = Known { image_classes: classes, image_guarded: places, ..Known::default() };
+    let guarded = crate::translate::translate_dumping_known(&native, &case.dump, &known).unwrap();
+    let (g, c, k) = (generic.container.len(), classed.container.len(), guarded.container.len());
+    for (name, t) in [("classed", &classed), ("guarded", &guarded)] {
+        if let Some(verdict) = dxv(name, &t.container) {
+            verdict.unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+    eprintln!("{c} bytes of DXIL for known classes, {k} guarded, {g} generic");
+    assert!(c < k && k < g, "{c} known, {k} guarded, {g} generic");
+}
+
+/// A traversal loop over rays that miss every node visits the root once and ends with a miss in every lane: the four
+/// results are invalid node pointers, one pass ran, and the miss flag is set.
+#[test]
+fn a_traversal_of_rays_that_miss_ends_after_the_root_with_a_miss() {
+    for name in ["rays-traversal-32", "rays-traversal-64"] {
+        let case = cases().into_iter().find(|c| c.name == name).unwrap();
+        for thread in [0, 31, 63] {
+            assert_eq!(dump_of(&case, 0, thread), [u32::MAX, u32::MAX, u32::MAX, u32::MAX, 1, 1], "{name} thread {thread}");
+        }
+    }
+}
+
+/// A ray's miss in the reference, by node type: a triangle node (pointer bits 0 to 3) gives +inf over 1.0, then 0s,
+/// a box node all ones; through a range test written as a rejection the triangle's miss takes no hit, where all ones
+/// (a NaN distance) would.
+#[test]
+fn the_reference_misses_a_triangle_at_infinity_and_a_box_with_no_children() {
+    let triangle = [f32::INFINITY.to_bits(), 1.0f32.to_bits(), 0, 0];
+    for lanes in [32, 64] {
+        let case = |name: &str| cases().into_iter().find(|c| c.name == format!("{name}-{lanes}")).unwrap();
+        let miss = case("rays-miss");
+        for t in 0..16 {
+            let d = dump_of(&miss, 0, t);
+            let want = if t % 8 < 4 { triangle } else { [u32::MAX; 4] };
+            if t % 2 == 0 {
+                assert_eq!(&d[..4], &want, "image_bvh_intersect_ray, thread {t}");
+                assert_eq!(&d[4..8], &want, "image_bvh64_intersect_ray, thread {t}");
+            } else {
+                assert_eq!(d[0], t, "thread {t} is off and keeps its registers");
+            }
+        }
+        let range = case("rays-range");
+        for t in 0..8 {
+            let d = dump_of(&range, 0, t);
+            assert_eq!(&d[..4], &triangle, "thread {t}");
+            assert_eq!(d[4], f32::INFINITY.to_bits(), "t = +inf * 1.0, thread {t}");
+            assert_eq!(d[5], 0, "no hit, thread {t}");
+        }
+    }
+}
+
+/// 16-bit interpolation in the reference at the barycentrics it starts with (0, 0, so each result is its P0 and then
+/// src2): the half each `p2` writes, with the other kept, each output modifier on `p1ll`'s fp32 result and again on
+/// `p2`'s before it narrows, and the clamp to [0, 1].
+#[test]
+fn the_reference_interpolates_halves_with_output_modifiers_clamp_and_the_high_half() {
+    let case = suite().into_iter().find(|c| c.name == "interpolation-f16-32").unwrap();
+    let d = dump_of(&case, 0, 0);
+    let f = |x: u32| f32::from_bits(x);
+    assert_eq!((f(d[6]), f(d[7]), f(d[8]), f(d[9]), f(d[10]), f(d[11])), (0.125, -2.0, -3.0, 1.0, 0.25, 1.0), "p1ll");
+    assert_eq!(d[3], 0xC000_3000, "-2.0 in the high half, 0.125 in the low");
+    assert_eq!(d[4], 0x3C00_C600, "1.0 clamped from 4.0 high, -6.0 (x2 twice) low");
+    assert_eq!(d[5], 0x3C00_3000, "1.0 clamped high, 0.125 (x0.5 twice) low");
 }

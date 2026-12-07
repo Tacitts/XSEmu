@@ -273,7 +273,12 @@ mod tests {
     /// What the binder would give a pipeline for `native`: `WORD3` at each V# place, and its images apart.
     fn known(native: &NativeProgram) -> Known {
         let places = buffer_places(native).unwrap();
-        Known { buffer_word3: places.into_iter().map(|p| (p, WORD3)).collect(), buffer_runs: Vec::new(), images_apart: true }
+        Known {
+            buffer_word3: places.into_iter().map(|p| (p, WORD3)).collect(),
+            buffer_runs: Vec::new(),
+            images_apart: true,
+            ..Known::default()
+        }
     }
 
     fn the_access(native: &NativeProgram, known: &Known, op: &str) -> Access {
@@ -293,7 +298,8 @@ mod tests {
     }
 
     /// A V# at a fixed place known by its word 3 lowers to as many instructions as one not known, but the cleanup
-    /// keeps far fewer of them: the format's decode folds after the tally the compile lever printed. A V# at a dynamic
+    /// keeps far fewer of them: the format's decode folds after the tally the compile lever printed. A typed store
+    /// lowers to fewer too: the known format leaves out the dwords and partial writes its element can't take. A V# at a dynamic
     /// index has no place a bind reads, so it lowers alike either way.
     #[test]
     fn known_word_3_folds_a_typed_load_in_the_cleanup_not_in_the_lowering() {
@@ -326,6 +332,9 @@ mod tests {
                     if dynamic {
                         assert_eq!(generic.reach, Reach::Indexed);
                         assert_eq!((known.cost, &known.parts), (generic.cost, &generic.parts), "no place, nothing known");
+                    } else if access.starts_with("buffer_store") {
+                        assert!(known.cost.made < generic.cost.made, "a known format leaves out the dwords it can't write");
+                        assert!(known.cost.kept * 4 < generic.cost.kept, "{known:?} against {generic:?}");
                     } else if access.starts_with("buffer") {
                         assert_eq!(known.cost.made, generic.cost.made, "known words fold after the lowering");
                         assert!(known.cost.kept * 4 < generic.cost.kept, "{known:?} against {generic:?}");

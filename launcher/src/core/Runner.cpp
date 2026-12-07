@@ -9,6 +9,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSaveFile>
 #include <QThread>
 #include <QUrl>
@@ -244,6 +246,18 @@ QStringList RunnerSpec::runArguments(const QList<QPair<QString, QString>>& token
         values << qMakePair(QStringLiteral("value"), value);
         out << expand(s.arguments, values);
     }
+    QStringList runner;
+    for (const Setting& s : settings) {
+        const QString value = settingValue(s, overrides);
+        if (s.runnerArguments.isEmpty() || value.isEmpty())
+            continue;
+        QList<QPair<QString, QString>> values = tokens;
+        values << qMakePair(QStringLiteral("value"), value);
+        runner << expand(s.runnerArguments, values);
+    }
+    const qsizetype title = out.indexOf(QStringLiteral("--"));
+    for (qsizetype i = 0; i < runner.size(); ++i)
+        out.insert(title < 0 ? out.size() : title + i, runner.at(i));
     return out;
 }
 
@@ -337,6 +351,96 @@ QString RunnerSpec::writeConfig(const QList<QPair<QString, QString>>& values) co
     QSaveFile f(file);
     if (!f.open(QIODevice::WriteOnly) || f.write(text.toUtf8()) < 0 || !f.commit())
         return QStringLiteral("XSEmu Launcher could not write %1: %2").arg(QDir::toNativeSeparators(file), f.errorString());
+    return {};
+}
+
+namespace {
+
+bool isLink(const QFileInfo& fi) { return fi.isSymLink() || fi.isJunction(); }
+
+// The folder a path names, as the file system tells folders apart: on Windows any case and without the
+// trailing dots and spaces Win32 drops from each name.
+QString pathIdentity(const QString& path)
+{
+    QString p = QDir::cleanPath(path);
+#ifdef Q_OS_WIN
+    QStringList names = p.split(QLatin1Char('/'));
+    for (QString& name : names) {
+        while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' ')))
+            name.chop(1);
+    }
+    p = names.join(QLatin1Char('/')).toLower();
+#endif
+    return p;
+}
+
+// Deletes path and what is under it without going through a link: a link is removed, never what it
+// points at.
+bool removeTree(const QString& path)
+{
+    const QFileInfo fi(path);
+    if (isLink(fi))
+        return QFile::remove(path) || QDir().rmdir(path);
+    if (!fi.isDir())
+        return QFile::remove(path);
+    bool ok = true;
+    for (const QFileInfo& entry : QDir(path).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System))
+        ok = removeTree(entry.filePath()) && ok;
+    return QDir().rmdir(path) && ok;
+}
+
+} // namespace
+
+bool RunnerSpec::isPlainFolder(const QString& folder)
+{
+    static const QRegularExpression plain(QStringLiteral("^\\{(runnerDir|installDir)\\}(/[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*)+$"));
+    return plain.match(folder).hasMatch();
+}
+
+QString RunnerSpec::clearCachesOfOtherVersions() const
+{
+    if (clearOnVersionChange.isEmpty())
+        return {};
+    const QDir dir(dataDir());
+    QFile record(dir.filePath(QStringLiteral("runner.json")));
+    if (!record.open(QIODevice::ReadOnly))
+        return {};
+    const QString version = QJsonDocument::fromJson(record.readAll()).object().value(QLatin1String("version")).toString();
+    if (version.isEmpty())
+        return {};
+    const QString marker = dir.filePath(QStringLiteral("caches-version"));
+    QFile last(marker);
+    if (last.open(QIODevice::ReadOnly) && QString::fromUtf8(last.readAll()).trimmed() == version)
+        return {};
+    last.close();
+    for (const QString& folder : clearOnVersionChange) {
+        const bool inInstall = folder.startsWith(QLatin1String("{installDir}/"));
+        QString path = inInstall ? installDir() : dataDir();
+        const QStringList parts = folder.mid(folder.indexOf(QLatin1Char('/')) + 1).split(QRegularExpression(QStringLiteral("[/\\\\]")), Qt::SkipEmptyParts);
+        // a folder reached through a link below the runner's own (a cache moved elsewhere) is left alone
+        bool throughLink = inInstall && isLink(QFileInfo(path));
+        const QString target = pathIdentity(QDir(path).filePath(parts.join(QLatin1Char('/'))));
+        const auto holds = [&target](const QString& kept) {
+            const QString k = pathIdentity(kept);
+            return k == target || k.startsWith(target + QLatin1Char('/'));
+        };
+        // never the runner's folder, its install or the copy kept for rollback, or the launcher's own records
+        if (!isPlainFolder(folder) || holds(dataDir()) || holds(installDir()) || holds(installDir() + QStringLiteral(".old")) || holds(record.fileName()) || holds(marker))
+            continue;
+        for (int i = 0; i < parts.size() && !throughLink; ++i) {
+            path = QDir(path).filePath(parts.at(i));
+            throughLink = i + 1 < parts.size() && isLink(QFileInfo(path));
+        }
+        const QFileInfo fi(path);
+        if (throughLink || (!fi.exists() && !fi.isSymLink()))
+            continue;
+        if (!removeTree(path))
+            return QStringLiteral("XSEmu Launcher could not empty %1 before the first run of %2 %3. Close anything that has files open in it and try again.")
+                .arg(QDir::toNativeSeparators(path), name, version);
+    }
+    QSaveFile out(marker);
+    if (!out.open(QIODevice::WriteOnly) || out.write(version.toUtf8() + '\n') < 0 || !out.commit())
+        return QStringLiteral("XSEmu Launcher could not write %1: %2").arg(QDir::toNativeSeparators(marker), out.errorString());
     return {};
 }
 

@@ -112,6 +112,7 @@ fn pipelines() -> Section {
         Row::new("creation calls", s.calls.describe()),
         Row::new("translations", s.translations.describe()),
         Row::new("driver compiles", s.compiles.describe()),
+        Row::new("by kind", xsemu_gpu::xs::pipeline_stats::compile_kinds()),
         bound(),
         translation_cache(),
         background_compiles(),
@@ -217,6 +218,23 @@ fn storage() -> Section {
     rows.push(Row::new("latency", format!("{latency:.2} ms avg, {:.2} ms max", get(&c.latency_max_ns) as f64 / 1e6)));
     if xsemu_storage::stats::stage_times() {
         rows.extend(c.stages().into_iter().map(|(label, avg, max)| Row::new(label, format!("{avg:.2} ms avg, {max:.2} ms max"))));
+        let calls = get(&c.read_calls);
+        if calls > 0 {
+            rows.push(Row::new(
+                "ReadFile",
+                format!(
+                    "{calls} calls, {:.3} ms avg, {:.2} ms max, {} finished inside",
+                    get(&c.read_call_ns) as f64 / calls as f64 / 1e6,
+                    get(&c.read_call_max_ns) as f64 / 1e6,
+                    get(&c.synchronous)
+                ),
+            ));
+        }
+        let inflated = get(&c.inflated);
+        if inflated > 0 {
+            let ns = get(&c.inflate_ns);
+            rows.push(Row::new("zlib time", format!("{}, {:.1} us each", ms(ns), ns as f64 / inflated as f64 / 1e3)));
+        }
     } else {
         rows.push(Row::new("stages", "off: storage.stage_times"));
     }
@@ -253,10 +271,11 @@ fn audio() -> Section {
         flagged(
             "DSP",
             format!(
-                "{} streams, {} blocks ({} silent, not computed), {}",
+                "{} streams, {} blocks ({} silent, not computed; {} skipped as silent), {}",
                 d.streams.load(Ordering::Relaxed),
                 get(&d.blocks),
                 get(&d.silent),
+                get(&d.skipped),
                 ms(get(&d.nanos))
             ),
             get(&d.silent) > 0,
@@ -295,19 +314,29 @@ fn audio() -> Section {
 fn output() -> Row {
     use xsemu_audio::output;
     let s = &output::mixer().stats;
-    let (underruns, failures) = (get(&s.underruns), get(&output::STATS.failures));
+    let (underruns, late, failures) = (get(&s.underruns), get(&output::STATS.late), get(&output::STATS.failures));
     let text = match output::status() {
         None => "not open".to_owned(),
-        Some(_) => format!(
-            "{}: {}, {:.1} s mixed, {}, {}",
-            output::mode_name(),
-            count(u64::from(s.streams.load(Ordering::Relaxed)), "stream"),
-            get(&s.frames) as f64 / f64::from(output::mix::RATE),
-            count(underruns, "underrun"),
-            count(failures, "device failure"),
-        ),
+        Some(_) => {
+            let mut text = format!(
+                "{}: {}, {:.1} s mixed, {} ({} starved, {} short), {} before first frames, {} late, {}",
+                output::mode_name(),
+                count(u64::from(s.streams.load(Ordering::Relaxed)), "stream"),
+                get(&s.frames) as f64 / f64::from(output::mix::RATE),
+                count(underruns, "underrun"),
+                get(&s.starved),
+                get(&s.short),
+                get(&s.waiting),
+                late,
+                count(failures, "device failure"),
+            );
+            if get(&s.periods) > 0 {
+                text += &format!(", mixing {}", ms(get(&s.nanos)));
+            }
+            text
+        }
     };
-    flagged("output", text, underruns + failures > 0)
+    flagged("output", text, underruns + late + failures > 0)
 }
 
 /// Spatial sound, once the title opened a stream.
@@ -327,7 +356,7 @@ fn spatial() -> Option<Row> {
             s.peak_dynamic.load(Ordering::Relaxed),
             if get(&s.passes) == 1 { "1 pass".to_owned() } else { format!("{} passes", get(&s.passes)) },
             count(dropped, "frame"),
-        ),
+        ) + &if get(&s.timed_passes) > 0 { format!(", panning {}", ms(get(&s.pass_nanos))) } else { String::new() },
         dropped > 0,
     ))
 }

@@ -4,8 +4,9 @@
 //! - Registers are 32-bit slots (SGPRs, VCC, M0, EXEC, trap temporaries, VGPRs) plus SCC as a bit, put into SSA form
 //!   while the blocks are walked ([`ssa`], after Braun et al., "Simple and Efficient Construction of Static Single
 //!   Assignment Form"). Every host thread holds the whole wave's scalar state; it is the same in every lane.
-//! - EXEC is data: a vector instruction writes `exec & (1 << lane) ? result : old`. Control flow only ever branches on
-//!   scalar state, so the host's lanes never diverge and wave operations always see the whole wave.
+//! - EXEC is data: a vector instruction writes `exec & (1 << lane) ? result : old`, or just `result` where [`exec`]
+//!   proves EXEC whole. Control flow only ever branches on scalar state, so the host's lanes never diverge and wave
+//!   operations always see the whole wave.
 //! - A lane mask written by a vector instruction (a compare, a carry) is the ballot of its per-lane bit and EXEC.
 //! - A 64-lane program takes one of two layouts ([`Layout`], chosen in [`layout`]). One with nothing reaching across
 //!   its halves ([`crate::ir::halves`]) runs as two host waves of 32, one per half (bit 5 of the flattened thread
@@ -23,6 +24,8 @@
 pub mod coverage;
 pub mod descriptors;
 mod dpp;
+mod dynamic;
+mod exec;
 mod f16;
 mod fetch;
 mod formats;
@@ -35,6 +38,7 @@ mod mesh;
 mod packed;
 mod pixel;
 mod rect;
+mod rt;
 mod scalar;
 pub mod split;
 mod ssa;
@@ -46,7 +50,7 @@ mod vertex;
 
 pub use rect::{quad_gs, rect_gs};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::container::native::{ExportFormat, RootType};
 use crate::container::{HwStage, NativeProgram, StageIo, Wave};
@@ -213,18 +217,50 @@ pub struct BufferPlace {
 /// (DST_SEL, format, OOB_SELECT) at its place, so its typed accesses and range checks are written for that shape alone
 /// and the generic decode of every format and range mode isn't. A pipeline is built again for another shape.
 ///
-/// `buffer_runs` names the places whose V#'s whole range the binder found in one directory run, each with its entry
+/// `buffer_runs` names the places whose V#'s range (`KnownRun::range`) the binder found in one directory run, each with its entry
 /// of `Bindings::known_runs` (`crate::binding`'s known runs): an access there whose range check bounds it by that range
-/// (its known word 3 says OOB_SELECT 3 and it has no index, or OOB_SELECT 0 and no SGPR offset) reads the entry's
-/// views instead of the directory.
+/// (its known word 3 says OOB_SELECT 3 and it has no index, or OOB_SELECT 0 and no SGPR offset), and every scalar load
+/// there (`s_buffer_load_*`, whose range the run's holds), reads the entry's views instead of the directory.
+///
+/// `buffer_guarded` names the places whose V# the binder read from a volatile table, which the title may change until
+/// the list runs: an access there checks the V#'s word 3 as it runs against the one the build was written for, and
+/// where they differ reaches nothing (its range taken as empty), as a draw whose build isn't ready is dropped. One that
+/// reads through a known run checks the V#'s four words against those the run was found for (`Bindings::known_words`)
+/// and reaches nothing where they differ.
+///
+/// `image_classes` gives the number class (0 float, 1 UINT, 2 SINT: [`image_class`]) of the T# at each place of
+/// [`image_places`] the binder read one at, so an access there reads through that class's view alone, not a switch
+/// over all three. Those in `image_guarded` came from where the title may still change them before the list runs (a
+/// volatile table or the resource heap): an access there works the class out as it runs too and reaches nothing
+/// (reads 0, writes nothing) where it isn't the known one.
+///
+/// `table_runs` names the table root parameters (by index in the layout, as [`table_reads`] gives them) whose table
+/// the binder found in one directory run over every byte the program's scalar loads read from it, each with its entry
+/// of `Bindings::known_runs`: those loads read the entry's views instead of the directory.
 ///
 /// `images_apart` says the binder found every pair of [`image_pairs`] at two different descriptors, so an image read
 /// beside a store reads its own view and the write view's copy of it (software filtering for a sample) isn't written.
+///
+/// `images_common` builds the program's image accesses for the common case alone, which the host asks for until a
+/// run reports otherwise. A read whose T#'s number class no bind gave is one host op through the float view, with no
+/// check of the class as it runs: the host's texture unit converts by the view's format, not the op's return type, so
+/// a float-typed load of an integer view gives the texel's integer bits, as the console's does (a sample of an integer
+/// format, which HLSL can't write, is left as undefined as the host leaves it). A store, and a D16
+/// read (whose narrowing depends on the class), keep every class. A read whose T# the program chooses as it runs,
+/// which no bind can pair with a store, reads its own view, its slot compared with the stores'. One that finds a
+/// store's slot reads its own view and reports it (`binding::dynamic::report`, the word of [`report_tag`]), and the host builds the program without
+/// this from then on: a switch over all three classes, and the write view's copy at a store's slot, as every build
+/// that isn't for a bind's shape has.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Known {
     pub buffer_word3: Vec<(BufferPlace, u32)>,
     pub buffer_runs: Vec<(BufferPlace, u8)>,
+    pub buffer_guarded: Vec<BufferPlace>,
+    pub image_classes: Vec<((u32, i64), u8)>,
+    pub image_guarded: Vec<(u32, i64)>,
+    pub table_runs: Vec<(u32, u8)>,
     pub images_apart: bool,
+    pub images_common: bool,
 }
 
 /// An image read and a store whose T#s are at fixed places (a root slot and a byte offset in its table or heap) of
@@ -241,11 +277,109 @@ pub fn image_pairs(native: &NativeProgram) -> Vec<ImagePair> {
     let code = native.code_with_exports(|_| ExportFormat::Abgr32);
     let Ok(program) = Program::build(&code, native.stage, native.wave) else { return Vec::new() };
     let sources = crate::ir::sources::Sources::new(&program);
-    let Ok((bounds, ..)) = images::bind(&sources, native, &mut |_| Some(0), false) else { return Vec::new() };
+    let Ok((bounds, ..)) = images::bind(&sources, native, &mut |_| Some(0), false, false) else { return Vec::new() };
     let mut pairs: Vec<ImagePair> = bounds.values().flat_map(images::pairs).collect();
     pairs.sort_unstable();
     pairs.dedup();
     pairs
+}
+
+/// The tag `native`'s reports name it by ([`Known::images_common`]): a hash of its code. `None` for a program with no
+/// image access its common case changes, which the host never builds with `images_common`.
+pub fn report_tag(native: &NativeProgram) -> Option<u64> {
+    let code = native.code_with_exports(|_| ExportFormat::Abgr32);
+    let program = Program::build(&code, native.stage, native.wave).ok()?;
+    let sources = crate::ir::sources::Sources::new(&program);
+    let (bounds, ..) = images::bind(&sources, native, &mut |_| Some(0), false, true).ok()?;
+    let classed = |&(b, i): &(usize, usize)| images::classed(program.blocks[b].insts[i].op);
+    bounds.iter().any(|(at, b)| !b.report.is_empty() || classed(at)).then(|| tag_of(native))
+}
+
+/// FNV-1a over `native`'s code words, 64 bits.
+fn tag_of(native: &NativeProgram) -> u64 {
+    native.code.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &w| (h ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01B3))
+}
+
+/// The root slot and byte offset of each image access's T# in `native` that is read from one place with no SGPR
+/// offset (atomics aside), each once: the places a bind reads [`Known::image_classes`] at.
+pub fn image_places(native: &NativeProgram) -> Vec<(u32, i64)> {
+    let code = native.code_with_exports(|_| ExportFormat::Abgr32);
+    let Ok(program) = Program::build(&code, native.stage, native.wave) else { return Vec::new() };
+    let sources = crate::ir::sources::Sources::new(&program);
+    let Ok((bounds, ..)) = images::bind(&sources, native, &mut |_| Some(0), false, false) else { return Vec::new() };
+    let mut places: Vec<(u32, i64)> = bounds
+        .iter()
+        .filter(|&(&(b, i), _)| images::classed(program.blocks[b].insts[i].op))
+        .filter_map(|(_, bound)| bound.place.fixed())
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    places
+}
+
+/// The number class of GFX10 image format `format` as an image access reads it: 0 float, 1 UINT, 2 SINT.
+pub fn image_class(format: u32) -> u8 {
+    images::class_of_format(format)
+}
+
+/// The table root parameters (by index in `native`'s layout) that scalar loads (`s_load_dword*`) read from at constant
+/// offsets, each with the bytes from the table's start they reach and, for a table of one SGPR, the high 16 bits of
+/// the address the program gives it (the same for every load, or the table is left out): the ranges a bind looks for a
+/// known run over ([`Known::table_runs`]), where the table's address has those high bits.
+pub fn table_reads(native: &NativeProgram) -> Vec<(u32, u32, Option<u32>)> {
+    let code = native.code_with_exports(|_| ExportFormat::Abgr32);
+    let Ok(program) = Program::build(&code, native.stage, native.wave) else { return Vec::new() };
+    let sources = crate::ir::sources::Sources::new(&program);
+    let mut reach: Vec<(u32, u32, Option<u32>)> = Vec::new();
+    let mut mixed = Vec::new();
+    for (_, param, end, high) in table_loads(&sources, native) {
+        match reach.iter_mut().find(|(p, ..)| *p == param) {
+            Some((_, bytes, h)) => {
+                *bytes = (*bytes).max(end);
+                if *h != high {
+                    mixed.push(param);
+                }
+            }
+            None => reach.push((param, end, high)),
+        }
+    }
+    reach.retain(|(p, ..)| !mixed.contains(p));
+    reach.sort_unstable();
+    reach
+}
+
+/// Each scalar load (block, instruction) whose base is a table root parameter's address as the program starts, at a
+/// constant offset: that parameter's index in the layout, the end of the bytes it reads and, for a table of one SGPR,
+/// the constant high 16 bits the program gives its address.
+type TableLoad = ((usize, usize), u32, u32, Option<u32>);
+
+fn table_loads(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram) -> Vec<TableLoad> {
+    let mut out = Vec::new();
+    for (b, block) in sources.program.blocks.iter().enumerate() {
+        for (i, inst) in block.insts.iter().enumerate() {
+            let Fields::Smem(s) = &inst.fields else { continue };
+            let Some(n) = memory::scalar_load_dwords(inst.op) else { continue };
+            if s.soffset.is_some() || s.offset < 0 {
+                continue;
+            }
+            let entry = |reg: u8| descriptors::entry(sources, b as u32, i, reg);
+            let Some(r) = entry(s.sbase) else { continue };
+            let Some(param) = native.layout.iter().position(|p| p.root == RootType::Table && native.stage.user_sgpr(p.user_data) == r)
+            else {
+                continue;
+            };
+            let high = match native.layout[param].sgprs {
+                2 if entry(s.sbase + 1) == Some(r + 1) => None,
+                2 => continue,
+                _ => match descriptors::constant(sources, b as u32, i, s.sbase + 1, 1) {
+                    Some(h) => Some(h[0] & 0xFFFF),
+                    None => continue,
+                },
+            };
+            out.push(((b, i), param as u32, s.offset as u32 + 4 * n, high));
+        }
+    }
+    out
 }
 
 /// Where the V# of each buffer access (MUBUF, MTBUF) in `native` is read from, where it is read from one place: the
@@ -260,16 +394,17 @@ pub fn buffer_places(native: &NativeProgram) -> std::result::Result<Vec<BufferPl
     Ok(places)
 }
 
-/// Each buffer access whose V# is read from one place, by block and instruction, with that place.
+/// Each buffer access and scalar buffer load whose V# is read from one place, by block and instruction, with that place.
 fn buffers_at(sources: &crate::ir::sources::Sources<'_>, native: &NativeProgram) -> HashMap<(usize, usize), BufferPlace> {
     let mut at = HashMap::new();
     for (b, block) in sources.program.blocks.iter().enumerate() {
         for (i, inst) in block.insts.iter().enumerate() {
-            let Fields::Buf(buf) = &inst.fields else { continue };
-            if !matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) {
-                continue;
-            }
-            let origin = descriptors::trace(sources, native, b as u32, i, buf.srsrc, 4);
+            let srsrc = match &inst.fields {
+                Fields::Buf(buf) if matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) => buf.srsrc,
+                Fields::Smem(s) if memory::buffer_load_dwords(inst.op).is_some() => s.sbase,
+                _ => continue,
+            };
+            let origin = descriptors::trace(sources, native, b as u32, i, srsrc, 4);
             if let descriptors::Origin::Indexed {
                 param,
                 root: RootType::Table | RootType::ResourceHeap,
@@ -420,7 +555,7 @@ fn translate_part(
         }
     };
     let sources = crate::ir::sources::Sources::new(&program);
-    let (images, follows, mut constant_tables) = images::bind(&sources, native, &mut place, known.images_apart)?;
+    let (images, follows, mut constant_tables) = images::bind(&sources, native, &mut place, known.images_apart, known.images_common)?;
     let known_word3: HashMap<(usize, usize), u32> = buffers_at(&sources, native)
         .into_iter()
         .filter_map(|(at, place)| known.buffer_word3.iter().find(|(p, _)| *p == place).map(|&(_, w)| (at, w)))
@@ -429,6 +564,16 @@ fn translate_part(
         .into_iter()
         .filter_map(|(at, place)| known.buffer_runs.iter().find(|(p, _)| *p == place).map(|&(_, k)| (at, k)))
         .collect();
+    let known_runs: HashMap<(usize, usize), u8> = known_runs
+        .into_iter()
+        .chain(
+            table_loads(&sources, native)
+                .into_iter()
+                .filter_map(|(at, param, ..)| known.table_runs.iter().find(|(p, _)| *p == param).map(|&(_, k)| (at, k))),
+        )
+        .collect();
+    let guarded: HashSet<(usize, usize)> =
+        buffers_at(&sources, native).into_iter().filter(|(_, place)| known.buffer_guarded.contains(place)).map(|(at, _)| at).collect();
     constant_tables.sort_unstable_by_key(|t| t.entry);
     let sampler_slots = images.values().flat_map(|b| match &b.sampler {
         Some(images::SamplerAt::Heap(place)) => place.slots(),
@@ -455,12 +600,29 @@ fn translate_part(
         cx.dump = dump.to_vec();
         cx.known_word3 = known_word3;
         cx.known_runs = known_runs;
+        cx.guarded = guarded;
+        cx.tag = tag_of(native);
         #[cfg(any(test, feature = "testing"))]
         {
             cx.lowered = crate::testing::accesses::tallying().then(Vec::new);
         }
         cx.modes = float.at;
-        cx.images = images;
+        cx.images = images
+            .into_iter()
+            .map(|(at, mut bound)| {
+                let op = program.blocks[at.0].insts[at.1].op;
+                let classed = images::classed(op);
+                bound.class = bound.place.fixed().filter(|_| classed).and_then(|place| {
+                    let &(_, class) = known.image_classes.iter().find(|(p, _)| *p == place)?;
+                    Some((class, known.image_guarded.contains(&place)))
+                });
+                let d16 = matches!(&program.blocks[at.0].insts[at.1].fields, Fields::Mimg(m) if m.d16);
+                if bound.class.is_none() && classed && !images::writes(op) && !d16 && known.images_common {
+                    bound.class = Some((0, false));
+                }
+                (at, bound)
+            })
+            .collect();
         cx.follows = follows;
         cx.reads_code_address = code_address;
         cx.driver_sgprs = native
@@ -472,6 +634,13 @@ fn translate_part(
         cx.lds_bytes = native.lds_bytes;
         cx.vgprs = native.vgprs;
         cx.refused = refused;
+        let lanes = if native.wave == Wave::W64 { 64 } else { 32 };
+        let whole = match (&native.io, &mesh) {
+            (StageIo::Cs(io), _) => group_threads(io)? % lanes == 0,
+            (_, Some(m)) => m.threads % lanes == 0,
+            _ => vertex.is_some(),
+        };
+        cx.exec_facts = exec::Facts::of(&program, whole);
         if let Some(p) = part.take() {
             cx.enter_part(p);
         }
@@ -770,14 +939,23 @@ pub(crate) struct Lowered {
 pub(crate) struct Ctx<'m, 'p> {
     /// Each console instruction's [`Lowered`], kept only while the compile lever tallies them.
     pub(crate) lowered: Option<Vec<Lowered>>,
+    /// The program's [`report_tag`], which its reports name it by.
+    pub(super) tag: u64,
     /// The V# word 3 a bind read for each buffer access (block, instruction) whose V# is read from one place.
     known_word3: HashMap<(usize, usize), u32>,
     /// Registers that read as constants while the current instruction lowers: a known V#'s word 3.
     known: Option<(Slot, u32)>,
     /// The `Bindings::known_runs` entry of each buffer access (block, instruction) whose V#'s range is in one run.
     known_runs: HashMap<(usize, usize), u8>,
+    /// The buffer accesses (block, instruction) whose known word 3 is checked as the program runs ([`Known::buffer_guarded`]).
+    guarded: HashSet<(usize, usize)>,
+    /// Whether the current buffer access is one of them.
+    guard: bool,
     /// The known run the current buffer access reads instead of the directory.
     pub(super) known_run: Option<u8>,
+    /// The first register of the current access's V#, where it reads through a known run only while the V# holds the
+    /// words that run was found for ([`Known::buffer_guarded`]).
+    pub(super) run_words: Option<Slot>,
     pub b: Builder<'m>,
     pub t: Types,
     program: &'p Program,
@@ -817,6 +995,11 @@ pub(crate) struct Ctx<'m, 'p> {
     next: u32,
     /// EXEC's bit for this lane, for the current instruction.
     active: Option<Value>,
+    /// The lanes in EXEC the current instruction writes, where it leaves some unwritten (DPP's rules).
+    narrowed: Option<Value>,
+    /// Where EXEC is whole ([`exec`]), and what is known of it before the current instruction.
+    exec_facts: exec::Facts,
+    exec_known: Option<exec::State>,
     /// Source 0 of the current instruction as its DPP read it.
     dpp: Option<Value>,
     /// The current instruction's SDWA selections: its sources' parts as it reads them and the part of `vdst` it writes.
@@ -895,6 +1078,9 @@ impl<'m, 'p> Ctx<'m, 'p> {
             code_address: None,
             next: 0,
             active: None,
+            narrowed: None,
+            exec_facts: exec::Facts::default(),
+            exec_known: None,
             dpp: None,
             sdwa: None,
             layout,
@@ -903,10 +1089,14 @@ impl<'m, 'p> Ctx<'m, 'p> {
             deferred: None,
             refused: Refusals::default(),
             lowered: None,
+            tag: 0,
             known_word3: HashMap::new(),
             known: None,
             known_runs: HashMap::new(),
+            guarded: HashSet::new(),
+            guard: false,
             known_run: None,
+            run_words: None,
             memory: None,
             dump: Vec::new(),
             pixel: None,
@@ -1216,6 +1406,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
         self.b.at(self.first[i]);
         let program = self.program;
         let block = &program.blocks[i];
+        self.exec_known = self.exec_facts.entry(i);
         let mut next = block.at;
         let (from, to) = self.part.as_ref().map_or((0, None), |p| p.range(i));
         for (index, inst) in block.insts.iter().enumerate() {
@@ -1242,10 +1433,14 @@ impl<'m, 'p> Ctx<'m, 'p> {
                 self.deferred = None;
                 self.sub = 0;
                 self.active = None;
+                self.narrowed = None;
                 self.dpp = None;
                 self.sdwa = None;
             }
             self.follow(inst);
+            if let Some(known) = &mut self.exec_known {
+                known.step(inst, program.wave);
+            }
         }
         let pads = self.mesh_pads.get(i).copied().unwrap_or_default();
         match block.term {
@@ -1314,6 +1509,7 @@ impl<'m, 'p> Ctx<'m, 'p> {
 
     fn inst(&mut self, inst: &Inst) -> Result<()> {
         self.active = None;
+        self.narrowed = None;
         self.op = inst.op;
         match &inst.fields {
             _ if hwreg::accesses(inst.op) => hwreg::lower(self, inst),
@@ -1323,21 +1519,33 @@ impl<'m, 'p> Ctx<'m, 'p> {
                 Ok(())
             }
             Fields::Sopp { .. } => self.sopp(inst.op),
-            Fields::Smem(s) => memory::smem(self, inst.op, s),
+            Fields::Smem(s) => {
+                let at = (self.cur, self.index);
+                self.known_run = self.known_runs.get(&at).copied().filter(|_| memory::dwords(inst.op).is_some());
+                self.run_words = (self.known_run.is_some() && self.guarded.contains(&at)).then_some(Slot::from(s.sbase));
+                let lowered = memory::smem(self, inst.op, s);
+                self.known_run = None;
+                self.run_words = None;
+                lowered
+            }
             Fields::Valu(v) if !vector::once(inst.op) => self.per_lane(|cx| vector::lower(cx, inst.op, v)),
             Fields::Valu(v) => vector::lower(self, inst.op, v),
             Fields::Buf(b) if matches!(inst.op.format(), Format::Mubuf | Format::Mtbuf) => {
                 let word3 = self.known_word3.get(&(self.cur, self.index)).copied();
                 self.known = word3.map(|w| (Slot::from(b.srsrc) + 3, w));
+                self.guard = word3.is_some() && self.guarded.contains(&(self.cur, self.index));
                 let bounded = |w: u32| match w >> 28 & 3 {
                     3 => !b.idxen,
                     0 => matches!(b.soffset, Operand::Null | Operand::Int(0)),
                     _ => false,
                 };
                 self.known_run = self.known_runs.get(&(self.cur, self.index)).copied().filter(|_| word3.is_some_and(bounded));
+                self.run_words = (self.guard && self.known_run.is_some()).then_some(Slot::from(b.srsrc));
                 let lowered = self.per_lane(|cx| memory::buffer(cx, inst.op, b));
                 self.known = None;
                 self.known_run = None;
+                self.run_words = None;
+                self.guard = false;
                 lowered
             }
             Fields::Flat(f) if inst.op.format() == Format::Global => self.per_lane(|cx| memory::global(cx, inst.op, f)),
@@ -1364,10 +1572,12 @@ impl<'m, 'p> Ctx<'m, 'p> {
         for sub in 0..2 {
             self.sub = sub;
             self.active = None;
+            self.narrowed = None;
             lower(self)?;
         }
         self.sub = 0;
         self.active = None;
+        self.narrowed = None;
         for (slot, v) in self.deferred.take().unwrap_or_default() {
             self.set(slot, v);
         }
@@ -1527,10 +1737,10 @@ impl<'m, 'p> Ctx<'m, 'p> {
 
     /// Runs `f` for the vector pass of console lane `l + 32 * sub` (pairs only).
     pub fn with_sub<T>(&mut self, sub: u8, f: impl FnOnce(&mut Self) -> T) -> T {
-        let (old, old_active) = (self.sub, self.active.take());
+        let (old, old_active, old_narrowed) = (self.sub, self.active.take(), self.narrowed.take());
         self.sub = sub;
         let r = f(self);
-        (self.sub, self.active) = (old, old_active);
+        (self.sub, self.active, self.narrowed) = (old, old_active, old_narrowed);
         r
     }
 
@@ -1550,6 +1760,16 @@ impl<'m, 'p> Ctx<'m, 'p> {
         let a = self.b.cmp(Pred::INe, bit, zero);
         self.active = Some(a);
         a
+    }
+
+    /// Leaves the lanes where `on` is false unwritten by the current instruction.
+    pub fn narrow(&mut self, on: Value) {
+        let a = self.active();
+        self.active = Some(self.b.bin(BinOp::And, a, on));
+        self.narrowed = Some(match self.narrowed {
+            Some(n) => self.b.bin(BinOp::And, n, on),
+            None => on,
+        });
     }
 
     /// `i64` and `double` are interned when first used: their presence sets shader flags.
@@ -1670,16 +1890,21 @@ impl<'m, 'p> Ctx<'m, 'p> {
         }
     }
 
-    /// Writes `v[n]` in the lanes EXEC enables, into the part SDWA selects.
+    /// Writes `v[n]` in the lanes EXEC enables, into the part SDWA selects; where EXEC is whole, in every lane the
+    /// instruction writes.
     pub fn vdst(&mut self, n: u8, v: Value) {
-        let active = self.active();
+        let whole = self.exec_known.as_ref().is_some_and(|k| k.whole(self.exec_facts.quiet));
+        let keep = if whole { self.narrowed } else { Some(self.active()) };
         let slot = self.vgpr(n);
-        let old = self.get(slot);
-        let v = match self.sdwa {
-            Some(s) => vector::sdwa_dst(self, s, v, old),
-            None => v,
+        let old = (keep.is_some() || self.sdwa.is_some()).then(|| self.get(slot));
+        let v = match (self.sdwa, old) {
+            (Some(s), Some(old)) => vector::sdwa_dst(self, s, v, old),
+            _ => v,
         };
-        let v = self.b.select(active, v, old);
+        let v = match (keep, old) {
+            (Some(keep), Some(old)) => self.b.select(keep, v, old),
+            _ => v,
+        };
         self.set(slot, v);
     }
 }

@@ -153,8 +153,9 @@ pub fn describe() -> String {
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     let ms = |n: &AtomicU64| format!("{:.0} ms", get(n) as f64 / 1e6);
     let s = &STATS;
+    let remembered_mb = REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |r| r.bytes) as f64 / (1 << 20) as f64;
     let mut text = format!(
-        "{} from memory; {} translations and {} refusals read back in {}; {} new and {} stale: {} translated in {}, {} \
+        "{} from memory ({remembered_mb:.1} MB of DXIL remembered); {} translations and {} refusals read back in {}; {} new and {} stale: {} translated in {}, {} \
          refused in {} ({} of them may change)",
         get(&s.remembered),
         get(&s.hits),
@@ -270,7 +271,12 @@ pub fn translate(
 
 /// The key of `native`'s translation: the build, the stage's parameter links and fetched attributes, every field of
 /// `native` but its code, and its code.
-pub(crate) fn key(native: &NativeProgram, params: Option<&[(u8, u8)]>, attributes: &[Attribute], known: &Known) -> [u8; 16] {
+pub fn key(native: &NativeProgram, params: Option<&[(u8, u8)]>, attributes: &[Attribute], known: &Known) -> [u8; 16] {
+    key_built(BUILD, native, params, attributes, known)
+}
+
+/// [`key`] for the translator `build`: another build's key is another key.
+pub fn key_built(build: &str, native: &NativeProgram, params: Option<&[(u8, u8)]>, attributes: &[Attribute], known: &Known) -> [u8; 16] {
     let fields = NativeProgram {
         stage: native.stage,
         wave: native.wave,
@@ -283,7 +289,7 @@ pub(crate) fn key(native: &NativeProgram, params: Option<&[(u8, u8)]>, attribute
         code: Vec::new(),
     };
     let mut data = Vec::with_capacity(4 * native.code.len() + 256);
-    data.extend_from_slice(BUILD.as_bytes());
+    data.extend_from_slice(build.as_bytes());
     match params {
         Some(params) => {
             data.push(1);
@@ -481,6 +487,14 @@ mod tests {
 
     /// A wave32 compute program reading an image through a table at `s4` and sampling it with a static S# whose first
     /// word is `s0`.
+    #[test]
+    fn another_translator_build_keys_the_same_program_apart() {
+        let program = sampling(0);
+        let built = |build: &str| key_built(build, &program, None, &[], &Known::default());
+        assert_eq!(built(BUILD), key(&program, None, &[], &Known::default()));
+        assert_ne!(built("an older build"), built("a newer build"));
+    }
+
     fn sampling(s0: u32) -> NativeProgram {
         use crate::container::native::{ComputeIo, RootParam, RootType};
         use crate::container::{HwStage, StageIo, Wave};
@@ -568,7 +582,10 @@ mod tests {
         set_folder(Some(folder.clone())).unwrap();
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
         let mut program = sampling(0x0009_0002);
-        program.stage = crate::container::HwStage::Ms;
+        let mut a = crate::testing::Asm::new();
+        a.smem("s_load_dwordx8", 8, 4, 32, None);
+        a.image("image_load", 4, 0, 8, 0, 0xF, 3);
+        program.code = a.finish();
         let refused = || translate(&program, None, &[], &mut |_| Some(1), &Known::default()).map(|_| ()).unwrap_err().to_string();
         let (made, kept) = (get(&STATS.refused), get(&STATS.kept));
         let first = refused();

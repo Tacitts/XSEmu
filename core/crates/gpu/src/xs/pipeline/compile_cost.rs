@@ -13,7 +13,10 @@
 //! optimisation): constants a bind knows fold in the cleanup, so only the kept count shows them.
 //! `XSEMU_COMPILE_WORD3` (hex) translates each program for that V# word 3 at every place its V#s are read from, as
 //! though each bind read it there (`gpu.specialize_buffers`); unset, for any. With it, `XSEMU_COMPILE_RUNS` also takes
-//! each of the first `KNOWN_RUNS` places as in a known run. `XSEMU_COMPILE_APART` translates each as though its binds
+//! each place as in a known run while a draw's `KNOWN_RUNS` entries last (`all`: every place, as an upper bound), guarded
+//! ones too. `XSEMU_COMPILE_CLASS` (0, 1 or 2) takes each T# at a fixed
+//! place as of that number class, and `XSEMU_COMPILE_GUARDED` checks every known word and class as the program runs, as a
+//! bind from a volatile table does; `XSEMU_COMPILE_TABLES` takes each table its scalar loads read as in a known run. `XSEMU_COMPILE_APART` translates each as though its binds
 //! found every image pair apart (`Known::images_apart`). Run it on a PC with the GPU in question:
 //! `XSEMU_TEST_HARDWARE=1 XSEMU_COMPILE_LIST=list.txt cargo test --release -p xsemu-gpu compile_cost -- --ignored --nocapture`.
 //!
@@ -31,8 +34,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::{
-    GraphicsRecipe, Stage, StageRecipe, Stages, compute_pipeline, drawn_topology, graphics_root, host_root, kept, stream_pipeline,
-    translated,
+    GraphicsRecipe, Stage, StageRecipe, Stages, compute_pipeline, compute_refusal_key, drawn_topology, graphics_root, host_root, kept,
+    stream_pipeline, translated,
 };
 use crate::xs::capture::Pipeline;
 use crate::xs::com::downcast;
@@ -51,16 +54,33 @@ fn recipe(stage: Stage, native: xsemu_shader::container::NativeProgram, params: 
 }
 
 /// What the lever's binds read for `native`: `XSEMU_COMPILE_WORD3` at each place its V#s are read from, else nothing;
-/// with `XSEMU_COMPILE_APART`, every image pair apart.
+/// with `XSEMU_COMPILE_APART`, every image pair apart; with `XSEMU_COMPILE_CLASS` (0 float, 1 UINT, 2 SINT), that
+/// number class for the T# at each fixed place, checked as the program runs too with `XSEMU_COMPILE_GUARDED`, which
+/// also guards each V# place; with `XSEMU_COMPILE_RUNS`, a known run for each V# place while a draw's entries last
+/// (`all`: for every place, past them, as an upper bound).
 fn known(native: &xsemu_shader::container::NativeProgram) -> Known {
     let word3 = std::env::var("XSEMU_COMPILE_WORD3").ok().and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok());
     let images_apart = std::env::var_os("XSEMU_COMPILE_APART").is_some();
-    let Some(word3) = word3 else { return Known { images_apart, ..Known::default() } };
+    let guarded = std::env::var_os("XSEMU_COMPILE_GUARDED").is_some();
+    let class = std::env::var("XSEMU_COMPILE_CLASS").ok().and_then(|c| c.parse::<u8>().ok());
+    let images = class.map(|_| translate::image_places(native)).unwrap_or_default();
+    let image_classes = class.map(|c| images.iter().map(|&p| (p, c)).collect()).unwrap_or_default();
+    let image_guarded = if guarded { images } else { Vec::new() };
+    let tables = if std::env::var_os("XSEMU_COMPILE_TABLES").is_some() { translate::table_reads(native) } else { Vec::new() };
+    let table_runs: Vec<(u32, u8)> =
+        tables.iter().take(KNOWN_RUNS as usize).enumerate().map(|(k, &(param, ..))| (param, k as u8)).collect();
+    let known = Known { images_apart, image_classes, image_guarded, ..Known::default() };
+    let Some(word3) = word3 else { return Known { table_runs, ..known } };
     let places = translate::buffer_places(native).unwrap_or_default();
-    let runs = std::env::var_os("XSEMU_COMPILE_RUNS").is_some();
-    let buffer_runs =
-        if runs { places.iter().take(KNOWN_RUNS as usize).enumerate().map(|(k, &p)| (p, k as u8)).collect() } else { Vec::new() };
-    Known { buffer_word3: places.into_iter().map(|p| (p, word3)).collect(), buffer_runs, images_apart }
+    let free = KNOWN_RUNS as usize - table_runs.len();
+    let entry = |k: usize| ((table_runs.len() + k) % KNOWN_RUNS as usize) as u8;
+    let buffer_runs = match std::env::var("XSEMU_COMPILE_RUNS").ok().as_deref() {
+        Some("all") => places.iter().enumerate().map(|(k, &p)| (p, entry(k))).collect(),
+        Some(_) => places.iter().take(free).enumerate().map(|(k, &p)| (p, entry(k))).collect(),
+        None => Vec::new(),
+    };
+    let buffer_guarded = if guarded { places.clone() } else { Vec::new() };
+    Known { buffer_word3: places.into_iter().map(|p| (p, word3)).collect(), buffer_runs, buffer_guarded, table_runs, ..known }
 }
 
 /// A compile's milliseconds, and each stage's name and DXIL bytes.
@@ -75,11 +95,18 @@ fn cost(device: &Device, file: &[u8]) -> Result<Cost, String> {
             let StageIo::Cs(_) = &native.io else { return Err("no dispatch settings".into()) };
             let named = "the serialized compute program".to_string();
             let s = StageRecipe::new(Arc::new(native), None, Vec::new(), named);
-            let program = translated(device, &s, &known(&s.native)).map_err(|(_, why)| why)?;
+            let known = known(&s.native);
+            println!(
+                "# {} V# places, {} in known runs, {} tables",
+                known.buffer_word3.len(),
+                known.buffer_runs.len(),
+                known.table_runs.len()
+            );
+            let program = translated(device, &s, &known).map_err(|(_, why)| why)?;
             let dxil = &program.dxil;
             let root = host_root(device).map_err(|hr| format!("the root signature: {hr:#x}"))?;
             let t = Instant::now();
-            compute_pipeline(host, &root, dxil).map_err(|e| format!("the host refused it: {e}"))?;
+            compute_pipeline(host, &root, dxil, &compute_refusal_key(&s, &known)).map_err(|e| format!("the host refused it: {e}"))?;
             let ms = t.elapsed().as_secs_f64() * 1e3;
             Ok((ms, vec![("compute", dxil.len())]))
         }

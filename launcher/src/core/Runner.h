@@ -9,6 +9,8 @@
 #include <QStringList>
 #include <QVariantMap>
 
+#include <optional>
+
 class QUrl;
 
 // A runner is a program that can run a game for the launcher: a third-party port that
@@ -18,7 +20,7 @@ class QUrl;
 // is what a fresh install takes. "Update available" is either a pin this launcher moved or a newer
 // release or commit the runner's own repository has (RunnerUpdate); a check never offers a downgrade.
 //
-//   const RunnerSpec* r = Runners::find(QStringLiteral("victory-dexnom"));
+//   const RunnerSpec* r = Runners::find(QStringLiteral("victory-lite"));
 //   QStringList args = r->expand(r->launchArgs, {{"gameDir", game.folder()}});
 struct RunnerSpec {
     enum class Vendor { Any, Amd, Nvidia };
@@ -147,8 +149,45 @@ struct RunnerSpec {
         QStringList values;    // {"", "1280x720", ...}
         QString variable;      // the environment variable it is set as, or
         QStringList arguments; // the arguments it is added as; {value} becomes the value
+        // arguments for the runner itself, put before any the game gets (from a switch's "--" on)
+        // whatever the order; {value} becomes the value. Launchers older than this field ignore it.
+        QStringList runnerArguments;
     };
     QList<Setting> settings;
+    // Something the runner needs on this PC before a game plays as meant, which its own program or
+    // script does (a driver setting it writes once): RunnerSetup runs it, keeps its answer and runs
+    // it as administrator only after the player agreed (RunnerSetup.h).
+    struct SetupStep {
+        // What one run of a command answered, by its exit code.
+        enum class Outcome { Done, NotDone, NeedsAdmin, Failed, NotApplicable };
+        // When the step may run as administrator, always after the player agreed: never, once the
+        // command answered NeedsAdmin, or from the start (a script that only works as one).
+        enum class Elevate { Never, NeedsAdmin, Always };
+        struct Command {
+            QStringList args;
+            QHash<int, Outcome> exitCodes; // a code not listed is Failed
+            Outcome outcome(int exitCode) const { return exitCodes.value(exitCode, Outcome::Failed); }
+        };
+        QString key;         // "nvidiaProfile", as RunnerSetup keeps its answer
+        QString label;       // "NVIDIA driver profile"
+        QString description; // what it does and why the runner needs it
+        QString action;      // the button: "Set NVIDIA driver profile"
+        QString undoAction;  // the undo button: "Remove NVIDIA driver profile"; empty with no undo
+        Vendor gpu = Vendor::Any; // it applies to a PC with this GPU vendor only (or one not known yet)
+        QString program;     // inside the install; empty: the runner's executable. A .ps1 runs through Windows PowerShell
+        std::optional<Command> check; // a read-only check as the player; without it apply as the player is the check
+        Command apply;
+        std::optional<Command> undo;
+        Elevate elevate = Elevate::Never;
+        bool checkEveryPlay = false; // checked again before every Play once done (a cheap check)
+    };
+    QList<SetupStep> setup;
+    // What a key does in the game, for the runner's page ("F10", "the settings menu").
+    struct GameKey {
+        QString keys;
+        QString action;
+    };
+    QList<GameKey> keys;
     struct PrecacheStep {
         QStringList args;
         QString parser;      // ProgressParsers id
@@ -177,6 +216,12 @@ struct RunnerSpec {
     // they can be had (Runners::gpuUploadHeapsProblem) and otherwise names the disclaimer as the reason.
     bool recommendNeedsGpuUploadHeaps = false;
     QString cacheDir;        // its shader/pipeline cache (tokens allowed); empty: unknown
+    // Versions known not to run games as meant (a package that shipped without its files): a copy at one
+    // is offered the pin as an update, and Play and Warm-up refuse it until it is updated.
+    QStringList brokenVersions;
+    // Folders holding what one installed version made, inside {runnerDir}/ or {installDir}/: emptied
+    // before a run or pre-cache when the installed version is not the one that last ran.
+    QStringList clearOnVersionChange;
     // A config file written as TOML before every run and every pre-cache step, so the program finds
     // it wherever the runner is now: [paths] key = value for each entry (tokens allowed).
     struct ConfigPath {
@@ -228,6 +273,7 @@ struct RunnerSpec {
     QString pinnedVersion() const;
     // True when the list pins something installable on this OS (a tag with asset and hash, or a commit).
     bool isPinned() const;
+    bool isBrokenVersion(const QString& version) const { return !version.isEmpty() && brokenVersions.contains(version, Qt::CaseInsensitive); }
     QString repoUrl() const;     // the repository's web page: https://github.com/<repo>, or <forge>/<repo>
     QString forgeName() const;   // who answers for the repository, for people: "GitHub", a named forge's name, or the forge's host
     QString downloadUrl() const; // the asset or source archive: assetUrl, else the forge's release download URL
@@ -262,7 +308,8 @@ struct RunnerSpec {
     // environment but keeps its own arguments.
     QList<QPair<QString, QString>> settingEnvironment(const QVariantMap& overrides) const;
     // A run's arguments: launchArgs, then each option's (arguments while on, offArguments while off;
-    // choices from AppSettings::runnerOptions), then the game's settings', tokens filled in.
+    // choices from AppSettings::runnerOptions), then the game's settings', tokens filled in. A setting's
+    // runnerArguments go in before the first "--" (what follows it is the game's), else at the end.
     QStringList runArguments(const QList<QPair<QString, QString>>& tokens, const QHash<QString, bool>& choices, const QVariantMap& overrides) const;
     // The system environment less clearEnvironment and less every variable an option or a setting sets,
     // plus the spec's and that of each option on (choices
@@ -274,6 +321,14 @@ struct RunnerSpec {
     // Before every run and pre-cache: carries settings over (carrySettings), then writes configFile
     // atomically and makes the folders it names; returns why it could not (empty: done or nothing to do).
     QString writeConfig(const QList<QPair<QString, QString>>& tokens) const;
+    // Before every run and pre-cache: when the version runner.json names is not the one written to
+    // <runnerDir>/caches-version, empties each clearOnVersionChange folder and then writes it there;
+    // returns why it could not (empty: done or nothing to do).
+    QString clearCachesOfOtherVersions() const;
+    // A clearOnVersionChange entry: {runnerDir} or {installDir}, then one or more names of letters,
+    // digits, _ and - with inner dots, so no spelling (short name, stream, trailing dot, ".") reaches a
+    // folder other than the one it reads as.
+    static bool isPlainFolder(const QString& folder);
     // `text` with every line whose name starts with oldPrefix (after its indentation) renamed to newPrefix.
     static QString renamedSettings(const QString& text, const QString& oldPrefix, const QString& newPrefix);
 

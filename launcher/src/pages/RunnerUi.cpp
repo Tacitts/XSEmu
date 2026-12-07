@@ -131,10 +131,10 @@ void updatePrecacheBadge(Badge* badge, const RunnerSpec& spec, bool coreWarmupEn
     if (supported && !spec.precacheMethod.isEmpty())
         text += QStringLiteral(" · ") + spec.precacheMethod;
     if (coreDisabled)
-        text += QStringLiteral(" (off in this build)");
+        text += QStringLiteral(" (off in Settings)");
     badge->setText(text);
     badge->setTone(supported && !coreDisabled ? Theme::Tone::Success : Theme::Tone::Neutral);
-    badge->setToolTip(coreDisabled ? QStringLiteral("The XSEmu Core warm-up is turned off in this build.")
+    badge->setToolTip(coreDisabled ? QStringLiteral("The XSEmu Core warm-up is turned off in Settings.")
                                    : supported ? spec.precacheNote : spec.precacheUnsupportedReason());
 }
 
@@ -146,6 +146,11 @@ void updateStatusBadge(Badge* b, const RunnerManager::Status& st)
     case S::BuiltIn:
     case S::Installed: b->setText(QStringLiteral("Installed")); b->setTone(Theme::Tone::Success); break;
     case S::UpdateAvailable:
+        if (st.mustUpdate) {
+            b->setText(QStringLiteral("Update required: %1").arg(st.updateVersion));
+            b->setTone(Theme::Tone::Warning);
+            break;
+        }
         b->setText(st.updateVersion.isEmpty() ? QStringLiteral("Update available") : QStringLiteral("Update available: %1").arg(st.updateVersion));
         b->setTone(Theme::Tone::Accent);
         break;

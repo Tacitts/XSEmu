@@ -23,6 +23,8 @@ use super::bindless::{
 };
 use super::{mirror, translate};
 
+mod dynamic;
+
 /// Fixed places in the host heap.
 pub const TOP: u32 = 0;
 pub const DIRECTORY: u32 = 1;
@@ -30,7 +32,12 @@ pub const REMAP: u32 = 2;
 pub const RESOURCE_REMAP: u32 = 3;
 /// The pair every null or unmirrored console slot names: a null SRV here, a null UAV `uav_offset` above.
 pub const NULL_PAIR: u32 = 4;
-const FIRST_FREE: u32 = 5;
+/// The dynamic table's raw write view ([`Bindings::dynamic`]).
+pub const DYNAMIC: u32 = 5;
+const FIRST_FREE: u32 = 6;
+/// The host sampler (and its twin `PLAIN_SAMPLERS` above) that sampler remap entry 0 names, outside the pool: what an
+/// S# looked up by its words that the dynamic table doesn't hold samples with.
+const NULL_SAMPLER: u32 = PLAIN_SAMPLERS - 1;
 
 /// The host heap's size: the most every resource binding tier allows.
 pub const HEAP_DESCRIPTORS: u32 = 1_000_000;
@@ -94,6 +101,14 @@ impl Upload {
     }
 }
 
+/// A remap's entries with entry 0 kept: null for the device's life, as the binding contract has it for descriptors
+/// looked up by their words (`xsemu_shader::binding::dynamic`).
+fn kept_null(entries: u32) -> Ranges {
+    let mut r = Ranges::new(entries);
+    r.alloc(1);
+    r
+}
+
 fn buffer_desc(bytes: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
     D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -142,12 +157,15 @@ impl State {
 }
 
 /// A known run a recorded draw's or dispatch's `b1` holds ([`KnownRun`]): where its entry sits in upload memory, the
-/// range it covers and what the entry holds now.
+/// range it covers and what the entry holds now; for a guarded V#, where it is and the words its entry was found for,
+/// which its `Bindings::known_words` entry holds (`Bindings::KNOWN_WORDS_DWORD` less `KNOWN_RUNS_DWORD` above `at`),
+/// and the pipeline built for it.
 pub struct KnownCheck {
     pub at: usize,
     pub base: u64,
     pub bytes: u64,
     pub run: KnownRun,
+    pub guard: Option<(super::binder::Guarded, super::com::ComPtr<super::pipeline::PipelineState>)>,
 }
 
 /// The device's bindless heap and directory.
@@ -168,7 +186,9 @@ pub struct Bindless {
     blocks: Upload,
     remap: Upload,
     resource_remap: Upload,
-    _charges: [Charge; 3],
+    /// The table shaders look descriptors up in by their words.
+    dynamic: dynamic::Dynamic,
+    _charges: [Charge; 4],
     /// Bumped whenever a resource is released: a loose table mirrored before may name a host resource that is gone.
     resources_released: AtomicU64,
     /// The one CPU-only descriptor UAV clears make their view in: a clear takes its view's CPU handle outside any
@@ -184,6 +204,8 @@ pub struct ClearViews {
     pub pair: u32,
     pub resource: ID3D12Resource,
     desc: D3D12_UNORDERED_ACCESS_VIEW_DESC,
+    /// The chunk of title memory a raw view's clear goes through, kept open with \`pair\`.
+    pub chunk: Option<std::sync::Arc<super::resource::Chunk>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the mappings are written under the state lock.
@@ -287,6 +309,14 @@ impl Bindless {
         let resource_remap_bytes = u64::from(RESOURCE_REMAP_ENTRIES) * 8;
         let (top, blocks, remap) = (Upload::new(device, top_bytes)?, Upload::new(device, block_bytes)?, Upload::new(device, remap_bytes)?);
         let resource_remap = Upload::new(device, resource_remap_bytes)?;
+        let mut remap_ranges = kept_null(REMAP_ENTRIES);
+        let mut slot_ranges = kept_null(RESOURCE_REMAP_ENTRIES);
+        let kept = |r: Option<u32>| r.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
+        let dynamic = dynamic::Dynamic::new(
+            device,
+            kept(slot_ranges.alloc(dynamic::RESOURCE_SLOTS))?,
+            kept(remap_ranges.alloc(dynamic::SAMPLER_SLOTS))?,
+        )?;
         // SAFETY: each index is inside its buffer.
         unsafe {
             for i in 0..TOP_ENTRIES {
@@ -313,14 +343,14 @@ impl Bindless {
             sampler_stride,
             uav_formats: uav_formats(device),
             state: Mutex::new(State {
-                samplers_pool: SamplerPool::new(PLAIN_SAMPLERS),
+                samplers_pool: SamplerPool::new(NULL_SAMPLER),
                 ranges: {
                     let mut r = Ranges::new(descriptors / 2);
                     r.alloc(FIRST_FREE);
                     r
                 },
-                remap_ranges: Ranges::new(REMAP_ENTRIES),
-                slot_ranges: Ranges::new(RESOURCE_REMAP_ENTRIES),
+                remap_ranges,
+                slot_ranges,
                 pairs: HashMap::new(),
                 kinds: HashMap::new(),
                 starved: BTreeSet::new(),
@@ -334,11 +364,13 @@ impl Bindless {
                 charge(Owner::GpuDescriptors, Domain::Ram, top_bytes + block_bytes + remap_bytes + resource_remap_bytes),
                 charge(Owner::GpuDescriptors, Domain::Vram, u64::from(descriptors) * stride as u64),
                 charge(Owner::GpuDescriptors, Domain::Vram, u64::from(SAMPLERS) * sampler_stride as u64),
+                charge(Owner::GpuDescriptors, Domain::Ram, xsemu_shader::binding::dynamic::BYTES.into()),
             ],
             top,
             blocks,
             remap,
             resource_remap,
+            dynamic,
             resources_released: AtomicU64::new(0),
             clear: Mutex::new(clear),
         };
@@ -347,6 +379,14 @@ impl Bindless {
         b.structured(REMAP, &b.remap.buffer, REMAP_ENTRIES, 4);
         b.structured(RESOURCE_REMAP, &b.resource_remap.buffer, RESOURCE_REMAP_ENTRIES, 8);
         b.null_pair(NULL_PAIR);
+        // SAFETY: the table's own buffer and view; the handle is inside our heap.
+        unsafe {
+            b.device.CreateUnorderedAccessView(b.dynamic.buffer(), None, Some(&dynamic::Dynamic::view_desc()), b.cpu_handle(DYNAMIC))
+        };
+        let null_sampler = translate::sampler(&[0; 4]).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        b.make_sampler(NULL_SAMPLER, &null_sampler);
+        // SAFETY: inside the remap: entry 0, kept null, names the null sampler.
+        unsafe { b.remap.write(0, NULL_SAMPLER) };
         Ok(b)
     }
 
@@ -471,9 +511,11 @@ impl Bindless {
             clock: xsemu_shader::binding::clock(),
             first_vertex: 0,
             null_view: NULL_PAIR,
-            reserved: [0; 2],
+            dynamic: DYNAMIC,
+            reserved: 0,
             vertex_buffers: [[0; 4]; xsemu_shader::binding::VERTEX_BUFFER_SLOTS as usize],
             known_runs: Default::default(),
+            known_words: Default::default(),
         }
     }
 
@@ -551,6 +593,15 @@ impl Bindless {
         let _scope = owner_scope(Owner::GpuObjects);
         let mut s = self.lock();
         s.directory.unmap(address, bytes);
+        self.write_pages(&mut s);
+    }
+
+    /// Unmaps the pages of `[address, address + bytes)` that point into `views`, leaving those another heap's views
+    /// took since.
+    pub fn unmap_pages_of(&self, views: &Views, address: u64, bytes: u64) {
+        let _scope = owner_scope(Owner::GpuObjects);
+        let mut s = self.lock();
+        s.directory.unmap_where(address, bytes, |srv| views.0.contains(&srv));
         self.write_pages(&mut s);
     }
 
@@ -680,21 +731,33 @@ impl Bindless {
     /// The views a UAV clear of the console slot at `address` takes, from the descriptor `read` gives: a descriptor of
     /// the clear's own from the pool, its GPU view, apart from the slot's pair so no sync rewrites or reuses it before
     /// the clear runs. The caller holds [`ClearViews::pair`] until the GPU is done with the list (its allocator's
-    /// reset) and gives it back with [`Bindless::free_clears`]. `None` when the address is in no shader-visible heap,
+    /// reset) and gives it back with [`Bindless::free_clears`]. A buffer view of title memory no buffer holds (a raw
+    /// view's) clears through `memory`'s target for the bytes the V# names there. `None` when the address is in no shader-visible heap,
     /// `read` gives nothing, the slot names nothing the host can write, or the pool is full (named).
-    pub fn clear_views(&self, address: u64, read: impl FnOnce() -> Option<[u32; 8]>) -> Option<ClearViews> {
+    pub fn clear_views(
+        &self,
+        address: u64,
+        read: impl FnOnce() -> Option<[u32; 8]>,
+        memory: impl Fn(u64, u64) -> Option<super::resource::MemoryTarget>,
+    ) -> Option<ClearViews> {
         if self.resolve(address) == UNRESOLVED {
             return None;
         }
         let words = read()?;
+        let bytes = translate::buffer_bytes(&words);
         let found = RefCell::new(None);
         let twins = translate::slot(&words, |a, buffer| {
             super::activity::add(super::activity::Count::Lookups, 1);
-            let (target, host, write) = super::activity::timed(super::activity::Count::LookupNs, || super::resource::target_at(a, buffer))?;
-            *found.borrow_mut() = Some((host, write));
+            let (target, write, chunk) = super::activity::timed(super::activity::Count::LookupNs, || {
+                super::resource::target_at(a, buffer).map(|(target, _, write)| (target, write, None)).or_else(|| {
+                    let m = memory(a, bytes.filter(|_| buffer)?)?;
+                    Some((m.target, Some(m.host), Some(m.chunk)))
+                })
+            })?;
+            *found.borrow_mut() = Some((write, chunk));
             Some(target)
         });
-        let (_, resource) = found.into_inner()?;
+        let (resource, chunk) = found.into_inner()?;
         let resource = resource.filter(|_| mirror::typed_format(twins.write).is_none_or(|f| self.typed_uav(f)))?;
         let desc = mirror::uav(twins.write)?;
         // SAFETY: a plain query on a live resource.
@@ -712,7 +775,7 @@ impl Bindless {
         };
         // SAFETY: a view inside the live resource the descriptor names; the handle is the clear's own, in our heap.
         unsafe { self.device.CreateUnorderedAccessView(&resource, None, Some(&desc), self.cpu_handle(pair + self.uav_offset)) };
-        Some(ClearViews { gpu: self.gpu_handle(pair + self.uav_offset), pair, resource, desc })
+        Some(ClearViews { gpu: self.gpu_handle(pair + self.uav_offset), pair, resource, desc, chunk })
     }
 
     /// Runs `clear` with the CPU view of `views`, made in the clear descriptor, which no other clear touches until
@@ -996,7 +1059,7 @@ impl Bindless {
             }
             None => {
                 st.samplers_pool.release(index);
-                0
+                NULL_SAMPLER
             }
         };
         // SAFETY: the remap holds every remap index; written under the state lock, after the
@@ -1016,7 +1079,26 @@ impl Bindless {
             self.make_sampler(placed.index, &sampler);
         }
         drop(st);
+        super::record::sampler(words, placed.index);
         Some(placed.index)
+    }
+
+    /// Pins each static sampler where an earlier run of the title placed it (the pipeline record's), before anything
+    /// else is placed, so its programs translate to the DXIL they did then; how many were placed.
+    pub fn place_static_samplers(&self, placed: &[([u32; 4], u32)]) -> usize {
+        let _scope = owner_scope(Owner::GpuObjects);
+        let mut st = self.lock();
+        let mut count = 0;
+        for &(words, index) in placed {
+            let Some(sampler) = translate::sampler(&words) else { continue };
+            if let Some(p) = st.samplers_pool.pin_at(words, index) {
+                if p.make {
+                    self.make_sampler(p.index, &sampler);
+                }
+                count += usize::from(p.index == index);
+            }
+        }
+        count
     }
 
     /// Makes host sampler `index` from `s`, and its twin without a depth comparison `PLAIN_SAMPLERS` above it (the
@@ -1045,7 +1127,10 @@ impl Bindless {
     }
 
     /// At a list's submit, after the sync: rewrites each of its known runs whose range the directory now holds
-    /// otherwise, with the run covering it now or, where none does, the null pair, named under `gpu.log_failures`.
+    /// otherwise, with the run covering it now or, where none does, the null pair, named under `gpu.log_failures`. A
+    /// guarded V# is read again first, and one the title has changed since takes the range and run of its words now,
+    /// which its `known_words` entry is rewritten to; where none covers it, that work reaches nothing through it and its
+    /// pipeline reads volatile V#s as it runs from then on (`PipelineState::volatile_changed`), as for a changed word 3.
     pub fn recheck(&self, checks: &mut [KnownCheck]) {
         if checks.is_empty() {
             return;
@@ -1053,11 +1138,32 @@ impl Bindless {
         let null = KnownRun { srv: NULL_PAIR, uav: NULL_PAIR + self.uav_offset, delta: 0, reserved: 0 };
         let s = self.lock();
         for c in checks {
-            let now = s.directory.run_covering(c.base, c.bytes).map_or(null, |(srv, uav, delta)| KnownRun { srv, uav, delta, reserved: 0 });
+            if let Some((guard, _)) = &mut c.guard {
+                // SAFETY: each dword is inside a registered heap, whose memory lives while it is registered.
+                let word = |i: u64| {
+                    s.tables.holds(guard.at + 4 * i, 4).then(|| unsafe { std::ptr::read_unaligned((guard.at + 4 * i) as *const u32) })
+                };
+                if let Some(words) = (|| Some([word(0)?, word(1)?, word(2)?, word(3)?]))().filter(|w| *w != guard.words) {
+                    (c.base, c.bytes) = KnownRun::range(words).unwrap_or((0, 0));
+                    let row = c.at + 4 * (Bindings::KNOWN_WORDS_DWORD - Bindings::KNOWN_RUNS_DWORD) as usize;
+                    // SAFETY: the entry's row in the list's `b1`, as for the run's below.
+                    unsafe { (row as *mut [u32; 4]).write_unaligned(words) };
+                    guard.words = words;
+                }
+            }
+            let run = (c.bytes > 0).then(|| s.directory.run_covering(c.base, c.bytes)).flatten();
+            let now = run.map_or(null, |(srv, uav, delta)| KnownRun { srv, uav, delta, reserved: 0 });
             if now == c.run {
                 continue;
             }
-            if now == null {
+            if let (true, Some((_, pipeline))) = (now == null, &c.guard) {
+                pipeline.inner.volatile_changed.store(true, Ordering::Relaxed);
+                super::failures::failed(
+                    super::com::E_NOTIMPL,
+                    "ExecuteCommandLists (a guarded V# of a recorded draw or dispatch is in no one run now: that work reaches nothing through it, and its pipeline reads volatile V#s as it runs from now on)",
+                    || format!("{:#x}+{:#x}", c.base, c.bytes),
+                );
+            } else if now == null {
                 super::failures::failed(
                     super::com::E_NOTIMPL,
                     "ExecuteCommandLists (a known run of a recorded draw or dispatch is no longer one run: its V# reads null)",
@@ -1075,6 +1181,10 @@ impl Bindless {
     /// [`Directory::run_covering`] on the directory as it is now.
     pub fn run_covering(&self, address: u64, bytes: u64) -> Option<(u32, u32, u32)> {
         self.lock().directory.run_covering(address, bytes)
+    }
+
+    pub fn run_extent(&self, address: u64) -> u64 {
+        self.lock().directory.run_extent(address)
     }
 
     pub fn gpu_handle(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {

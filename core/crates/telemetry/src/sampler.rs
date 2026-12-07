@@ -25,6 +25,9 @@ pub struct OwnerRow {
 pub struct ProcessMemory {
     pub private_bytes: u64,
     pub working_set: u64,
+    /// The private bytes in the working set: what of `private_bytes` holds RAM now. The GPU driver's write-combined
+    /// view of each VRAM allocation is private bytes ([`Owner::HostDriver`]) but holds no RAM while it fits in VRAM.
+    pub private_working_set: u64,
     /// Pagefile-backed sections the process holds ([`crate::ledger::section_bytes`]).
     pub sections: u64,
     /// Private bytes in allocations outside the Core's ranges ([`crate::ranges`]).
@@ -108,6 +111,15 @@ impl Snapshot {
         if total == 0 { 0.0 } else { unnamed.max(0) as f32 / total as f32 }
     }
 
+    /// The sampler's own cost as a log line: this sample's time and the longest so far.
+    pub fn sampler_line(&self) -> String {
+        format!(
+            "telemetry: sampler {:.2} ms per sample (longest {:.2} ms)",
+            self.sample_ms,
+            SAMPLE_MAX_US.load(Ordering::Relaxed) as f32 / 1000.0
+        )
+    }
+
     /// The memory books as log lines, one per domain: its total, each owner holding bytes, biggest
     /// first, and what no owner names.
     pub fn memory_lines(&self) -> Vec<String> {
@@ -119,11 +131,12 @@ impl Snapshot {
                 let (total, unnamed) = match domain {
                     Domain::Ram => (
                         format!(
-                            "{:.0} MB committed ({:.0} MB private, {:.0} MB in sections), {:.0} MB working set; system commit {:.1} of {:.1} GB, {:.1} of {:.1} GB RAM free",
+                            "{:.0} MB committed ({:.0} MB private, {:.0} MB in sections), {:.0} MB working set ({:.0} MB private); system commit {:.1} of {:.1} GB, {:.1} of {:.1} GB RAM free",
                             self.process.committed() as f64 / MB,
                             self.process.private_bytes as f64 / MB,
                             self.process.sections as f64 / MB,
                             self.process.working_set as f64 / MB,
+                            self.process.private_working_set as f64 / MB,
                             self.system.commit_total as f64 / GB,
                             self.system.commit_limit as f64 / GB,
                             self.system.available as f64 / GB,
@@ -149,6 +162,8 @@ impl Snapshot {
                     self.unattributed_share(domain) * 100.0
                 )
             })
+            .chain(crate::sites::line())
+            .chain(crate::spans::line())
             .collect()
     }
 }
@@ -469,9 +484,16 @@ fn sample(probe: &mut crate::sys::Probe, waits: &mut Waits, places: &mut Places)
         frame,
         pipeline_waits,
         verdict,
-        sample_ms: started.elapsed().as_secs_f32() * 1000.0,
+        sample_ms: {
+            let ms = started.elapsed().as_secs_f32() * 1000.0;
+            SAMPLE_MAX_US.fetch_max((ms * 1000.0) as u32, Ordering::Relaxed);
+            ms
+        },
     }
 }
+
+/// The longest sample so far, in microseconds.
+static SAMPLE_MAX_US: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(test)]
 mod tests {
@@ -546,6 +568,7 @@ mod tests {
                 private_bytes: 600 * MB as u64,
                 sections: 400 * MB as u64,
                 working_set: 300 * MB as u64,
+                private_working_set: 200 * MB as u64,
                 ..Default::default()
             },
             system: SystemMemory {
@@ -573,11 +596,13 @@ mod tests {
         assert_eq!(
             s.memory_lines(),
             [
-                "memory RAM: 1000 MB committed (600 MB private, 400 MB in sections), 300 MB working set; system commit 20.0 of 32.0 GB, 8.0 of 16.0 GB RAM free; title.heap 700.0 MB, storage 50.0 MB; unnamed 250.0 MB (25%)",
+                "memory RAM: 1000 MB committed (600 MB private, 400 MB in sections), 300 MB working set (200 MB private); system commit 20.0 of 32.0 GB, 8.0 of 16.0 GB RAM free; title.heap 700.0 MB, storage 50.0 MB; unnamed 250.0 MB (25%)",
                 "memory VRAM: 400 MB local of a 8000 MB budget; gpu.textures 300.0 MB; unnamed 100.0 MB (25%)",
             ]
         );
         assert_eq!(Snapshot::default().memory_lines()[1], "memory VRAM: no adapter; no owner holds any; unnamed 0.0 MB (0%)");
+        let line = Snapshot { sample_ms: 1.25, ..Snapshot::default() }.sampler_line();
+        assert!(line.starts_with("telemetry: sampler 1.25 ms per sample (longest "), "{line}");
     }
 
     #[test]

@@ -319,11 +319,12 @@ fn title(ui: &mut Ui, sections: &[TitleSection]) {
 
 fn memory(ui: &mut Ui, s: &Snapshot) {
     ui.label(format!(
-        "process: commit {:.0} MB ({:.0} MB private, {:.0} MB in sections), {:.0} MB working set",
+        "process: commit {:.0} MB ({:.0} MB private, {:.0} MB in sections), {:.0} MB working set ({:.0} MB private)",
         s.process.committed() as f64 / MB,
         s.process.private_bytes as f64 / MB,
         s.process.sections as f64 / MB,
-        s.process.working_set as f64 / MB
+        s.process.working_set as f64 / MB,
+        s.process.private_working_set as f64 / MB
     ));
     ui.label(format!(
         "system: commit {:.1} of {:.1} GB · RAM {:.1} of {:.1} GB free",

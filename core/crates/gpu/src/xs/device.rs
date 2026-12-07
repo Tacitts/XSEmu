@@ -3,6 +3,7 @@
 //! methods arrive with the classes they make.
 
 use std::ffi::c_void;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Foundation::HANDLE;
@@ -80,10 +81,15 @@ pub struct Device {
     pub fills: Fills,
     /// The resources behind placed raw views.
     raw_views: Mutex<RawViews<ComPtr<Resource>, Work>>,
+    /// When the raw-view pages were last counted for `gpu.activity`.
+    raw_census: Mutex<Option<std::time::Instant>>,
     /// Every queue's submits, by which retired raw-view textures are released.
     queues: Mutex<Vec<Arc<Submitted>>>,
     /// The device's DXGI view, made when the title first asks for it.
     dxgi: OnceLock<ComPtr<DxgiDevice>>,
+    /// The host pipelines its pipelines' builds compiled or are compiling, by their compiled-pipeline cache key, while
+    /// any pipeline holds them: a build of the same programs and host state takes the one there (`pipeline::compiled`).
+    pub host_pipelines: super::compile::Shared<Result<ID3D12PipelineState, (super::com::Hresult, String)>>,
     /// The binding contract's host root signature, made with the first pipeline (`pipeline::host_root`).
     pub compute_root: OnceLock<Result<ID3D12RootSignature, Hresult>>,
     /// Its graphics form, with a `b0` per stage (`pipeline::graphics_root`).
@@ -91,12 +97,20 @@ pub struct Device {
     /// The Core's own compute pass that flattens indirect mesh dispatches' group counts into one row
     /// (`draw::Flatten`), made at the first.
     pub flatten: OnceLock<Result<super::draw::Flatten, String>>,
+    /// The indirect guard's pass (`clamp::Pass`), made at the first guarded indirect dispatch.
+    pub clamp: OnceLock<Result<super::clamp::Pass, String>>,
     /// The copies of pipelines' program code translated programs read (`s_getpc_b64`).
     pub code: super::code::CodeArena,
     /// The page pools the title registered.
     pub page_pools: super::pages::Pools,
     /// The memory model's page remap; tests put their own.
     pub remap: Mutex<xsemu_memory::pages::Remapper>,
+    /// A queue's remap returns once it is queued, applied when the queue reaches it ([`super::pages::queued`]).
+    pub queued_remaps: AtomicBool,
+    /// Its queued remaps not yet applied.
+    pub unapplied_remaps: super::pages::Unapplied,
+    /// The host's result when a queued remap had to be dropped, which every later remap returns; 0 while none was.
+    pub dropped_remap: std::sync::atomic::AtomicI32,
     /// The host buffer standing in as `host` for buffers placed on title memory not all mapped
     /// (`resource::Unplaced`), whose bytes are their runs; made with the first.
     unplaced: OnceLock<(ID3D12Resource, xsemu_telemetry::Charge)>,
@@ -152,33 +166,53 @@ impl Device {
         self.dxgi.get_or_init(|| ComPtr::new(DxgiDevice::new(me.clone()))).clone()
     }
 
-    /// Makes sure a resource of the Core's holds `address` as `desc` describes it, for a placed
-    /// raw view of title memory the title made no resource for.
+    /// Makes sure what a placed raw view of title memory reads is there for the GPU. A buffer view's pages are kept in
+    /// the address directory, through which translated programs read buffers, with no resource
+    /// ([`Chunks::hold_raw`](super::resource::Chunks::hold_raw)), as on the console, where a raw view has no object. A
+    /// texture view needs a host texture: a resource of the Core's holds `address` as `desc` describes it.
     fn raw_backing(&self, device: ComPtr<Device>, desc: &D3D12_RESOURCE_DESC, address: u64) {
-        let key = desc_key(desc);
-        let buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
-        let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
-        // A view of a texture made there as it describes, the title's own or one made for a view before, sees that
-        // texture, whose writes it must see: it's used again, after any placed over it since.
-        if !buffer && let Some(r) = super::resource::texture_at(address).filter(|r| desc_key(&r.inner.desc) == key) {
-            self.fills.touch(&r.inner);
+        if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+            let _placing = super::resource::placing();
+            self.chunks.hold_raw(&self.gpu.device, &self.bindless, address, desc.Width);
             return;
         }
-        if views.holds(address, &key, buffer) {
+        let key = desc_key(desc);
+        if self.raw_backed(address, &key, &self.raw_views.lock().unwrap_or_else(|e| e.into_inner())) {
             return;
         }
         let _scope = owner_scope(Owner::GpuObjects);
+        // The placement waits out any page remap and is made without the raw views held, so descriptor syncs don't
+        // wait behind either.
         let _placing = super::resource::placing();
-        match Resource::placed_at(device, address, *desc, 0, None) {
-            Ok(r) => {
-                let r = ComPtr::new(r);
-                if register(&r) && views.keep(address, key, buffer, r) {
-                    // Loose tables mirrored before view the retired texture: they are mirrored again.
-                    self.bindless.resource_released();
-                }
+        let r = match Resource::placed_at(device, address, *desc, 0, None) {
+            Ok(r) => ComPtr::new(r),
+            Err(e) => {
+                eprintln!("xsemu-core: d3d12_xs: no resource behind a placed raw view at {address:#x}: {e}");
+                return;
             }
-            Err(e) => eprintln!("xsemu-core: d3d12_xs: no resource behind a placed raw view at {address:#x}: {e}"),
+        };
+        let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
+        // Another view backed the address meanwhile, or kept a texture made after `r` there: `r` is dropped once the
+        // views are let go, as lookups take the latest made.
+        if self.raw_backed(address, &key, &views) || views.superseded(address, r.inner.serial) {
+            return;
         }
+        let order = r.inner.serial;
+        if register(&r) && views.keep(address, key, order, r) {
+            // Loose tables mirrored before view the retired texture: they are mirrored again.
+            self.bindless.resource_released();
+        }
+    }
+
+    /// Whether a texture view at `address` as `key` describes is backed already: by a texture made there as it
+    /// describes, the title's own or one made for a view before, which the view must see the writes of, so it's used
+    /// again, after any placed over it since.
+    fn raw_backed(&self, address: u64, key: &Desc, views: &RawViews<ComPtr<Resource>, Work>) -> bool {
+        if let Some(r) = super::resource::texture_at(address).filter(|r| desc_key(&r.inner.desc) == *key) {
+            self.fills.touch(&r.inner);
+            return true;
+        }
+        views.holds(address, key)
     }
 
     /// Notes a new queue's submits, which retired raw-view textures wait for.
@@ -199,6 +233,18 @@ impl Device {
     pub fn sync_descriptors(&self) {
         let _scope = owner_scope(Owner::GpuObjects);
         let started = std::time::Instant::now();
+        {
+            let _placing = super::resource::placing();
+            self.chunks.follow_raw_changes(&self.gpu.device, &self.bindless);
+        }
+        if super::activity::on() {
+            let mut last = self.raw_census.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_none_or(|t| t.elapsed() >= super::activity::PERIOD) {
+                *last = Some(started);
+                let (pages, alone) = self.chunks.raw_census();
+                super::activity::raw_pages(pages, alone);
+            }
+        }
         self.small.sweep();
         let _one = super::activity::timed(super::activity::Count::SyncWaitNs, || self.syncing.lock().unwrap_or_else(|e| e.into_inner()));
         self.raw_views.lock().unwrap_or_else(|e| e.into_inner()).begin_sync();
@@ -212,12 +258,15 @@ impl Device {
         for heap in &heaps {
             heap.sync(&self.bindless, &stale, &mut pages);
         }
+        self.bindless.sync_dynamic(&stale);
         let starved = self.bindless.take_starved();
         if !starved.is_empty() {
             for heap in &heaps {
                 heap.sync(&self.bindless, &starved, &mut pages);
             }
+            self.bindless.sync_dynamic(&starved);
         }
+        self.bindless.take_dynamic();
         let now = self.submitted_now();
         let released = {
             let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
@@ -258,14 +307,20 @@ impl Device {
             syncing: Mutex::new(()),
             fills: Fills::default(),
             raw_views: Mutex::new(RawViews::default()),
+            raw_census: Mutex::new(None),
             queues: Mutex::new(Vec::new()),
             dxgi: OnceLock::new(),
             compute_root: OnceLock::new(),
             graphics_root: OnceLock::new(),
             flatten: OnceLock::new(),
+            clamp: OnceLock::new(),
             code: Default::default(),
+            host_pipelines: Default::default(),
             page_pools: Default::default(),
             remap: Mutex::new(xsemu_memory::pages::remap),
+            queued_remaps: AtomicBool::new(super::pages::queued()),
+            unapplied_remaps: Default::default(),
+            dropped_remap: Default::default(),
             unplaced: OnceLock::new(),
             _null_constant_buffer: null_cb,
         })
@@ -841,6 +896,7 @@ unsafe extern "system" fn register_page_pool(p: This, base: u64, pages: u32, out
         }
         let _scope = owner_scope(Owner::GpuObjects);
         let Some(handle) = this(p).page_pools.register(base, pages) else { return E_INVALIDARG };
+        this(p).fills.forget_pool(handle);
         // SAFETY: the title's out pointer, checked above.
         unsafe { out.write_unaligned(handle) };
         S_OK
@@ -859,7 +915,13 @@ unsafe extern "system" fn register_page_pool2(p: This, base: u64, pages: u32, _f
 
 unsafe extern "system" fn unregister_page_pool(p: This, handle: u64) -> Hresult {
     #[allow(clippy::redundant_closure_call)]
-    let hr: Hresult = (move || -> Hresult { if this(p).page_pools.unregister(handle) { S_OK } else { E_INVALIDARG } })();
+    let hr: Hresult = (move || -> Hresult {
+        if !this(p).page_pools.unregister(handle) {
+            return E_INVALIDARG;
+        }
+        this(p).fills.forget_pool(handle);
+        S_OK
+    })();
     // SAFETY: the title's inputs, read only to describe a failure.
     super::failures::failed(hr, "ID3D12Device::UnregisterPagePoolX", || format!("p = {:?}, handle = {:#x}", p, handle))
 }
@@ -996,10 +1058,10 @@ pub struct PlacedRaw<T> {
 const _: () = assert!(std::mem::offset_of!(PlacedRaw<SrvDesc>, address) == 40);
 const _: () = assert!(std::mem::offset_of!(PlacedRaw<UavDesc>, address) == 40);
 
-/// The resource a placed raw view sees: the title's description at the title's address, backed by
-/// a resource of the Core's at that address (made once per address and description, a texture retired
-/// once another is made at its address and released when the GPU is past it: `rawviews`) so the descriptor mirror finds a host resource there as
-/// for any other view.
+/// The resource a placed raw view sees: the title's description at the title's address. A buffer's pages are kept in
+/// the address directory with no resource; a texture is backed by a texture of the Core's at that address (made once
+/// per address and description, retired once another is made at its address and released when the GPU is past it:
+/// `rawviews`) so the descriptor mirror finds a host texture there as for any other view.
 ///
 /// # Safety
 /// `desc` is null or points to a resource description.

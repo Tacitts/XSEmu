@@ -42,10 +42,10 @@
 //! offsets, with the S#'s addressing, border colour and comparison, as a store's gather does from its write view.
 //! `image_get_resinfo` reads no view: it works the size out from the T#'s own fields in SGPRs ([`resinfo`]), and
 //! `image_get_lod` reads none either: it works the level out in the shader from the quad's derivatives, the T#'s size
-//! and the S#'s and T#'s clamps ([`lod_query`]). A view's
-//! component type has to match its format's, which is only known when the shader runs, so each access branches on the
-//! T#'s number format (in the SGPRs the load filled): UINT and SINT formats go through an integer view, every other
-//! format through a float one (a float image's atomics as compare-exchanges). A load gives the channels `dmask` picks,
+//! and the S#'s and T#'s clamps ([`lod_query`]). Without
+//! a class from a bind, an access branches on the T#'s number format (in the SGPRs the load filled): UINT and SINT
+//! formats go through an integer view, every other format through a float one (a float image's atomics as
+//! compare-exchanges); a build for a bind's common case reads (but D16 ones) through the float view alone ([`super::Known::images_common`]). A load gives the channels `dmask` picks,
 //! in order, to `v[vdata]` on, and a store writes the ones it picks, the rest 0; with D16 16 bits each, two to a VGPR,
 //! and with A16 the address likewise, all but its leading VGPRs: texel offsets, a reference and derivatives stay
 //! 32-bit (16-bit derivatives are the `_g16` forms, as LLVM lowers them on targets that have those) and a bias is a
@@ -63,7 +63,7 @@
 use std::collections::HashMap;
 
 use super::descriptors::{Address, Bank, Follows, Origin, constant, follow, trace};
-use super::formats::{SINT, UINT, UNORM, element};
+use super::formats::{LAST, SINT, UINT, UNORM, element, format};
 use super::{Ctx, NU, PlaceSampler, RN, RO, Refusal, Result, Slot, Type, Value};
 use crate::binding::{CONSTANT_TABLES, ConstantTable, MAX_TABLES, PLAIN_SAMPLERS, RESOURCE_STRIDE, SAMPLER_STRIDE};
 use crate::container::HwStage;
@@ -87,6 +87,12 @@ pub(super) struct Bound {
     pub sampler: Option<SamplerAt>,
     /// Whether it is a gather.
     pub gather: bool,
+    /// The number class a bind found its T# to have ([`super::Known::image_classes`]), and whether it is checked as the
+    /// program runs.
+    pub class: Option<(u8, bool)>,
+    /// For a read through the read view whose T# is chosen as the program runs beside stores it may be one of, without
+    /// [`super::Known::images_common`]: the stores' places (root slot and byte offset), which the read reports reaching.
+    pub report: Vec<(u32, i64)>,
 }
 
 /// Every image instruction's [`Bound`], by block and index.
@@ -102,6 +108,9 @@ pub(super) enum Place {
     /// register `shadow`, from loads through root slots `ks`, at the root slots and byte offsets `at` where no load
     /// has an SGPR offset.
     Followed { shadow: Slot, ks: Vec<u32>, at: Option<Vec<(u32, i64)>> },
+    /// In SGPRs from `first`, `dwords` of them, from no table or heap load the program can be traced to: its remap
+    /// position is looked up by its words as the program runs ([`super::dynamic`]).
+    Dynamic { first: u8, dwords: u8 },
 }
 
 impl Place {
@@ -110,6 +119,15 @@ impl Place {
         match self {
             Place::At { k, .. } => vec![*k],
             Place::Followed { ks, .. } => ks.clone(),
+            Place::Dynamic { .. } => Vec::new(),
+        }
+    }
+
+    /// The root slot and constant byte offset it is at, where it is one with no SGPR offset.
+    pub fn fixed(&self) -> Option<(u32, i64)> {
+        match *self {
+            Place::At { k, offset, load: None } => Some((k, offset)),
+            _ => None,
         }
     }
 
@@ -117,7 +135,7 @@ impl Place {
     fn candidates(&self) -> Option<Vec<(u32, i64)>> {
         match self {
             Place::At { k, offset, load: None } => Some(vec![(*k, *offset)]),
-            Place::At { .. } => None,
+            Place::At { .. } | Place::Dynamic { .. } => None,
             Place::Followed { at, .. } => at.clone(),
         }
     }
@@ -148,6 +166,12 @@ pub(super) enum View {
 const F32: u32 = 9;
 const I32: u32 = 4;
 const U32: u32 = 5;
+
+/// Whether an image access by `op` reads through a view of its T#'s number class, which a bind may know
+/// ([`Bound::class`]): every one but the atomics.
+pub(super) fn classed(op: Op) -> bool {
+    taken(op) && atomic(op).is_none()
+}
 
 /// The operations this module takes.
 fn taken(op: Op) -> bool {
@@ -271,7 +295,10 @@ pub(super) fn reads_sampler(op: Op) -> bool {
 }
 
 /// The T# of every image instruction this module takes, by block and index, and what following the descriptors chosen
-/// as the program runs takes; refuses one that isn't heap-indexed. A load goes through the write view when every place
+/// as the program runs takes. A descriptor no table or heap load reaches is looked up by its words
+/// ([`Place::Dynamic`]); it is never at a table's console slot, so a load through one beside a store through a table,
+/// or through a table beside a store through one, reads the read view as a different slot does, and one beside a store
+/// through another, which may hold the same words, is refused by name. A load goes through the write view when every place
 /// its T# may be is a constant offset of a root slot one store's may be at, and through the read view when every place the
 /// load's may be is a different constant offset of the root slot of every place each store's may be. Otherwise
 /// (another root slot, which may reach the same heap, an SGPR offset or a T# followed as the program runs) the two are
@@ -284,19 +311,20 @@ pub(super) fn reads_sampler(op: Op) -> bool {
 /// ([`Filter`]), so it must be `image_sample_lz`, `image_sample_l`, `image_sample` or `image_sample_b` (whose level is
 /// the one its derivatives pick from the read view), `image_sample_d` (at the level [`derived_level`] works out from
 /// the derivatives it gives), or `image_sample_c_lz`, `image_sample_c_l` or `image_sample_c`;
-/// others are refused by name. Its S# is constant (a static sampler, which `statics` places on the host) or read from a
-/// table or a sampler heap, by one load or followed. A T# or S# may be read from a table whose address the program
+/// others are refused by name. Its S# is constant (a static sampler, which `statics` places on the host), read from a
+/// table or a sampler heap, by one load or followed, or looked up by its words. A T# or S# may be read from a table whose address the program
 /// takes from root constants: those are returned too, each once ([`ConstantTable`]).
 pub(super) fn bind(
     sources: &Sources,
     native: &NativeProgram,
     statics: &mut PlaceSampler<'_>,
     apart: bool,
+    common: bool,
 ) -> Result<(Bounds, Follows, Vec<ConstantTable>)> {
     let mut several = Vec::new();
     loop {
         let mut traced = Traced { several, ..Traced::default() };
-        match bind_with(sources, native, statics, apart, &mut traced) {
+        match bind_with(sources, native, statics, apart, common, &mut traced) {
             Err(Refusal::Form(_, why)) if why == SEVERAL => several = traced.several,
             r => return r.map(|found| (found, traced.follows, traced.tables)),
         }
@@ -311,12 +339,15 @@ pub(super) fn pairs(b: &Bound) -> Vec<super::ImagePair> {
 }
 
 /// [`bind`], with the tables of the parameters `traced.several` names at their constants' entries; with `apart`, a read
-/// at fixed places beside stores at fixed places reads its own view.
+/// at fixed places beside stores at fixed places reads its own view. With `common`, a read whose T# is chosen as the
+/// program runs, which no bind can pair with a store, reads its own view too and reports reaching a store's slot
+/// ([`Bound::report`]).
 fn bind_with(
     sources: &Sources,
     native: &NativeProgram,
     statics: &mut PlaceSampler<'_>,
     apart: bool,
+    common: bool,
     traced: &mut Traced,
 ) -> Result<Bounds> {
     let mut found = Vec::new();
@@ -334,13 +365,15 @@ fn bind_with(
                 let why = if words.iter().all(|&w| w == 0) { NULL_T } else { CONSTANT_T };
                 return Err(Refusal::Form(inst.op, why));
             }
-            let place = place_of(native, origin, m.srsrc, Bank::Resource, traced).map_err(|why| Refusal::Form(inst.op, why))?;
+            let place = place_of(native, origin, m.srsrc, if m.r128 { 4 } else { 8 }, Bank::Resource, traced)
+                .map_err(|why| Refusal::Form(inst.op, why))?;
             let view = if writes(inst.op) { View::Write } else { View::Read };
             let sampler = match reads_sampler(inst.op) {
                 true => Some(sampler_of(sources, native, (b, i), inst.op, m.ssamp, statics, traced)?),
                 false => None,
             };
-            found.push(((b, i), inst.op, Bound { place, view, sampler, gather: is_gather(inst.op) }));
+            let gather = is_gather(inst.op);
+            found.push(((b, i), inst.op, Bound { place, view, sampler, gather, class: None, report: Vec::new() }));
         }
     }
     let stores: Vec<Bound> = found.iter().filter(|(_, op, _)| writes(*op)).map(|(_, _, b)| b.clone()).collect();
@@ -348,12 +381,19 @@ fn bind_with(
         if writes(*op) {
             continue;
         }
+        if matches!(at.place, Place::Dynamic { .. }) {
+            if stores.iter().any(|s| matches!(s.place, Place::Dynamic { .. })) {
+                return Err(Refusal::Form(*op, "a load through a T# looked up by its words beside a store through one"));
+            }
+            at.view = View::Read;
+            continue;
+        }
         let mine = at.place.candidates();
         let differ = |s: &Bound| match (&mine, s.place.candidates()) {
             (Some(mine), Some(theirs)) => mine.iter().all(|&(k, o)| theirs.iter().all(|&(tk, to)| tk == k && to != o)),
             _ => false,
         };
-        let maybe: Vec<&Bound> = stores.iter().filter(|s| !differ(s)).collect();
+        let maybe: Vec<&Bound> = stores.iter().filter(|s| !differ(s) && !matches!(s.place, Place::Dynamic { .. })).collect();
         let among = |s: &Bound| match (&mine, s.place.candidates()) {
             (Some(mine), Some(theirs)) => mine.iter().all(|m| theirs.contains(m)),
             _ => false,
@@ -395,6 +435,13 @@ fn bind_with(
                 return Err(Refusal::Form(*op, BESIDE_REFUSED));
             }
             _ => {}
+        }
+        if let View::WriteIfStoredAt(stores) = &at.view
+            && mine.is_none()
+            && common
+        {
+            at.report = stores.clone();
+            at.view = View::Read;
         }
     }
     Ok(found.into_iter().map(|(at, _, b)| (at, b)).collect())
@@ -460,18 +507,19 @@ fn entry_of(several: &[u32], slot: u32, dword: u8) -> u32 {
     }
 }
 
-/// Where a descriptor of `bank` whose first dword is SGPR `first` is, from its origin, with what it takes added to
-/// `traced`. A table whose address is read from root constants is reached through the entry of the constant it's read
+/// Where a descriptor of `bank` in `dwords` SGPRs from `first` is, from its origin, with what it takes added to
+/// `traced`: looked up by its words where no table or heap load reaches it. A table whose address is read from root constants is reached through the entry of the constant it's read
 /// from ([`ConstantTable::entry`]); two at the same constant of different parameters are refused by name.
 fn place_of(
     native: &NativeProgram,
     origin: Origin,
     first: u8,
+    dwords: u8,
     bank: Bank,
     traced: &mut Traced,
 ) -> std::result::Result<Place, &'static str> {
     let Traced { follows, tables, several } = traced;
-    let [untraced, other_heap, past, between] = refusals(bank);
+    let [_, other_heap, past, between] = refusals(bank);
     let (heap, stride) = match bank {
         Bank::Resource => (RootType::SamplerHeap, RESOURCE_STRIDE),
         Bank::Sampler => (RootType::ResourceHeap, SAMPLER_STRIDE),
@@ -524,7 +572,7 @@ fn place_of(
             ks.dedup();
             Ok(Place::Followed { shadow, ks, at })
         }
-        Origin::Other(shape) => Err(super::interned(&format!("{untraced}: {shape}"))),
+        Origin::Other(_) => Ok(Place::Dynamic { first, dwords }),
     }
 }
 
@@ -546,7 +594,7 @@ fn sampler_of(
         return statics(&words).map(|i| SamplerAt::Static(i, words)).ok_or(Refusal::Form(op, UNPLACED));
     }
     let origin = trace(sources, native, at.0 as u32, at.1, ssamp, 4);
-    place_of(native, origin, ssamp, Bank::Sampler, traced).map(SamplerAt::Heap).map_err(|why| Refusal::Form(op, why))
+    place_of(native, origin, ssamp, 4, Bank::Sampler, traced).map(SamplerAt::Heap).map_err(|why| Refusal::Form(op, why))
 }
 
 /// An image instruction, for the console lane being written.
@@ -556,6 +604,9 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
     }
     if op == Op::ImageGetLod {
         return lod_query(cx, m);
+    }
+    if matches!(op, Op::ImageBvhIntersectRay | Op::ImageBvh64IntersectRay) {
+        return super::rt::intersect(cx, m);
     }
     if !taken(op) {
         return Err(Refusal::Op(op));
@@ -632,11 +683,12 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
         at_level = !level_is_zero(cx, at.0, at.1);
     }
     let bound = cx.images.get(&(cx.cur, cx.index)).cloned().ok_or(Refusal::Form(op, "a T# the binding pass didn't place"))?;
-    if at_level && (cube || bound.view != View::Read) {
+    let beside = bound.view != View::Read || !bound.report.is_empty();
+    if at_level && (cube || beside) {
         return Err(Refusal::Form(op, GATHER_LEVEL_REFUSED));
     }
     let clamped = sampled.is_some_and(|s| s.clamp);
-    if clamped && bound.view != View::Read {
+    if clamped && beside {
         return Err(Refusal::Form(op, CLAMP_BESIDE_REFUSED));
     }
     cx.part("view index");
@@ -679,7 +731,16 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
     let sample_coords = if cube { 4 } else { coords };
     let undef = cx.b.module.undef(cx.t.i32);
     cx.part("number format");
-    let class = number_class(cx, m.srsrc);
+    let known = bound.class.filter(|_| classed(op));
+    let class = match known {
+        Some((class, _)) => cx.i32(class.into()),
+        None => number_class(cx, m.srsrc),
+    };
+    let stale = known.filter(|&(_, guarded)| guarded).map(|(class, _)| {
+        let running = number_class(cx, m.srsrc);
+        let class = cx.i32(class.into());
+        cx.b.cmp(Pred::INe, running, class)
+    });
     if let Some(a) = atomic(op) {
         let write = cx.write_view(position);
         let at: Vec<Value> = (0..3).map(|c| if c < coords { address[c] } else { undef }).collect();
@@ -726,10 +787,33 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
         cx.b.cond_br(active, body, join);
         cx.b.at(body);
     }
-    let kinds: Vec<(bool, u32)> = views.iter().flat_map(|&w| [F32, U32, I32].map(|ty| (w, ty))).collect();
+    const CLASSES: [u32; 3] = [F32, U32, I32];
+    let classes = match known {
+        Some((class, _)) => &CLASSES[usize::from(class).min(2)..][..1],
+        None => &CLASSES[..],
+    };
+    let kinds: Vec<(bool, u32)> = views.iter().flat_map(|&w| classes.iter().map(move |&ty| (w, ty))).collect();
     let blocks: Vec<_> = kinds.iter().map(|_| cx.b.new_block()).collect();
-    let cases = (1..blocks.len()).map(|c| (cx.b.module.constant(Const::Int(cx.t.i32, c as i64)), blocks[c])).collect();
-    cx.b.switch(class, blocks[0], cases);
+    let value = |(written, ty): (bool, u32)| {
+        let view = views.iter().position(|&w| w == written).expect("a kind's view");
+        let class = CLASSES.iter().position(|&c| c == ty).expect("a kind's class");
+        (class + 3 * view) as i64
+    };
+    let mut cases: Vec<_> = (1..blocks.len()).map(|c| (cx.b.module.constant(Const::Int(cx.t.i32, value(kinds[c]))), blocks[c])).collect();
+    let stale = stale.map(|stale| (stale, cx.b.new_block()));
+    let chosen = match stale {
+        Some((stale, block)) => {
+            let none = cx.i32(-1);
+            cases.push((cx.b.module.constant(Const::Int(cx.t.i32, -1)), block));
+            cx.b.select(stale, none, class)
+        }
+        None => class,
+    };
+    if cases.is_empty() {
+        cx.b.br(blocks[0]);
+    } else {
+        cx.b.switch(chosen, blocks[0], cases);
+    }
     let mut results = Vec::new();
     for (&block, &(written, ty)) in blocks.iter().zip(&kinds) {
         cx.b.at(block);
@@ -817,6 +901,11 @@ pub(super) fn lower(cx: &mut Ctx<'_, '_>, op: Op, m: &Mimg) -> Result<()> {
             let channels = if m.d16 { channels.into_iter().map(|c| to16(cx, c, float)).collect() } else { channels };
             results.push((channels, cx.b.current()));
         }
+        cx.b.br(join);
+    }
+    if let Some((_, block)) = stale {
+        cx.b.at(block);
+        results.push((vec![cx.i32(0); 4], block));
         cx.b.br(join);
     }
     cx.b.at(join);
@@ -1277,18 +1366,15 @@ fn views(
     let (srsrc, ssamp) = (m.srsrc, m.ssamp);
     let write = (bound.view != View::Read).then(|| cx.write_view(position));
     match &bound.view {
-        View::Read => (class, &[false], write),
+        View::Read => {
+            if let Some(hit) = at_slot(cx, position, &bound.report) {
+                super::dynamic::report(cx, hit);
+            }
+            (class, &[false], write)
+        }
         View::Write => (class, &[true], write),
         View::WriteIfStoredAt(stores) => {
-            let mine = position;
-            let mut hit = None;
-            for &(k, offset) in stores {
-                let theirs = cx.i32(offset >> RESOURCE_STRIDE.trailing_zeros());
-                let theirs = cx.console_slot(k, theirs);
-                let same = cx.b.cmp(Pred::IEq, mine, theirs);
-                hit = Some(hit.map_or(same, |h| cx.b.bin(BinOp::Or, h, same)));
-            }
-            let mut hit = hit.expect("a store to compare with");
+            let mut hit = at_slot(cx, position, stores).expect("a store to compare with");
             if bound.sampler.is_some() {
                 let mut past_level_0 = match level {
                     Some(level) => reads_past_level_0(cx, srsrc, ssamp, level),
@@ -1312,6 +1398,18 @@ fn views(
             (cx.b.bin(BinOp::Add, class, add), &[false, true], write)
         }
     }
+}
+
+/// Whether remap position `mine` is the console slot of one of `stores` (root slot and byte offset); `None` for none.
+fn at_slot(cx: &mut Ctx<'_, '_>, mine: Value, stores: &[(u32, i64)]) -> Option<Value> {
+    let mut hit = None;
+    for &(k, offset) in stores {
+        let theirs = cx.i32(offset >> RESOURCE_STRIDE.trailing_zeros());
+        let theirs = cx.console_slot(k, theirs);
+        let same = cx.b.cmp(Pred::IEq, mine, theirs);
+        hit = Some(hit.map_or(same, |h| cx.b.bin(BinOp::Or, h, same)));
+    }
+    hit
 }
 
 /// A store's four channels as raw bits: the ones `dmask` enables from `v[vdata]` on (with D16 16-bit, two to a VGPR,
@@ -2416,6 +2514,10 @@ fn position(cx: &mut Ctx<'_, '_>, place: &Place, stride: u32) -> Value {
     let (k, offset, load) = match *place {
         Place::At { k, offset, load } => (k, offset, load),
         Place::Followed { shadow, .. } => return cx.get(shadow),
+        Place::Dynamic { first, dwords } => {
+            let bank = if stride == SAMPLER_STRIDE { Bank::Sampler } else { Bank::Resource };
+            return super::dynamic::position(cx, first, dwords, bank);
+        }
     };
     let mut offset = cx.i32(offset);
     if let Some(load) = load {
@@ -2455,23 +2557,72 @@ fn select(cx: &mut Ctx<'_, '_>, word3: Value, c: u32, channels: &[Value], float:
 /// format's stencil plane, the only one the gpu crate makes views of.
 const IMAGE_UINT: [u32; 1] = [142];
 
-/// The view a T# in SGPRs from `srsrc` is read through, by its format's number format: 0 float, 1 UINT, 2 SINT. The
-/// buffer formats (1-77) have theirs; an image-only one is UINT if it's in [`IMAGE_UINT`] and float otherwise.
+/// Each format's number class, two bits a format and 32 formats a word: 0 float, 1 UINT, 2 SINT. The buffer formats
+/// (1-77) have theirs; an image-only one is UINT if it's in [`IMAGE_UINT`] and float otherwise.
+pub(super) fn class_of_format(format: u32) -> u8 {
+    class_words().get(format as usize / 32).map_or(0, |w| (w >> (2 * (format % 32)) & 3) as u8)
+}
+
+fn class_words() -> [i64; 16] {
+    let mut words = [0u64; 16];
+    let formats = (1..=LAST).filter_map(|f| format(f).map(|(_, nf)| (f, nf)));
+    for (f, nf) in formats.chain(IMAGE_UINT.map(|f| (f, UINT))) {
+        let class = match nf {
+            UINT => 1u64,
+            SINT => 2,
+            _ => 0,
+        };
+        words[f as usize / 32] |= class << (2 * (f % 32));
+    }
+    words.map(|w| w as i64)
+}
+
+/// The view a T# in SGPRs from `srsrc` is read through, by its format's number class ([`class_words`]): 0 float, 1
+/// UINT, 2 SINT.
 fn number_class(cx: &mut Ctx<'_, '_>, srsrc: u8) -> Value {
     let word1 = cx.get(Slot::from(srsrc) + 1);
     let k = cx.i32(20);
     let format = cx.b.bin(BinOp::LShr, word1, k);
     let k = cx.i32(0x1FF);
     let format = cx.b.bin(BinOp::And, format, k);
-    let nf = element(cx, format).nf;
-    let (u, s) = (cx.i32(UINT.into()), cx.i32(SINT.into()));
-    let (is_u, is_s) = (cx.b.cmp(Pred::IEq, nf, u), cx.b.cmp(Pred::IEq, nf, s));
-    let is_u = IMAGE_UINT.iter().fold(is_u, |acc, &f| {
-        let f = cx.i32(f.into());
-        let is = cx.b.cmp(Pred::IEq, format, f);
-        cx.b.bin(BinOp::Or, acc, is)
-    });
-    let (one, two, zero) = (cx.i32(1), cx.i32(2), cx.i32(0));
-    let class = cx.b.select(is_s, two, zero);
-    cx.b.select(is_u, one, class)
+    let k = cx.i32(5);
+    let index = cx.b.bin(BinOp::LShr, format, k);
+    let mut word = cx.i64(0);
+    for (i, w) in class_words().into_iter().enumerate().filter(|&(_, w)| w != 0) {
+        let k = cx.i32(i as i64);
+        let is = cx.b.cmp(Pred::IEq, index, k);
+        let w = cx.i64(w);
+        word = cx.b.select(is, w, word);
+    }
+    let k = cx.i32(31);
+    let shift = cx.b.bin(BinOp::And, format, k);
+    let k = cx.i32(1);
+    let shift = cx.b.bin(BinOp::Shl, shift, k);
+    let i64_ty = cx.i64_ty();
+    let shift = cx.zext(shift, i64_ty);
+    let class = cx.b.bin(BinOp::LShr, word, shift);
+    let class = cx.b.cast(CastOp::Trunc, class, cx.t.i32);
+    let k = cx.i32(3);
+    cx.b.bin(BinOp::And, class, k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_class_table_holds_each_formats_number_class() {
+        let words = class_words();
+        let class = |f: u32| words[f as usize / 32] >> (2 * (f % 32)) & 3;
+        for f in 0..512 {
+            let want = match format(f).map(|(_, nf)| nf) {
+                Some(UINT) => 1,
+                Some(SINT) => 2,
+                _ if IMAGE_UINT.contains(&f) => 1,
+                _ => 0,
+            };
+            assert_eq!(class(f), want, "format {f}");
+        }
+        assert_eq!([5, 6, 13, 60, 61, 77, 142].map(class), [1, 2, 0, 1, 2, 0, 1]);
+    }
 }

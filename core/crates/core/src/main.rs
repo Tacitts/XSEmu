@@ -15,6 +15,8 @@ mod panel;
 mod shaders;
 #[cfg(windows)]
 mod title;
+#[cfg(any(windows, test))]
+mod warmup;
 
 use std::process::ExitCode;
 
@@ -55,6 +57,30 @@ pub const SETTINGS: &[Def] = &[
         label: "Busy cores by thread kind",
         help: "Counts, at each sample, the cores the title's threads, the shader compiles, the Core's other threads and the rest keep busy, and writes their mean, 95th percentile and most to the log when the run stops: what gpu.compile_threads must leave room for.",
         kind: Kind::Bool { default: false },
+        apply: Apply::Restart,
+    },
+    Def {
+        id: "telemetry.memory_sites",
+        group: "Telemetry",
+        label: "Memory by call site",
+        help: "Counts the memory each place in the Core's code charged (every owner scope and charge, with its owner), and writes the 24 holding the most beside the memory books at each grab and when the run stops. A diagnostic: each owner scope and heap block costs a little more while it's on.",
+        kind: Kind::Bool { default: false },
+        apply: Apply::Restart,
+    },
+    Def {
+        id: "telemetry.memory_spans",
+        group: "Telemetry",
+        label: "Memory in the Core's ranges",
+        help: "Walks every range the Core holds private memory in (xmem's reservations and pools, its regions, the D3D12 buffers it maps) for its committed private bytes, and writes them per owner, with the five ranges holding the most, beside the memory books at each grab and when the run stops: where the books' unnamed RAM sits. A diagnostic: each walk queries every view in the ranges.",
+        kind: Kind::Bool { default: false },
+        apply: Apply::Restart,
+    },
+    Def {
+        id: "warmup.restart_mb",
+        group: "Warm-up",
+        label: "New process every",
+        help: "Warm-up builds in processes of its own, starting the next where the last stopped each time the host's heaps grow this much past what they were once that process had settled: the driver keeps memory for every pipeline it refuses for lack of it, for the life of the process. 0 builds in one process.",
+        kind: Kind::Int { min: 0, max: 65536, default: 4096, unit: "MB" },
         apply: Apply::Restart,
     },
     Def {
@@ -122,17 +148,7 @@ fn main() -> ExitCode {
             print!("{}", cli::HELP);
             ExitCode::SUCCESS
         }
-        Ok(Command::WarmUp { progress_json }) => {
-            if progress_json {
-                println!(r#"{{"ev":"warmup_start","total":0,"full":false,"threads":0}}"#);
-                println!(
-                    r#"{{"ev":"warmup_done","built":0,"failed":0,"left":0,"too_big":0,"took_s":0.0,"complete":true,"cancelled":false,"code":0}}"#
-                );
-            } else {
-                eprintln!("Nothing to warm up: this build runs the Phase 1 harness only.");
-            }
-            ExitCode::SUCCESS
-        }
+        Ok(Command::WarmUp(opts)) => warm_up(&opts),
         Ok(Command::Run(opts)) => run(opts),
         Ok(Command::Inspect { path, map }) => match inspect::run(&path, map) {
             Ok(report) => {
@@ -159,6 +175,24 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[cfg(windows)]
+fn warm_up(opts: &cli::WarmUpOptions) -> ExitCode {
+    warmup::run(opts)
+}
+
+#[cfg(not(windows))]
+fn warm_up(opts: &cli::WarmUpOptions) -> ExitCode {
+    if opts.progress_json {
+        println!(r#"{{"ev":"warmup_start","total":0,"full":{},"threads":0}}"#, opts.full);
+        println!(
+            r#"{{"ev":"warmup_done","built":0,"failed":0,"left":0,"too_big":0,"took_s":0.0,"complete":true,"cancelled":false,"code":0}}"#
+        );
+    } else {
+        eprintln!("xsemu-core: the warm-up builds on Windows only.");
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(windows)]

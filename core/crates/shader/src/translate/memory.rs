@@ -250,7 +250,17 @@ fn part(rest: &str) -> Option<Access> {
 }
 
 /// The dwords a scalar load reads.
-fn dwords(op: Op) -> Option<u32> {
+/// The dwords an `s_load_dword*` (not an `s_buffer_load`) reads.
+pub(super) fn scalar_load_dwords(op: Op) -> Option<u32> {
+    dwords(op).filter(|_| op.format() == crate::isa::Format::Smem && !op.name().starts_with("s_buffer_"))
+}
+
+/// The dwords an `s_buffer_load_*` reads.
+pub(super) fn buffer_load_dwords(op: Op) -> Option<u32> {
+    dwords(op).filter(|_| op.format() == crate::isa::Format::Smem && op.name().starts_with("s_buffer_"))
+}
+
+pub(super) fn dwords(op: Op) -> Option<u32> {
     match access(op) {
         Some(Access::Load(n)) => Some(n),
         _ => None,
@@ -362,6 +372,11 @@ impl Ctx<'_, '_> {
         self.op_call("dx.op.annotateHandle", 216, self.t.handle, &[self.t.handle, props_ty], RN, &[h, props])
     }
 
+    /// The `ResourceDescriptorHeap` index of the null raw write view ([`Bindings::null_write_view`]).
+    pub(super) fn null_write_index(&self) -> Value {
+        self.memory.expect("the prologue binds b1 in a program with images").null_uav
+    }
+
     /// The `ResourceDescriptorHeap` index of the write view at remap position `at` (the entry's `.y`), read once per
     /// wave.
     pub(super) fn write_view(&mut self, at: Value) -> Value {
@@ -407,14 +422,26 @@ impl Ctx<'_, '_> {
         Page { mapped, srv, uav, offset, whole: false }
     }
 
-    /// `Bindings::known_runs` entry `k` as the page every address of the current access is in.
+    /// `Bindings::known_runs` entry `k` as the page every address of the current access is in; with
+    /// [`Ctx::run_words`], mapped only where the V# holds the words of `Bindings::known_words` entry `k`.
     fn known_run_page(&mut self, k: u8) -> Page {
         let Memory { bindings, .. } = self.memory.expect("the prologue binds b1 in a program that reads memory");
         let ret = self.b.module.ty(Type::Struct(Some("dx.types.CBufRet.i32".into()), vec![self.t.i32; 4]));
         let row = self.i32((Bindings::KNOWN_RUNS_DWORD / 4 + u32::from(k)).into());
         let row = self.op_call("dx.op.cbufferLoadLegacy.i32", 59, ret, &[self.t.handle, self.t.i32], RO, &[bindings, row]);
         let (srv, uav, offset) = (self.b.extract_value(row, 0), self.b.extract_value(row, 1), self.b.extract_value(row, 2));
-        Page { mapped: self.b.module.i1(true), srv, uav, offset, whole: true }
+        let mut mapped = self.b.module.i1(true);
+        if let Some(vsharp) = self.run_words {
+            let row = self.i32((Bindings::KNOWN_WORDS_DWORD / 4 + u32::from(k)).into());
+            let row = self.op_call("dx.op.cbufferLoadLegacy.i32", 59, ret, &[self.t.handle, self.t.i32], RO, &[bindings, row]);
+            for i in 0..4 {
+                let found = self.b.extract_value(row, i);
+                let held = self.read(vsharp + i as Slot, self.cur);
+                let same = self.b.cmp(Pred::IEq, found, held);
+                mapped = self.b.bin(BinOp::And, mapped, same);
+            }
+        }
+        Page { mapped, srv, uav, offset, whole: true }
     }
 
     /// Runs `f` where `ok` holds (an i1), and gives its value there and 0 elsewhere.
@@ -746,8 +773,14 @@ struct BufferAt {
 
 impl BufferAt {
     fn new(cx: &mut Ctx<'_, '_>, b: &Buf) -> Result<BufferAt> {
-        let w: Vec<Value> = (0..4).map(|i| cx.get(Slot::from(b.srsrc) + i)).collect();
+        let mut w: Vec<Value> = (0..4).map(|i| cx.get(Slot::from(b.srsrc) + i)).collect();
         let zero = cx.i32(0);
+        if cx.guard {
+            let word3 = Slot::from(b.srsrc) + 3;
+            let running = cx.read(word3, cx.cur);
+            let same = cx.b.cmp(Pred::IEq, running, w[3]);
+            w[2] = cx.b.select(same, w[2], zero);
+        }
         let index = if b.idxen { cx.get(cx.vgpr(b.vaddr)) } else { zero };
         let voffset = if b.offen { cx.get(cx.vgpr(b.vaddr + u8::from(b.idxen))) } else { zero };
         let soffset = cx.src(b.soffset)?;
@@ -844,7 +877,8 @@ pub(super) fn buffer(cx: &mut Ctx<'_, '_>, op: Op, b: &Buf) -> Result<()> {
         if let Access::Format(..) = access {
             format_load(cx, &at, format, active, n, place, b.vdata);
         } else {
-            format_store(cx, &at, format, b.format, active, n, place, b.vdata);
+            let known = cx.known.filter(|&(slot, _)| slot == Slot::from(b.srsrc) + 3).map(|(_, w)| (w >> 12 & 0x7F) as u8);
+            format_store(cx, &at, format, b.format.or(known), active, n, place, b.vdata);
         }
         return Ok(());
     }
@@ -994,8 +1028,8 @@ fn format_load(cx: &mut Ctx<'_, '_>, at: &BufferAt, format: Value, active: Value
 /// element is in the V#'s range, all or nothing. A D16 channel is an f16 widened for a float format, the 16 bits zero-
 /// or sign-extended for an integer one. The element sits at its components' alignment, so it spans at most four dwords;
 /// a dword it fills is stored whole, one it covers part of has its bytes cleared with an atomic AND and set with an
-/// atomic OR, since other lanes may write the rest of the dword. With the format fixed, the dwords and the ways of
-/// writing them the element can't take are left out.
+/// atomic OR, since other lanes may write the rest of the dword. With the format fixed (by the instruction, or by the
+/// V#'s word 3 the build knows), the dwords and the ways of writing them the element can't take are left out.
 #[allow(clippy::too_many_arguments)]
 fn format_store(cx: &mut Ctx<'_, '_>, at: &BufferAt, format: Value, fixed: Option<u8>, active: Value, n: u32, place: Place, vdata: u8) {
     use super::formats::{self, SINT, UINT};

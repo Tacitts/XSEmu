@@ -86,6 +86,7 @@ public:
         static constexpr const char* RunnerLocations = "runners/locations";
         static constexpr const char* CustomRunners = "runners/custom";
         static constexpr const char* RunnerOptions = "runners/options";
+        static constexpr const char* RunnerSetup = "runners/setup";
         static constexpr const char* CoreSettingsSchema = "core/settingsSchema";
         static constexpr const char* RunnerCatalogUrl = "runners/catalogUrl";
         static constexpr const char* StoreOfflineError = "network/storeOfflineError";
@@ -102,6 +103,7 @@ public:
         static constexpr const char* LibrarySort = "library/sort";
         static constexpr const char* RunProfile = "emulator/runProfile";
         static constexpr const char* XsemuWarmup = "warmup/xsemu";
+        static constexpr const char* SaveSync = "saves/autoSync";
         static constexpr const char* CheckForUpdates = "update/automatic";
         static constexpr const char* PrereleaseUpdates = "update/prereleases";
         static constexpr const char* LastUpdateCheck = "update/lastChecked";
@@ -197,6 +199,10 @@ public:
     // gameOverrides keeps under gameOptionKey and its details page sets.
     QHash<QString, bool> runnerOptions(const QString& id, const QString& titleId) const;
     static QString gameOptionKey(const QString& runnerId, const QString& key); // "option/larp/skipIntro"
+    // What a runner's setup steps (RunnerSpec::setup) last answered on this PC, by step key: RunnerSetup
+    // keeps {"outcome", "at", "line"} for each.
+    QVariantMap runnerSetup(const QString& id) const;
+    void setRunnerSetup(const QString& id, const QString& key, const QVariantMap& state);
 
     // The schema the protocol Core sent last (its v2 "settings" line), kept so Game details can offer
     // its settings per game between runs; empty until a Core has sent one.
@@ -252,11 +258,17 @@ public:
     void setGameOverride(const QString& titleId, const QString& key, const QVariant& value);
     void clearGameOverride(const QString& titleId, const QString& key);
 
-    // XSEmu's own warm-up (XSEmu.exe warm-up): off, with no control to turn it on, because the current
-    // XSEmu build exits from it without building anything. Off hides it everywhere: Warm-up page, Game
-    // details, the warm-up prompt before Play and the shader-state badges. Runner pre-caches are not affected.
+    // XSEmu Core's own warm-up (xsemu-core warm-up): on by default, turned off with Settings > Shaders >
+    // Offer a warm-up at Play. Off hides it everywhere: Warm-up page, Game details, the warm-up prompt
+    // before Play and the shader-state badges. Runner pre-caches are not affected.
     bool xsemuWarmup() const;
     void setXsemuWarmup(bool on);
+
+    // Automatic save conversion between runners (SaveSync): on by default, turned off with Settings >
+    // Saves > Bring saves over at Play. Off, Play and a new Runs with choice leave every save folder as
+    // it is; the Saves page's transfer, import and export still work.
+    bool saveSync() const;
+    void setSaveSync(bool on);
 
     QList<WarmupRun> recentWarmups() const; // newest first
     void addRecentWarmup(const WarmupRun& run);

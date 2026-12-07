@@ -475,11 +475,13 @@ impl Warp {
             tables: bound.tables,
             start_instance: 0,
             clock: 0,
-            first_vertex: 0,
+            first_vertex: bound.first_vertex as i32,
             null_view: NULL_VIEW,
-            reserved: [0; 2],
+            dynamic: NULL_VIEW + UAV_OFFSET,
+            reserved: 0,
             vertex_buffers,
             known_runs: Default::default(),
+            known_words: Default::default(),
         };
         let reads = if bound.remap.is_empty() { &[NULL_VIEW][..] } else { bound.remap };
         let resource_remap: Vec<[u32; 2]> = reads.iter().map(|&r| [r, r + UAV_OFFSET]).collect();
@@ -487,6 +489,9 @@ impl Warp {
         for (entry, &(address, bytes)) in bindings.known_runs.iter_mut().zip(bound.known_runs) {
             let (srv, uav, delta) = directory.run_covering(address, bytes).unwrap_or((NULL_VIEW, NULL_VIEW + UAV_OFFSET, 0));
             *entry = KnownRun { srv, uav, delta, reserved: 0 };
+        }
+        for (entry, words) in bindings.known_words.iter_mut().zip(bound.known_words) {
+            *entry = *words;
         }
         let mut entries: Vec<Entry> = directory.blocks.iter().flatten().copied().collect();
         if entries.is_empty() {
@@ -680,7 +685,7 @@ impl Warp {
                     if let Some(r) = &rendered {
                         r.bind(&list);
                     }
-                    list.DrawInstanced(3, 1, 0, 0);
+                    list.DrawInstanced(3, 1, bound.first_vertex, 0);
                     if let Some(r) = &rendered {
                         r.copy(&list);
                     }
@@ -796,11 +801,14 @@ struct SplitRun<'a> {
 
 /// What a dispatch's `b1` resolves its descriptor tables to: `tables` as [`Bindings::tables`] has them, indexing
 /// `remap`, the resource remap, whose entries are [`MEMORY_VIEW`], [`NULL_VIEW`] or [`IMAGES`] plus an image's index
-/// in `images`. With no remap, the remap is one entry naming the null pair. `samplers` are the S#s of the program's
+/// in `images`. With no remap, the remap is one entry naming the null pair; entry 0 is what a descriptor looked up by
+/// its words reads (`Bindings::dynamic` is the null write view here, so every lookup misses). `samplers` are the S#s of the program's
 /// static samplers (`Translated::samplers`), sampler `i` made at `SamplerDescriptorHeap[i]` and its twin without a
 /// depth comparison `PLAIN_SAMPLERS` above it; with none, both places hold a point sampler. `vertex_buffers` are a
-/// draw's V#s, slot by slot from 0, in `b1` (`Bindings::vertex_buffers`). `known_runs` are the ranges of `b1`'s known
-/// runs, entry by entry, each the run of packed pages that holds it (or the null pair where one doesn't).
+/// draw's V#s, slot by slot from 0, in `b1` (`Bindings::vertex_buffers`), and `first_vertex` its first vertex, the
+/// draw's own and `b1`'s (`Bindings::first_vertex`). `known_runs` are the ranges of `b1`'s known
+/// runs, entry by entry, each the run of packed pages that holds it (or the null pair where one doesn't), and
+/// `known_words` the words a guarded V# is checked against, entry by entry (`Bindings::known_words`).
 #[derive(Clone, Copy, Debug)]
 pub struct Bound<'a> {
     pub tables: [u32; TABLES],
@@ -808,12 +816,23 @@ pub struct Bound<'a> {
     pub images: &'a [Image],
     pub samplers: &'a [[u32; 4]],
     pub vertex_buffers: &'a [[u32; 4]],
+    pub first_vertex: u32,
     pub known_runs: &'a [(u64, u64)],
+    pub known_words: &'a [[u32; 4]],
 }
 
 impl Default for Bound<'_> {
     fn default() -> Self {
-        Bound { tables: [UNRESOLVED; TABLES], remap: &[], images: &[], samplers: &[], vertex_buffers: &[], known_runs: &[] }
+        Bound {
+            tables: [UNRESOLVED; TABLES],
+            remap: &[],
+            images: &[],
+            samplers: &[],
+            vertex_buffers: &[],
+            first_vertex: 0,
+            known_runs: &[],
+            known_words: &[],
+        }
     }
 }
 
