@@ -26,7 +26,7 @@ QString disambiguator(const RunnerSpec& spec, const QList<const RunnerSpec*>& co
 // with no repository starts at its pin. One that names no source starts with its sourceLabel(), and a
 // local runner names its folder: "C:\Games\VIctory · pinned local".
 QString repoLine(const RunnerSpec& spec, const QString& latest = {});
-// The Source row of a runner's dialogs: "From GitHub · owner/name", "From Fluxer"; its sourceLabel()
+// The Source row of a runner's dialogs: "From GitHub · owner/name", "From Fluxer", "From Discord"; its sourceLabel()
 // when it names no source (its folder when local).
 QString sourceLine(const RunnerSpec& spec);
 // text as a link to the runner's source page when it has one (it opens in the browser, and its tooltip

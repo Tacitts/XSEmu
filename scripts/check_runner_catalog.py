@@ -13,7 +13,7 @@ schema cannot say:
     scripts/pin_runners.py) can look for a newer release of it,
   * a mirror is not the runner's own repository, and no mirror is listed twice,
   * its source says where people get it: "github" exactly when its repo is on GitHub (no forge), with
-    the label GitHub and a url on that repository; "fluxer" with the label Fluxer; and no source label
+    the label GitHub and a url on that repository; "fluxer" with the label Fluxer, "discord" with the label Discord; and no source label
     or url names XSEmu's download mirror (the R2 bucket, or any host the runner's files are downloaded
     from other than its forge): a file XSEmu hosts is named by where it was shared,
   * brokenVersions never names the pin (the launcher would refuse to run the version it installs), and
@@ -49,7 +49,7 @@ from wording_sweep import DOWNLOAD_MIRROR_HOST
 WINE_OWN_VARIABLES = {"WINEPREFIX", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "PROTONPATH", "GAMEID",
                       "XSEMU_TREE"}
 # the label a source of each kind is shown with; a website's is its own name
-SOURCE_LABELS = {"github": "GitHub", "fluxer": "Fluxer"}
+SOURCE_LABELS = {"github": "GitHub", "fluxer": "Fluxer", "discord": "Discord"}
 
 
 def as_list(value) -> list:

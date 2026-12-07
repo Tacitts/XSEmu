@@ -4,7 +4,11 @@
   "runners": [
     {
       "id": "larp",
-      "source": {"kind": "fluxer", "label": "Fluxer"},
+      "source": {
+        "kind": "fluxer",
+        "label": "Fluxer",
+        "url": "https://fluxer.com/channels/1574511353316511744/1578858650338861061"
+      },
       "name": "larp",
       "comments": [
         "larp has no public Git home. larpcity/larp (named gamingwithhomie/larp until 2026-12-07, the same GitHub repository, whose old name now redirects to it), public since 2026-12-05, is not its home: it is a community fork whose first commit imports larp's source at commit 1c2a608, and it has none of the commits these packages were built from (57b0877, 67a25de); the catalog lists it on its own as larp-community. From 2026.12.05.3, XSEmu hosts its author's own release package (the user's decision, 2026-12-05: 'just ship the zip') in its R2 bucket xsemu-runners, with larp-src.zip in the same {tag} folder: the source as received minus shaders/ (the HLSL of the replacement shaders). 2026.12.06 is the author's next package, which the user called the new official CNF build (ZOR-857); XSEmu names it by its date, as it has no version of its own. Its BUILD.txt says larp.exe was cross-built on Linux on 2026-12-05 from commit 67a25de with no uncommitted files (2026.12.05.3: 57b0877 with 177). For 2026.12.06 the launcher installs larp-win64-xsemu.zip, XSEmu's repackaging of the author's larp-win64.zip (sha256 c0ee3f14...0f37): the same files plus DLSS, Streamline and FSR (below), with XSEMU-PACKAGE.txt saying so (the Captain's ruling, ZOR-857).",
@@ -629,7 +633,11 @@
     },
     {
       "id": "larp-gimzzy",
-      "source": {"kind": "fluxer", "label": "Fluxer"},
+      "source": {
+        "kind": "discord",
+        "label": "Discord",
+        "url": "https://discord.com/channels/1576402604978741300/1578905267863822417/1579357689904103567"
+      },
       "name": "larp (GIMZZY)",
       "author": "GIMZZY",
       "comments": [

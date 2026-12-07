@@ -204,7 +204,7 @@ public:
             fg->addWidget(value, r, 1);
             return caption;
         };
-        // where it comes from ("From GitHub", "From Fluxer"), a link to its page there when it has one;
+        // where it comes from ("From GitHub", "From Fluxer", "From Discord"), a link to its page there when it has one;
         // then, filled by refresh(), its repository, the pin, and the newest release when the check knows one
         auto* source = new QWidget;
         auto* sh = new QHBoxLayout(source);
@@ -764,7 +764,7 @@ RunnersPage::RunnersPage(Services& services, QWidget* parent)
     auto* check = new Button(QStringLiteral("Check for updates"), Button::Variant::Secondary, Button::Size::Small, QStringLiteral("refresh"));
     check->setObjectName(QStringLiteral("checkRunnerUpdates"));
     check->setToolTip(QStringLiteral("Asks each installed runner's own repository, on GitHub or the forge it is on, for its newest release or commit. "
-                                     "A runner shared on Fluxer or a website gets its new versions with the runner list. Nothing is installed without a click."));
+                                     "A runner shared on Fluxer, Discord or a website gets its new versions with the runner list. Nothing is installed without a click."));
     page.header->addAction(check);
     auto* gpu = new Card(Card::Kind::Surface, Metrics::RadiusLg);
     gpu->setObjectName(QStringLiteral("detectedGpu"));

@@ -948,6 +948,8 @@ void TestRunnerCatalog::aSourceIsReadAndAnEntryWithoutOneIsFromItsRepository()
         with(releaseRunner(QStringLiteral("on-github")), QStringLiteral("source"),
              source(QStringLiteral("github"), QStringLiteral("GitHub"), QStringLiteral("https://github.com/owner/on-github/releases"))),
         shared,
+        with(releaseRunner(QStringLiteral("on-discord")), QStringLiteral("source"),
+             source(QStringLiteral("discord"), QStringLiteral("Discord"), QStringLiteral("https://discord.com/channels/1/2/3"))),
         with(releaseRunner(QStringLiteral("elsewhere")), QStringLiteral("source"),
              source(QStringLiteral("forum"), QStringLiteral("the Example forum"), QStringLiteral("https://forum.example.org/t/1"))),
         releaseRunner(QStringLiteral("older")),
@@ -959,7 +961,7 @@ void TestRunnerCatalog::aSourceIsReadAndAnEntryWithoutOneIsFromItsRepository()
     };
     const RunnerCatalog c = RunnerCatalog::parse(document(runners));
     QVERIFY2(c.usable(), qPrintable(c.error));
-    QCOMPARE(c.runners.size(), 5);
+    QCOMPARE(c.runners.size(), 6);
     QCOMPARE(c.skipped.size(), 2);
     QVERIFY2(c.skipped.at(0).contains(QStringLiteral("source.url is not an https URL")), qPrintable(c.skipped.at(0)));
     QVERIFY2(c.skipped.at(1).contains(QStringLiteral("source names no label")), qPrintable(c.skipped.at(1)));
@@ -977,14 +979,20 @@ void TestRunnerCatalog::aSourceIsReadAndAnEntryWithoutOneIsFromItsRepository()
     QCOMPARE(fluxer.fromLabel(), QStringLiteral("From Fluxer"));
     QVERIFY(fluxer.source.url.isEmpty());
 
-    const RunnerSpec& elsewhere = c.runners.at(2);
+    const RunnerSpec& discord = c.runners.at(2);
+    QCOMPARE(discord.source.kind, Kind::Discord);
+    QVERIFY(!discord.fromGitHub());
+    QCOMPARE(discord.fromLabel(), QStringLiteral("From Discord"));
+    QCOMPARE(discord.source.url, QStringLiteral("https://discord.com/channels/1/2/3"));
+
+    const RunnerSpec& elsewhere = c.runners.at(3);
     QCOMPARE(elsewhere.source.kind, Kind::Website);
     QCOMPARE(elsewhere.fromLabel(), QStringLiteral("From the Example forum"));
 
-    const RunnerSpec& older = c.runners.at(3);
+    const RunnerSpec& older = c.runners.at(4);
     QCOMPARE(older.source.kind, Kind::GitHub);
     QCOMPARE(older.source.url, QStringLiteral("https://github.com/owner/older"));
-    const RunnerSpec& olderForge = c.runners.at(4);
+    const RunnerSpec& olderForge = c.runners.at(5);
     QCOMPARE(olderForge.source.kind, Kind::Website);
     QCOMPARE(olderForge.fromLabel(), QStringLiteral("From the community mirror"));
     QCOMPARE(olderForge.source.url, QStringLiteral("https://git.gtahub.st/owner/older-forge"));
@@ -1018,10 +1026,11 @@ void TestRunnerCatalog::eachBuiltInRunnerSaysWhereItComesFromAndNeverNamesTheDow
             QVERIFY2(!text.contains(host, Qt::CaseInsensitive), qPrintable(r.id + QStringLiteral(": ") + text));
     }
     QVERIFY(anyHosted); // the catalog still downloads a runner from XSEmu's mirror
-    for (const char* id : {"larp", "larp-gimzzy"}) {
-        QVERIFY2(byId.contains(QLatin1String(id)), id);
-        QCOMPARE(byId.value(QLatin1String(id))->source.kind, Kind::Fluxer);
-    }
+    QVERIFY(byId.contains(QStringLiteral("larp")) && byId.contains(QStringLiteral("larp-gimzzy")));
+    QCOMPARE(byId.value(QStringLiteral("larp"))->source.kind, Kind::Fluxer);
+    QVERIFY(byId.value(QStringLiteral("larp"))->source.url.startsWith(QLatin1String("https://fluxer.com/channels/")));
+    QCOMPARE(byId.value(QStringLiteral("larp-gimzzy"))->source.kind, Kind::Discord);
+    QVERIFY(byId.value(QStringLiteral("larp-gimzzy"))->source.url.startsWith(QLatin1String("https://discord.com/channels/")));
     QVERIFY(byId.contains(QStringLiteral("larp-community")));
     QCOMPARE(byId.value(QStringLiteral("larp-community"))->source.url, QStringLiteral("https://github.com/larpcity/larp"));
     QVERIFY(byId.contains(QStringLiteral("darner")));

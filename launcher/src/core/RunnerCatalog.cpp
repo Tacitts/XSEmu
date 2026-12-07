@@ -363,10 +363,11 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
         // a kind this launcher does not know yet is a website: its label still says where it is from
         Reader src(r.object("source"), QStringLiteral("source."));
         const QString kind = src.str("kind");
-        s.source.kind = kind == QLatin1String("github") ? RunnerSpec::Source::Kind::GitHub
-                        : kind == QLatin1String("fluxer") ? RunnerSpec::Source::Kind::Fluxer
-                        : kind.isEmpty()                  ? RunnerSpec::Source::Kind::None
-                                                          : RunnerSpec::Source::Kind::Website;
+        s.source.kind = kind == QLatin1String("github")    ? RunnerSpec::Source::Kind::GitHub
+                        : kind == QLatin1String("fluxer")  ? RunnerSpec::Source::Kind::Fluxer
+                        : kind == QLatin1String("discord") ? RunnerSpec::Source::Kind::Discord
+                        : kind.isEmpty()                   ? RunnerSpec::Source::Kind::None
+                                                           : RunnerSpec::Source::Kind::Website;
         s.source.label = src.str("label");
         s.source.url = src.str("url");
         if (!s.source.url.isEmpty() && !isHttps(s.source.url))

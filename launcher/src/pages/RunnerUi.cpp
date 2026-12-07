@@ -492,7 +492,7 @@ void openVersionPicker(QWidget* window, Services& s, const QString& runnerId)
 {
     const RunnerSpec* found = s.runners.spec(runnerId);
     // a custom runner stays at the commit it was imported at, and one shared with no repository (on
-    // Fluxer, a website) has no forge to list versions: its pin moves with the runner list
+    // Fluxer, Discord, a website) has no forge to list versions: its pin moves with the runner list
     if (!found || found->shipsWithLauncher() || found->custom || !RunnerUpdate::canAsk(*found))
         return;
     const RunnerSpec spec = *found;

@@ -1303,7 +1303,7 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             });
         }
         if (st == QLatin1String("runners-sandbar") || st == QLatin1String("runners-larp-gimzzy")) {
-            // the card's own switches, scrolled to the top: a runner from GitHub, and one shared on Fluxer
+            // the card's own switches, scrolled to the top: a runner from GitHub, and one shared on Discord
             const QString id = st.mid(QStringLiteral("runners-").size());
             QTimer::singleShot(350, &w, [&w, id] {
                 QWidget* card = w.findChild<QWidget*>(QStringLiteral("runner-") + id);

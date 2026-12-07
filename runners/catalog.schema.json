@@ -48,14 +48,14 @@
           "description": "Where people get the runner from, which the launcher shows as \"From <label>\" with a link to url. Where XSEmu's own download mirror hosts a copy of a file shared elsewhere, this names where it was shared, never the mirror. Launchers older than this field ignore it.",
           "properties": {
             "kind": {
-              "enum": ["github", "fluxer", "website"],
-              "description": "github: its repo on GitHub, which the launcher's update check asks (a repo with no forge is always github). fluxer: its author shares it in a Fluxer community. website: any other site, such as a Gitea or Forgejo forge."
+              "enum": ["github", "fluxer", "discord", "website"],
+              "description": "github: its repo on GitHub, which the launcher's update check asks (a repo with no forge is always github). fluxer: its author shares it in a Fluxer community. discord: its author shares it on a Discord server. website: any other site, such as a Gitea or Forgejo forge."
             },
-            "label": {"type": "string", "minLength": 1, "description": "The place as people read it after \"From\": GitHub, Fluxer, or the site's name."},
+            "label": {"type": "string", "minLength": 1, "description": "The place as people read it after \"From\": GitHub, Fluxer, Discord, or the site's name."},
             "url": {
               "type": "string",
               "pattern": "^https://[^\\s]+$",
-              "description": "A public page there: the repository or its releases, the Fluxer community, channel or post, or the site's page for it. Absent when none is known: the launcher then names the place without a link."
+              "description": "A public page there: the repository or its releases, the Fluxer or Discord server, channel or post, or the site's page for it. Absent when none is known: the launcher then names the place without a link."
             }
           }
         },

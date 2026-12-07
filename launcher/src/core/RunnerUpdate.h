@@ -66,7 +66,7 @@ public:
     // never offer a downgrade.
     static bool isNewerTag(const QString& candidate, const QString& installed);
     // True when the spec has a repository on a forge to ask for its releases or commits. A runner
-    // shared on Fluxer or a website has none: its pins move with the runner list.
+    // shared on Fluxer, Discord or a website has none: its pins move with the runner list.
     static bool canAsk(const RunnerSpec& spec);
 
     QString cachePath() const;

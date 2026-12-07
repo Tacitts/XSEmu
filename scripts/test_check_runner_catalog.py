@@ -164,7 +164,7 @@ class Check(unittest.TestCase):
 
     def test_every_runner_says_where_it_comes_from(self):
         self.assertRefused(edited(lambda c: runner(c, "sandbar").pop("source")), "sandbar", "'source' is a required property")
-        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(kind="discord")), "sandbar", "source/kind")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(kind="forum")), "sandbar", "source/kind")
         self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(url="http://github.com/SandBar-developer/VIctory-SandBar")),
                            "sandbar", "source/url")
         self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].pop("label")), "sandbar", "'label' is a required property")
@@ -179,6 +179,9 @@ class Check(unittest.TestCase):
                            "darner", "only a runner whose repo is on GitHub")
         self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(label="Github")), "sandbar", "'GitHub'")
         self.assertRefused(edited(lambda c: runner(c, "larp")["source"].update(label="the larp server")), "larp", "'Fluxer'")
+        self.assertRefused(edited(lambda c: runner(c, "larp-gimzzy")["source"].update(label="GIMZZY's server")), "larp-gimzzy", "'Discord'")
+        self.assertRefused(edited(lambda c: runner(c, "larp-gimzzy").update(source={"kind": "github", "label": "GitHub"})),
+                           "larp-gimzzy", "only a runner whose repo is on GitHub")
         self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(url="https://github.com/someone/else")),
                            "sandbar", "not a page of its repository")
         self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(url="https://github.com/SandBar-developer/VIctory-SandBarX")),

@@ -196,17 +196,17 @@ How the launcher gets it (`src/core/RunnerCatalog.cpp`):
   sets it, and it must be https too, or plain http to this PC.
 
 **Source.** `source` says where people get a runner, and the launcher shows it as "From GitHub",
-"From Fluxer" or "From <site>" on the runner's card and in its install and version dialogs, as a
+"From Fluxer", "From Discord" or "From <site>" on the runner's card and in its install and version dialogs, as a
 link to `url` when the entry has one. `kind` is `github` (its `repo` is on GitHub, and `url` is that
-repository or a page of it), `fluxer` (its author shares it in a Fluxer community: `url`, when known,
-is the community, channel or post) or `website` (any other site, such as a Gitea or Forgejo forge);
-`label` is the place as people read it after "From" (`GitHub`, `Fluxer`, or the site's name). A file
+repository or a page of it), `fluxer` or `discord` (its author shares it on a Fluxer or Discord server: `url`, when known,
+is the server, channel or post) or `website` (any other site, such as a Gitea or Forgejo forge);
+`label` is the place as people read it after "From" (`GitHub`, `Fluxer`, `Discord`, or the site's name). A file
 XSEmu's own download mirror keeps a copy of (an `assetUrl` on the R2 bucket) is named by where it was
 shared, never by the mirror, and no text the launcher shows names the mirror's host
 (`scripts/wording_sweep.py` and `scripts/check_runner_catalog.py` refuse it). Leave `url` out when the
 page is not known. The update check and the **Versions...** list ask a runner's repository and say
 so in its forge's name ("Asked GitHub"), so only a runner with a repository gets them; a runner shared
-on Fluxer or a website gets its new versions with the runner list. An entry without `source` (an older list) is from its
+on Fluxer, Discord or a website gets its new versions with the runner list. An entry without `source` (an older list) is from its
 repository.
 
 **Mirrors.** A runner's `mirrors` lists other homes of the same repository, in the order they are
