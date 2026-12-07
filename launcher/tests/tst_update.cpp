@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QProcess>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -754,10 +755,75 @@ private slots:
         QCOMPARE(bytesOf(mine.fileName()), QByteArray("the player's"));
         QStringList left = QDir(f.appDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
         left.sort();
-        QCOMPARE(left, (QStringList{QStringLiteral("XSEmu.AppImage"), QStringLiteral("core"), QStringLiteral("update")}));
+        QCOMPARE(left, (QStringList{QStringLiteral(".XSEmu.AppImage.xsemu-update"), QStringLiteral("XSEmu.AppImage"), QStringLiteral("core"), QStringLiteral("update")}));
         QVERIFY(updater.started);
         QCOMPARE(updater.arguments.value(0), QStringLiteral("-c"));
-        QCOMPARE(updater.arguments.mid(3), (QStringList{QString::number(QCoreApplication::applicationPid()), QDir::cleanPath(appImage)}));
+        const QString previous = updater.arguments.value(5);
+        QCOMPARE(updater.arguments.mid(3, 2), (QStringList{QString::number(QCoreApplication::applicationPid()), QDir::cleanPath(appImage)}));
+        QCOMPARE(bytesOf(previous), QByteArray("the old AppImage")); // kept until the new one has started
+        QVERIFY(QFileInfo(previous).absolutePath() != QDir::cleanPath(f.appDir));
+
+        // the restart script itself: a new AppImage that cannot be started is replaced by the previous one
+        QFile broken(appImage);
+        QVERIFY(broken.open(QIODevice::WriteOnly));
+        broken.write("not a program");
+        broken.close();
+        QFile::setPermissions(appImage, QFile::ReadOwner | QFile::WriteOwner);
+        QFile::setPermissions(previous, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QFile script(previous);
+        QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        script.write("#!/bin/sh\necho previous started\n");
+        script.close();
+        QProcess sh;
+        QStringList args = updater.arguments;
+        args[3] = QStringLiteral("999999999"); // no such process: no waiting
+        sh.start(QStringLiteral("/bin/sh"), args);
+        QVERIFY(sh.waitForFinished(10000));
+        QCOMPARE(sh.exitCode(), 0);
+        QVERIFY(sh.readAllStandardOutput().contains("previous started"));
+        QVERIFY(!QFileInfo::exists(previous));
+        QCOMPARE(bytesOf(appImage), QByteArray("#!/bin/sh\necho previous started\n"));
+    }
+
+    // Windows-only releases (their Linux build failed) never use up the manifests an AppImage reads: five
+    // newer ones do not hide an older release that has an AppImage.
+    void anAppImageLooksPastWindowsOnlyReleases()
+    {
+        Fixture f;
+        const QVersionNumber installed = qMax(QVersionNumber(0, 1, 0), QVersionNumber::fromString(QStringLiteral(XSEMU_VERSION)));
+        const auto version = [&installed](int step) {
+            return QStringLiteral("%1.%2.%3").arg(installed.majorVersion()).arg(installed.minorVersion()).arg(installed.microVersion() + step);
+        };
+        QJsonArray list;
+        QHash<QString, QByteArray> bodies;
+        for (int step = 1; step <= 6; ++step) {
+            const QString tag = QStringLiteral("v") + version(step);
+            QStringList assets{kLauncherAsset, QStringLiteral("xsemu-manifest.json")};
+            QJsonObject manifest = manifestJson(tag, partJson(version(step), kLauncherAsset, QString(64, QLatin1Char('a')), 10));
+            if (step == 1) {
+                assets << kAppImageAsset;
+                manifest.insert(QString::fromLatin1(UpdateService::kLinuxEntry), partJson(version(step), kAppImageAsset, QString(64, QLatin1Char('b')), 10));
+            }
+            const QJsonObject release = releaseJson(tag, false, assets);
+            list.append(release);
+            bodies.insert(releaseAssetUrl(release, QStringLiteral("xsemu-manifest.json")), QJsonDocument(manifest).toJson());
+        }
+        bodies.insert(QString::fromLatin1(UpdateService::kApiReleases), QJsonDocument(list).toJson());
+        AppSettings settings(f.appSettingsIni);
+        ProcessGate gate;
+        UpdateService updates(settings, gate);
+        updates.setReleasedBuild(true);
+        updates.setAppImage(QDir(f.appDir).filePath(QStringLiteral("XSEmu.AppImage")));
+        updates.setTransport([&bodies](const QUrl& url, QString* error, int) {
+            if (!bodies.contains(url.toString()))
+                *error = QStringLiteral("no fixture for %1").arg(url.toString());
+            return bodies.value(url.toString());
+        }, {});
+        updates.check(true);
+        QVERIFY(waitFor([&] { return !updates.status().busy(); }));
+        QVERIFY(updates.status().updateAvailable());
+        QCOMPARE(updates.status().release.launcher.asset, kAppImageAsset);
+        QCOMPARE(updates.status().release.launcher.version, version(1));
     }
 
     // A release without a Linux entry offers an AppImage nothing, and the Windows zip is never taken.

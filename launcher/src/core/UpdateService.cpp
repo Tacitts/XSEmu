@@ -26,7 +26,9 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
+#include <system_error>
 
 namespace {
 
@@ -205,8 +207,10 @@ UpdateService::UpdateService(AppSettings& settings, ProcessGate& gate, QObject* 
 {
     setAppDir(Paths::appDir());
 #ifdef Q_OS_LINUX
-    if (const QString appImage = qEnvironmentVariable("APPIMAGE"); !appImage.isEmpty())
+    if (const QString appImage = qEnvironmentVariable("APPIMAGE"); !appImage.isEmpty()) {
         setAppImage(appImage);
+        removeTree(stagingDir()); // this launcher started, so the previous one an update kept is done with
+    }
 #endif
     m_fetch = [version = launcherVersion()](const QUrl& url, QString* error, int timeoutMs) {
         return fetchDefault(url, userAgentFor(version), timeoutMs, error);
@@ -397,6 +401,15 @@ void UpdateService::runCheck(const CheckInputs& in)
             continue;
         if (releaseAssetUrl(release, QString::fromLatin1(kManifestAsset)).isEmpty())
             continue;
+        // an AppImage asks only releases that have one (a release goes out without it when its Linux
+        // build fails), so Windows-only ones never use up the manifests it reads
+        if (in.entry == QLatin1String(kLinuxEntry)) {
+            const QJsonArray assets = release.value(QLatin1String("assets")).toArray();
+            if (std::none_of(assets.cbegin(), assets.cend(), [](const QJsonValue& a) {
+                    return a.toObject().value(QLatin1String("name")).toString().endsWith(QLatin1String(".AppImage"));
+                }))
+                continue;
+        }
         QString tag = release.value(QLatin1String("tag_name")).toString().trimmed();
         if (tag.startsWith(QLatin1Char('v')))
             tag = tag.mid(1);
@@ -628,18 +641,30 @@ void UpdateService::replaceAppImage(const QString& asset, const ReleasePart& rel
     };
     QFile::setPermissions(asset, QFile::permissions(asset) | QFile::ReadOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::ExeGroup
                                      | QFile::ReadOther | QFile::ExeOther);
+    // the previous AppImage stays, as a second name for the same file, until the new one has started
+    // (the new launcher clears the staging folder when it starts, UpdateService's constructor)
+    const QString previous = join(stagingDir(), QStringLiteral("previous.AppImage"));
+    QFile::remove(previous);
+    std::error_code linkError;
+    std::filesystem::create_hard_link(std::filesystem::path(m_appImage.toStdWString()), std::filesystem::path(previous.toStdWString()), linkError);
+    if (linkError) {
+        fail(QStringLiteral("Could not keep a copy of %1 to fall back on: %2; nothing was replaced.").arg(m_appImage, QString::fromStdString(linkError.message())));
+        return;
+    }
     // over the running AppImage in one step: the running launcher keeps the old file open until it quits
     if (std::rename(QFile::encodeName(asset).constData(), QFile::encodeName(m_appImage).constData()) != 0) {
         fail(QStringLiteral("Could not put %1 in place of %2: %3.").arg(releasePart.asset, m_appImage, QString::fromLocal8Bit(std::strerror(errno))));
         return;
     }
-    removeTree(stagingDir());
-    // the new launcher starts once this one has quit, without the old AppImage's runtime variables
+    // the new launcher starts once this one has quit, without the old AppImage's runtime variables; when
+    // it cannot be started at all (126, 127), the previous one goes back in place and starts instead
     const QStringList args = {QStringLiteral("-c"),
-                              QStringLiteral("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; unset APPDIR APPIMAGE ARGV0 OWD; exec \"$2\""),
-                              QStringLiteral("xsemu-launcher-update"), QString::number(QCoreApplication::applicationPid()), m_appImage};
+                              QStringLiteral("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; unset APPDIR APPIMAGE ARGV0 OWD; "
+                                             "\"$2\"; code=$?; if [ $code -eq 126 ] || [ $code -eq 127 ]; then mv -f \"$3\" \"$2\" && exec \"$2\"; fi; exit $code"),
+                              QStringLiteral("xsemu-launcher-update"), QString::number(QCoreApplication::applicationPid()), m_appImage, previous};
     if (!(m_startUpdater ? m_startUpdater(args) : QProcess::startDetached(QStringLiteral("/bin/sh"), args))) {
-        fail(QStringLiteral("XSEmu Launcher %1 is in place, but it could not be started. Start it again.").arg(releasePart.version));
+        std::rename(QFile::encodeName(previous).constData(), QFile::encodeName(m_appImage).constData());
+        fail(QStringLiteral("Could not start the updater; XSEmu Launcher %1 was put back.").arg(launcherVersion()));
         return;
     }
     restarting();

@@ -125,7 +125,8 @@ kills every process in the tree, wineserver included. The running-emulator scan 
 
 ## Release and updates
 
-Each release has `XSEmuLauncher-linux-x86_64.AppImage` beside the Windows zip, built on Ubuntu 22.04
+A release has `XSEmuLauncher-linux-x86_64.AppImage` beside the Windows zip when its Linux build
+succeeds (a release goes out without it otherwise), built on Ubuntu 22.04
 with Qt 6.8 (`scripts/build-linux-appimage.sh`, run by `.github/workflows/release.yml`'s `linux`
 job, which also checks it starts under Xvfb). Its manifest entry is `launcherLinux`. The AppImage
 updates itself the way launcher/README.md says; a launcher built from source does not. The

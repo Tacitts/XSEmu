@@ -180,6 +180,11 @@ jobs:
             Write-Host "the release $tag exists: replacing its assets and notes"
             gh release upload $tag @assets --clobber --repo $env:GITHUB_REPOSITORY
             if ($LASTEXITCODE -ne 0) { throw 'uploading the assets failed' }
+            # an AppImage from an earlier run that this run's manifest does not name is taken off
+            if (-not (Test-Path 'out\XSEmuLauncher-linux-x86_64.AppImage')) {
+              $old = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name' | Where-Object { $_ -eq 'XSEmuLauncher-linux-x86_64.AppImage' }
+              if ($old) { gh release delete-asset $tag 'XSEmuLauncher-linux-x86_64.AppImage' --yes --repo $env:GITHUB_REPOSITORY }
+            }
             gh release edit $tag --notes-file out\notes.md @flags
           } else {
             gh release create $tag @assets --title "XSEmu $env:VERSION" --notes-file out\notes.md --verify-tag @flags
