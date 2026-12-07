@@ -216,6 +216,26 @@ class Check(unittest.TestCase):
             runner(c, "larp")["linux"]["wine"]["winetricks"] = ["d3dcompiler_47; rm"]
         self.assertRefused(edited(bad_verb), "larp", "linux/wine/winetricks")
 
+        def no_source(c):
+            del runner(c, "larp-community")["repo"]
+        self.assertRefused(edited(no_source), "larp-community", "no repo or assetUrl")
+
+        def escaping_executable(c):
+            runner(c, "larp-community")["linux"]["executable"] = "../larp.exe"
+        self.assertRefused(edited(escaping_executable), "larp-community", "outside the install")
+
+        def escaping_prefix_file(c):
+            runner(c, "larp-community")["linux"]["wine"]["prefixFiles"][0]["to"] = "../outside.dll"
+        self.assertRefused(edited(escaping_prefix_file), "larp-community", "not under the prefix's drive_c")
+
+        def own_variable(c):
+            runner(c, "larp-community")["linux"]["wine"]["environment"] = ["WINEPREFIX=/tmp/elsewhere"]
+        self.assertRefused(edited(own_variable), "larp-community", "sets WINEPREFIX")
+
+        def setup_not_a_list(c):
+            runner(c, "larp-community")["setup"] = None
+        self.assertRefused(edited(setup_not_a_list), "larp-community", "setup")
+
     def test_a_file_that_is_not_json_is_named(self):
         code, out = run("{")
         self.assertEqual(code, 1)

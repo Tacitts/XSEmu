@@ -274,6 +274,9 @@ void readLinux(Reader& r, RunnerSpec* s)
         x.fail(QStringLiteral("linux names releaseTag, assetName and assetSha256 together, or none of them"));
     if (pinned == 3 && s->install != RunnerSpec::Install::ReleaseAsset)
         x.fail(QStringLiteral("linux pins a release asset for a runner that is not installed from one"));
+    if (pinned == 3 && l.assetUrl.isEmpty() && s->repo.isEmpty()
+        && std::none_of(s->mirrors.cbegin(), s->mirrors.cend(), [](const RunnerSpec::Mirror& m) { return !m.repo.isEmpty(); }))
+        x.fail(QStringLiteral("linux pins an asset with no repo or assetUrl to download it from"));
     if (!l.assetUrl.isEmpty() && pinned == 0)
         x.failField(QStringLiteral("assetUrl"), QStringLiteral("is set without a Linux pin"));
     l.executable = x.str("executable");
@@ -321,6 +324,15 @@ void readLinux(Reader& r, RunnerSpec* s)
         l.environment = w.environment("environment");
         l.nvidiaEnvironment = w.environment("nvidiaEnvironment");
         l.amdEnvironment = w.environment("amdEnvironment");
+        static const QStringList own{QStringLiteral("WINEPREFIX"), QStringLiteral("STEAM_COMPAT_DATA_PATH"), QStringLiteral("STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+                                     QStringLiteral("PROTONPATH"), QStringLiteral("GAMEID"), QStringLiteral("XSEMU_TREE")};
+        for (const auto& [field, entries] : {std::pair{"environment", &l.environment}, std::pair{"nvidiaEnvironment", &l.nvidiaEnvironment},
+                                             std::pair{"amdEnvironment", &l.amdEnvironment}}) {
+            for (const auto& entry : std::as_const(*entries)) {
+                if (own.contains(entry.first))
+                    w.failField(QLatin1String(field), QStringLiteral("sets %1, which the launcher sets for the runner's prefix").arg(entry.first));
+            }
+        }
         l.skipSetup = w.list("skipSetup");
         for (const QString& key : std::as_const(l.skipSetup)) {
             if (std::none_of(s->setup.cbegin(), s->setup.cend(), [&key](const RunnerSpec::SetupStep& st) { return st.key == key; }))

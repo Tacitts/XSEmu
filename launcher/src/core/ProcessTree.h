@@ -21,6 +21,10 @@ public:
     // Kill every process in the tree at once.
     void killTree();
 
+    // Ask the tree to end: SIGTERM to every process in it, so the children of a shell that dies on it
+    // (a Wine prefix's first setup: winetricks, curl) end too; on Windows terminate(), as before.
+    void terminateTree();
+
     // Private memory held by the tree's processes (Windows: sum of PrivateUsage over the job's
     // processes; Linux: RssAnon + VmSwap over the process group). -1 when it cannot be measured.
     qint64 heldBytes() const;

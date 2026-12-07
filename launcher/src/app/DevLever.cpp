@@ -754,6 +754,26 @@ bool DevLever::prepare(const Options& o, QString* error)
     // gate line they show there (the host here is Linux, where the line is never needed)
     if (o.state == QLatin1String("runners-victory-lite"))
         qputenv("XSEMU_WINDOWS_BUILD", "19045");
+#ifdef Q_OS_LINUX
+    // the Linux section reads this PC's Steam folders and PATH: a fixture home with two Proton builds,
+    // umu-run and winetricks stands in for them
+    if (o.state == QLatin1String("settings-linux")) {
+        const QString home = root(QStringLiteral("home"));
+        for (const QString& tool : {QStringLiteral("/.local/share/Steam/compatibilitytools.d/GE-Proton11-17/proton"),
+                                    QStringLiteral("/.local/share/Steam/steamapps/common/Proton - Experimental/proton"), QStringLiteral("/bin/umu-run"),
+                                    QStringLiteral("/bin/winetricks")}) {
+            QDir().mkpath(QFileInfo(home + tool).absolutePath());
+            QFile f(home + tool);
+            if (f.open(QIODevice::WriteOnly))
+                f.write("#!/bin/sh\n");
+            f.close();
+            f.setPermissions(f.permissions() | QFile::ExeOwner | QFile::ExeUser);
+        }
+        qputenv("HOME", home.toUtf8());
+        qputenv("XDG_DATA_HOME", (home + QStringLiteral("/.local/share")).toUtf8());
+        qputenv("PATH", (home + QStringLiteral("/bin")).toUtf8());
+    }
+#endif
     // a saved runner list with one entry the launcher leaves out (a download over plain http): the
     // Runners page names it under the list's line
     if (o.state == QLatin1String("runners-catalog-skipped")) {
