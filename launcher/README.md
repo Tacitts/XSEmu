@@ -149,7 +149,12 @@ A release is packaged by `scripts/package_release.py` from `.github/workflows/re
 | Asset | What it is |
 | --- | --- |
 | `XSEmuLauncher-windows.zip` | `XSEmuLauncher/bin/`: the launcher and Qt |
-| `xsemu-manifest.json` | schema 1: the tag, and the launcher's version, asset, size and SHA-256 |
+| `XSEmuLauncher-linux-x86_64.AppImage` | the Linux launcher and its Qt, built by the workflow's `linux` job with `scripts/build-linux-appimage.sh`; a release goes out without it when that job fails |
+| `xsemu-manifest.json` | schema 1: the tag, the launcher's version, asset, size and SHA-256 (`launcher`), and the same for the AppImage (`launcherLinux`) |
+
+A launcher started from the AppImage (its runtime sets `APPIMAGE`) updates from `launcherLinux`: the
+new AppImage is checked against its SHA-256, renamed over the running one, and started once the old
+launcher has quit. Built from source on Linux, it does not update itself.
 
 ## The runner catalog
 

@@ -174,6 +174,7 @@ QString nextReleaseVersion()
 
 const QString kLauncherAsset = QStringLiteral("XSEmuLauncher-windows.zip");
 const QString kLauncherProgram = QStringLiteral("XSEmuLauncher/bin/XSEmuLauncher.exe");
+const QString kAppImageAsset = QStringLiteral("XSEmuLauncher-linux-x86_64.AppImage");
 
 // Progress of the run, in milliseconds: a test starting or waitFor still waiting moves it, and the
 // watchdog at the end of this file gives up only when it stops moving.
@@ -239,6 +240,7 @@ public:
         QList<QPair<QString, QByteArray>> entries; // the launcher archive; empty: a launcher program
         QString shaOverride;                       // the manifest names this hash instead
         bool legacyCoreEntry = false;              // the manifest also has a "core" entry
+        QByteArray appImage;                       // the release also has a Linux AppImage with these bytes
     };
 
     explicit Fake(Fixture& f) : Fake(f, Options()) {}
@@ -259,10 +261,22 @@ public:
         QStringList assets{kLauncherAsset, manifestAsset};
         if (options.legacyCoreEntry)
             assets << coreAsset;
+        if (!options.appImage.isEmpty())
+            assets << kAppImageAsset;
         const QJsonObject release = releaseJson(tag, true, assets);
-        const QJsonObject manifest = manifestJson(
+        QJsonObject manifest = manifestJson(
             tag, partJson(version, kLauncherAsset, launcherSha, launcherBytes.size()),
             options.legacyCoreEntry ? partJson(version, coreAsset, QString(64, QLatin1Char('b')), 20) : QJsonObject{});
+        if (!options.appImage.isEmpty()) {
+            const QString appImage = QDir(m_dir).filePath(kAppImageAsset);
+            QFile out(appImage);
+            if (out.open(QIODevice::WriteOnly))
+                out.write(options.appImage);
+            out.close();
+            manifest.insert(QString::fromLatin1(UpdateService::kLinuxEntry),
+                            partJson(version, kAppImageAsset, shaOf(options.appImage), options.appImage.size()));
+            downloads.insert(releaseAssetUrl(release, kAppImageAsset), appImage);
+        }
 
         bodies.insert(QString::fromLatin1(UpdateService::kApiReleases), QJsonDocument(QJsonArray{release}).toJson());
         bodies.insert(releaseAssetUrl(release, manifestAsset), QJsonDocument(manifest).toJson());
@@ -688,6 +702,66 @@ private slots:
         QCOMPARE(updates.status().state, UpdateService::State::Failed);
         QVERIFY2(updates.status().error.contains(QStringLiteral("XSEmuLauncher.exe")), qPrintable(updates.status().error));
         QVERIFY(!updater.started);
+    }
+
+    // Linux (docs/launcher-linux.md): a launcher running as the release's AppImage takes the manifest's
+    // Linux entry, puts the new AppImage over its own file, executable, and starts it once it has quit.
+    void anAppImageReplacesItself()
+    {
+        Fixture f;
+        Fake::Options options;
+        options.appImage = QByteArray("the new AppImage");
+        Fake fake(f, options);
+        const QString appImage = QDir(f.appDir).filePath(QStringLiteral("XSEmu.AppImage"));
+        QDir().mkpath(f.appDir);
+        QFile old(appImage);
+        QVERIFY(old.open(QIODevice::WriteOnly));
+        old.write("the old AppImage");
+        old.close();
+
+        AppSettings settings(f.appSettingsIni);
+        settings.setPrereleaseUpdates(true);
+        ProcessGate gate;
+        UpdateService updates(settings, gate);
+        updates.setReleasedBuild(true);
+        updates.setAppImage(appImage);
+        QCOMPARE(updates.appDir(), QDir::cleanPath(f.appDir));
+        fake.attach(updates);
+        Updater updater;
+        updater.attach(updates);
+        bool ready = false;
+        connect(&updates, &UpdateService::launcherUpdateReady, this, [&ready] { ready = true; });
+        updates.check(true);
+        QVERIFY(waitFor([&] { return !updates.status().busy(); }));
+        QCOMPARE(updates.status().state, UpdateService::State::Available);
+        QCOMPARE(updates.status().release.launcher.asset, kAppImageAsset);
+        updates.install();
+        QVERIFY(waitFor([&] { return ready || updates.status().state == UpdateService::State::Failed; }));
+        QCOMPARE(updates.status().error, QString());
+        QVERIFY(ready);
+        QVERIFY(gate.isFree());
+        QCOMPARE(bytesOf(appImage), QByteArray("the new AppImage"));
+        QVERIFY(QFileInfo(appImage).isExecutable());
+        QVERIFY(updater.started);
+        QCOMPARE(updater.arguments.value(0), QStringLiteral("-c"));
+        QCOMPARE(updater.arguments.mid(3), (QStringList{QString::number(QCoreApplication::applicationPid()), QDir::cleanPath(appImage)}));
+    }
+
+    // A release without a Linux entry offers an AppImage nothing, and the Windows zip is never taken.
+    void anAppImageIgnoresAReleaseWithoutALinuxEntry()
+    {
+        Fixture f;
+        Fake fake(f);
+        AppSettings settings(f.appSettingsIni);
+        settings.setPrereleaseUpdates(true);
+        ProcessGate gate;
+        UpdateService updates(settings, gate);
+        updates.setReleasedBuild(true);
+        updates.setAppImage(QDir(f.appDir).filePath(QStringLiteral("XSEmu.AppImage")));
+        fake.attach(updates);
+        updates.check(true);
+        QVERIFY(waitFor([&] { return !updates.status().busy(); }));
+        QVERIFY(!updates.status().updateAvailable());
     }
 
     void aRunningGameBlocksInstalling()

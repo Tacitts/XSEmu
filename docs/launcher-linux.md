@@ -120,11 +120,19 @@ the game window to close, waits the runner's grace time, then kills every proces
 wineserver included. The running-emulator scan reads a Wine process's Windows-style `argv[0]`
 (`Z:\...\name.exe`) by its last path part.
 
+## Release and updates
+
+Each release has `XSEmuLauncher-linux-x86_64.AppImage` beside the Windows zip, built on Ubuntu 22.04
+with Qt 6.8 (`scripts/build-linux-appimage.sh`, run by `.github/workflows/release.yml`'s `linux`
+job, which also checks it starts under Xvfb). Its manifest entry is `launcherLinux`. The AppImage
+updates itself the way launcher/README.md says; a launcher built from source does not. The
+launcher's data lives in `~/.local/share/XSEmu/XSEmuLauncher` (Qt's app data folder), not beside the
+AppImage.
+
 ## Not in this version
 
 - The game opens in a window of its own with the launcher's game bar; it is not embedded in the
   launcher's window, and there is no Steam Deck Game Mode (gamescope) support.
-- No Linux release package yet: build from source (launcher/README.md).
 
 ## Sources
 

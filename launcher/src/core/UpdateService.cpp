@@ -23,6 +23,9 @@
 #include <QThread>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 
 namespace {
@@ -201,6 +204,10 @@ UpdateService::UpdateService(AppSettings& settings, ProcessGate& gate, QObject* 
     , m_gate(gate)
 {
     setAppDir(Paths::appDir());
+#ifdef Q_OS_LINUX
+    if (const QString appImage = qEnvironmentVariable("APPIMAGE"); !appImage.isEmpty())
+        setAppImage(appImage);
+#endif
     m_fetch = [version = launcherVersion()](const QUrl& url, QString* error, int timeoutMs) {
         return fetchDefault(url, userAgentFor(version), timeoutMs, error);
     };
@@ -223,6 +230,12 @@ UpdateService::~UpdateService()
 void UpdateService::setAppDir(const QString& appDir)
 {
     m_appDir = QDir::cleanPath(appDir);
+}
+
+void UpdateService::setAppImage(const QString& path)
+{
+    m_appImage = QDir::cleanPath(path);
+    setAppDir(QFileInfo(m_appImage).absolutePath());
 }
 
 void UpdateService::setTransport(Fetch fetch, Download download)
@@ -281,8 +294,8 @@ bool UpdateService::canInstall(QString* why) const
     if (!m_status.launcherUpdate)
         return no(QStringLiteral("XSEmu Launcher is up to date."));
 #ifndef Q_OS_WIN
-    if (!m_startUpdater)
-        return no(QStringLiteral("The launcher replaces itself on Windows only. On this system, build it from source."));
+    if (!m_startUpdater && m_appImage.isEmpty())
+        return no(QStringLiteral("The launcher replaces itself on Windows, and on Linux when it runs as the release's AppImage. Built from source, it is updated by building it again."));
 #endif
     if (!QFileInfo(m_appDir).isWritable())
         return no(QStringLiteral("The launcher's folder is read-only, so it cannot replace itself."));
@@ -349,7 +362,8 @@ void UpdateService::check(bool manual)
     setState(State::Checking, QStringLiteral("Checking for updates..."));
 
     // Everything the worker needs, read here: QSettings is not shared with another thread.
-    auto inputs = std::make_shared<CheckInputs>(CheckInputs{launcherVersion(), m_settings.prereleaseUpdates()});
+    auto inputs = std::make_shared<CheckInputs>(CheckInputs{launcherVersion(), m_settings.prereleaseUpdates(),
+                                                              m_appImage.isEmpty() ? QStringLiteral("launcher") : QString::fromLatin1(kLinuxEntry)});
     startWorker([this, inputs] { runCheck(*inputs); });
 }
 
@@ -414,7 +428,7 @@ void UpdateService::runCheck(const CheckInputs& in)
         if (!parseWhy.isEmpty())
             continue;
         QString releaseWhy;
-        const ReleaseInfo info = parseRelease(release, manifest, &releaseWhy);
+        const ReleaseInfo info = parseRelease(release, manifest, &releaseWhy, in.entry);
         if (!info.hasParts()) {
             why = releaseWhy;
             unreadable = true;
@@ -545,6 +559,10 @@ void UpdateService::runInstall(const ReleasePart& releasePart)
         fail(QStringLiteral("%1 does not have the SHA-256 its release says.").arg(releasePart.asset));
         return;
     }
+    if (!m_appImage.isEmpty()) {
+        replaceAppImage(asset, releasePart);
+        return;
+    }
     const QString unpacked = join(updateDir, QStringLiteral("launcher"));
     post([this, name = releasePart.asset] {
         m_status.message = QStringLiteral("Unpacking %1...").arg(name);
@@ -578,6 +596,11 @@ void UpdateService::runInstall(const ReleasePart& releasePart)
         fail(QStringLiteral("Could not start the updater."));
         return;
     }
+    restarting();
+}
+
+void UpdateService::restarting()
+{
     post([this] {
         releaseGate();
         m_status.state = State::Applying;
@@ -587,6 +610,29 @@ void UpdateService::runInstall(const ReleasePart& releasePart)
         emit changed();
         emit launcherUpdateReady();
     });
+}
+
+void UpdateService::replaceAppImage(const QString& asset, const ReleasePart& releasePart)
+{
+    const auto fail = [this](const QString& why) {
+        post([this, why] { finishFailed(why); });
+    };
+    QFile::setPermissions(asset, QFile::permissions(asset) | QFile::ReadOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::ExeGroup
+                                     | QFile::ReadOther | QFile::ExeOther);
+    // over the running AppImage in one step: the running launcher keeps the old file open until it quits
+    if (std::rename(QFile::encodeName(asset).constData(), QFile::encodeName(m_appImage).constData()) != 0) {
+        fail(QStringLiteral("Could not put %1 in place of %2: %3.").arg(releasePart.asset, m_appImage, QString::fromLocal8Bit(std::strerror(errno))));
+        return;
+    }
+    // the new launcher starts once this one has quit, without the old AppImage's runtime variables
+    const QStringList args = {QStringLiteral("-c"),
+                              QStringLiteral("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; unset APPDIR APPIMAGE ARGV0 OWD; exec \"$2\""),
+                              QStringLiteral("xsemu-launcher-update"), QString::number(QCoreApplication::applicationPid()), m_appImage};
+    if (!(m_startUpdater ? m_startUpdater(args) : QProcess::startDetached(QStringLiteral("/bin/sh"), args))) {
+        fail(QStringLiteral("XSEmu Launcher %1 is in place, but it could not be started. Start it again.").arg(releasePart.version));
+        return;
+    }
+    restarting();
 }
 
 QString UpdateService::writeUpdaterScript(QString* error) const
