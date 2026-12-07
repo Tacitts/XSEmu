@@ -7620,7 +7620,7 @@ mod graphics {
         crate::xs::entry::tests::assert_no_debug_errors();
     }
 
-    /// The indirect guard checks draw records too: one of all-ones instances and one past the most vertices run empty
+    /// The indirect guard checks draw records too: records of all-ones instances (one of them of no vertices) and one past the most vertices run empty
     /// and are logged, the title's own arguments stay as it wrote them, and a sane record beside them still draws.
     #[test]
     fn the_indirect_guard_runs_runaway_draw_records_empty_and_logs_them() {
@@ -7652,9 +7652,9 @@ mod graphics {
         // SAFETY: the method's shape.
         unsafe { make_rtv(d.as_raw(), rt.as_raw(), std::ptr::null(), rtv) };
         let arguments = committed(&d, D3D12_HEAP_TYPE_UPLOAD, &buffer(256), 0xAC3);
-        let records: [u32; 12] = [3, u32::MAX, 0, 0, VERTICES / 128 + 1, 128, 0, 0, 3, 1, 0, 0];
-        // SAFETY: a mapped upload buffer of 256 bytes: three draw records 16 bytes apart.
-        unsafe { std::ptr::copy_nonoverlapping(records.as_ptr(), map(&arguments).cast(), 12) };
+        let records: [u32; 16] = [3, u32::MAX, 0, 0, VERTICES / 128 + 1, 128, 0, 0, 0, u32::MAX, 0, 0, 3, 1, 0, 0];
+        // SAFETY: a mapped upload buffer of 256 bytes: four draw records 16 bytes apart.
+        unsafe { std::ptr::copy_nonoverlapping(records.as_ptr(), map(&arguments).cast(), 16) };
         let root = signature(&d);
         let draws = command_signature(&d, &[[0, 0, 0, 0]], 16);
         let before = crate::xs::clamp::counts();
@@ -7684,7 +7684,7 @@ mod graphics {
                 set_pipeline(raw, pso.as_raw());
                 set_constants(raw, 0, 4, f([1.0, 0.0, 0.0, 0.0]).as_ptr(), 0);
                 set_constants(raw, 1, 4, f([1.0, 0.0, 0.0, 1.0]).as_ptr(), 0);
-                indirect(raw, draws.as_raw(), 3, arguments.as_raw(), 0, std::ptr::null_mut(), 0);
+                indirect(raw, draws.as_raw(), 4, arguments.as_raw(), 0, std::ptr::null_mut(), 0);
             }
         }
         assert_eq!(close(&l), S_OK);
@@ -7697,7 +7697,7 @@ mod graphics {
         let after = crate::xs::clamp::counts();
         assert!(after[0] > before[0] && after[4] > before[4], "logged {before:?} before, {after:?} after");
         // SAFETY: a mapped upload buffer the GPU is done with.
-        let kept = unsafe { std::slice::from_raw_parts(map(&arguments).cast::<u32>(), 12) };
+        let kept = unsafe { std::slice::from_raw_parts(map(&arguments).cast::<u32>(), 16) };
         assert_eq!(kept, &records[..], "the guard changes its own copy, never the title's arguments");
         crate::xs::entry::tests::assert_no_debug_errors();
     }

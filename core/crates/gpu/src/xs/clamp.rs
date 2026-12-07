@@ -6,7 +6,7 @@
 //! seconds a frame, and every record it changed is logged with the program, the record and its group counts
 //! ([`seen`]). Indirect draws are checked by the same pass: a record whose vertex (or index) count or instance count is
 //! all ones, or that makes more than [`VERTICES`] vertices, runs empty (its count and instance count both become 0: a
-//! host may still walk every instance of a draw of no vertices), and draws charge nothing to the budget. An
+//! host may still walk every instance of a draw of no vertices, so an empty record gets no instances either), and draws charge nothing to the budget. An
 //! indirect mesh dispatch's records are capped by the pass that flattens them (one row of at most 65535 groups). It hides nothing: the line names what the title asked for. `gpu.indirect_budget` is the budget, 0 off.
 //! The pass is recorded only for a dispatch that issues, so a dispatch the Core drops charges nothing. Plain Rust but
 //! for the host's pass ([`Clamps`]).
@@ -106,11 +106,11 @@ pub fn clamp(g: [u32; 3], threads: u32, remaining: &mut u32) -> ([u32; 3], Optio
 /// What the pass does with one draw record of `count` vertices (or indices) and `instances` instances: the count the
 /// host runs and why it changed, if it did. Empty records pass as they are. The pass's program does the same.
 pub fn clamp_draw(count: u32, instances: u32) -> (u32, Option<Reason>) {
-    if count == 0 || instances == 0 {
-        return (count, None);
-    }
     if count == u32::MAX || instances == u32::MAX {
         return (0, Some(Reason::AllOnes));
+    }
+    if count == 0 || instances == 0 {
+        return (0, None);
     }
     if count > VERTICES / instances {
         return (0, Some(Reason::Vertices));
@@ -228,9 +228,12 @@ void main() {
         checked++;
         if (shape == 1) {
             uint2 d = args.Load2(at);
-            if (d.x == 0 || d.y == 0) continue;
             uint why = 0;
             if (d.x == 0xffffffff || d.y == 0xffffffff) why = 1;
+            else if (d.x == 0 || d.y == 0) {
+                if ((d.x | d.y) != 0) args.Store2(at, uint2(0, 0));
+                continue;
+            }
             else if (d.x > VERTICES / d.y) why = 5;
             if (why != 0) {
                 args.Store2(at, uint2(0, 0));
@@ -530,7 +533,8 @@ mod tests {
     #[test]
     fn draw_records_of_all_ones_or_past_the_most_vertices_run_empty() {
         assert_eq!(clamp_draw(36, 1000), (36, None));
-        assert_eq!(clamp_draw(0, u32::MAX), (0, None), "an empty record passes");
+        assert_eq!(clamp_draw(0, 1 << 30), (0, None), "an empty record passes, with no instances");
+        assert_eq!(clamp_draw(0, u32::MAX), (0, Some(Reason::AllOnes)));
         assert_eq!(clamp_draw(u32::MAX, 1), (0, Some(Reason::AllOnes)));
         assert_eq!(clamp_draw(3, u32::MAX), (0, Some(Reason::AllOnes)));
         assert_eq!(clamp_draw(VERTICES, 1), (VERTICES, None));
