@@ -37,7 +37,7 @@ use super::abi::Iface;
 use super::bindless::AddressIndex;
 use super::com::{Class, Com, ComPtr, E_INVALIDARG, Hresult, S_OK, Unknown};
 use super::descriptors::HostView;
-use super::device::{Device, Work};
+use super::device::{Device, Queues, Work, finished};
 use super::fill;
 use super::heaps::{Bindless, Bound, Views};
 use super::retire::Retiring;
@@ -80,7 +80,35 @@ pub struct Chunk {
     /// so it drops after them.
     _view: Option<SectionView>,
     /// Where its heap, buffer, views and section view go when it does, until the GPU is done with them.
-    retired: Arc<Mutex<Retiring<Remains, Work>>>,
+    retired: Arc<Retired>,
+}
+
+/// What closed chunks left the GPU, each with every queue's work as submitted when it closed ([`super::retire`]).
+#[derive(Default)]
+pub struct Retired {
+    queues: Arc<Queues>,
+    waiting: Mutex<Retiring<Remains, Work>>,
+}
+
+impl Retired {
+    /// `remains` wait for the work submitted so far, or go at once with the queues idle; what's done waiting goes too.
+    fn retire(&self, remains: Remains) {
+        let _scope = owner_scope(Owner::GpuObjects);
+        let now = self.queues.now();
+        let gone = {
+            let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            waiting.retire(remains, now);
+            waiting.release(finished)
+        };
+        drop(gone);
+    }
+
+    /// Releases what waits for work the GPU has finished.
+    fn settle(&self) {
+        let _scope = owner_scope(Owner::GpuObjects);
+        let gone = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).release(finished);
+        drop(gone);
+    }
 }
 
 /// What a chunk leaves the GPU when it goes: kept until every queue has finished the work submitted while the
@@ -216,7 +244,7 @@ impl Drop for Chunk {
             _heap: self.heap.clone(),
             _view: self._view.take(),
         };
-        self.retired.lock().unwrap_or_else(|e| e.into_inner()).retire(remains);
+        self.retired.retire(remains);
     }
 }
 
@@ -408,7 +436,7 @@ pub struct Chunks {
     largest: AtomicU64,
     raw: Mutex<RawPages>,
     /// What closed chunks left the GPU, until it's done with it.
-    retired: Arc<Mutex<Retiring<Remains, Work>>>,
+    retired: Arc<Retired>,
 }
 
 /// The 64 KiB title pages placed raw buffer views named, kept in the address directory as whatever is mapped there for
@@ -447,10 +475,15 @@ enum RawPage {
 }
 
 impl Chunks {
-    /// A descriptor sync before a submit: releases what closed chunks left once the queues' work it was stamped with is
-    /// `done`, and stamps what closed since the last with the work submitted as of `now` ([`Retiring::settle`]).
-    pub fn settle(&self, now: &Work, done: impl Fn(&Work) -> bool) -> Vec<Remains> {
-        self.retired.lock().unwrap_or_else(|e| e.into_inner()).settle(now, done)
+    /// The chunks of a device whose queues' submits are `queues`.
+    pub(super) fn new(queues: Arc<Queues>) -> Chunks {
+        Chunks { retired: Arc::new(Retired { queues, waiting: Mutex::default() }), ..Chunks::default() }
+    }
+
+    /// Releases what closed chunks left the GPU once it has finished the work submitted when each closed: at each
+    /// descriptor sync, besides each close.
+    pub fn settle(&self) {
+        self.retired.settle();
     }
 
     /// Keeps the 64 KiB pages under `[address, address + len)` in the directory for a placed raw buffer view, as
