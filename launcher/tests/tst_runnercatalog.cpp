@@ -1029,8 +1029,8 @@ void TestRunnerCatalog::eachBuiltInRunnerSaysWhereItComesFromAndNeverNamesTheDow
     QVERIFY(byId.contains(QStringLiteral("larp")) && byId.contains(QStringLiteral("larp-gimzzy")));
     QCOMPARE(byId.value(QStringLiteral("larp"))->source.kind, Kind::Fluxer);
     QVERIFY(byId.value(QStringLiteral("larp"))->source.url.startsWith(QLatin1String("https://fluxer.com/channels/")));
-    QCOMPARE(byId.value(QStringLiteral("larp-gimzzy"))->source.kind, Kind::Discord);
-    QVERIFY(byId.value(QStringLiteral("larp-gimzzy"))->source.url.startsWith(QLatin1String("https://discord.com/channels/")));
+    QCOMPARE(byId.value(QStringLiteral("larp-gimzzy"))->source.kind, Kind::Fluxer);
+    QVERIFY(byId.value(QStringLiteral("larp-gimzzy"))->source.url.startsWith(QLatin1String("https://fluxer.com/channels/")));
     QVERIFY(byId.contains(QStringLiteral("larp-community")));
     QCOMPARE(byId.value(QStringLiteral("larp-community"))->source.url, QStringLiteral("https://github.com/larpcity/larp"));
     QVERIFY(byId.contains(QStringLiteral("darner")));

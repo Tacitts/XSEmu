@@ -179,7 +179,9 @@ class Check(unittest.TestCase):
                            "darner", "only a runner whose repo is on GitHub")
         self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(label="Github")), "sandbar", "'GitHub'")
         self.assertRefused(edited(lambda c: runner(c, "larp")["source"].update(label="the larp server")), "larp", "'Fluxer'")
-        self.assertRefused(edited(lambda c: runner(c, "larp-gimzzy")["source"].update(label="GIMZZY's server")), "larp-gimzzy", "'Discord'")
+        self.assertRefused(edited(lambda c: runner(c, "larp-gimzzy")["source"].update(label="GIMZZY's server")), "larp-gimzzy", "'Fluxer'")
+        self.assertRefused(edited(lambda c: runner(c, "larp-gimzzy").update(source={"kind": "discord", "label": "GIMZZY's server"})),
+                           "larp-gimzzy", "'Discord'")
         self.assertRefused(edited(lambda c: runner(c, "larp-gimzzy").update(source={"kind": "github", "label": "GitHub"})),
                            "larp-gimzzy", "only a runner whose repo is on GitHub")
         self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(url="https://github.com/someone/else")),

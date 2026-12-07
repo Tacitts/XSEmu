@@ -568,11 +568,18 @@ void TestRunners::larpGimzzyLaunchesAsItsPackage()
     qputenv("LARP_OWNED", "ADDON1,ADDON2");
     qputenv("LARP_RAY_TRACING", "off");
     qputenv("LARP_PIPELINE_WAIT", "0");
+    qputenv("LARP_WEATHER_FIX", "1");
+    qputenv("LARP_HDR", "1");
     const QProcessEnvironment defaults = g->processEnvironment(lockhart, {}, false);
     const QProcessEnvironment chosen = g->processEnvironment(lockhart, {{QStringLiteral("keyboard"), false}, {QStringLiteral("skipShaderWait"), true},
                                                                         {QStringLiteral("ultraGraphics"), true}}, false,
                                                              {{QStringLiteral("resolution"), QStringLiteral("3440x1440")}, {QStringLiteral("rayTracing"), QStringLiteral("reduced")},
                                                               {QStringLiteral("recordingThreads"), QStringLiteral("5")}, {QStringLiteral("frameRate"), QStringLiteral("40")}});
+    const QProcessEnvironment v4 = g->processEnvironment(lockhart, {{QStringLiteral("hdr10"), true}, {QStringLiteral("firstPerson"), true}}, false,
+                                                         {{QStringLiteral("frameRate"), QStringLiteral("144")}, {QStringLiteral("weatherFix"), QStringLiteral("0")},
+                                                          {QStringLiteral("dlssModel"), QStringLiteral("K")}});
+    qunsetenv("LARP_WEATHER_FIX");
+    qunsetenv("LARP_HDR");
     qunsetenv("LARP_MFG_UNLOCKER");
     qunsetenv("LARP_MFG_UNLOCKER_DLL");
     qunsetenv("LARP_OWNED");
@@ -595,6 +602,15 @@ void TestRunners::larpGimzzyLaunchesAsItsPackage()
     QCOMPARE(chosen.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("40"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_PIPELINE_WAIT")), QStringLiteral("0"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_GRAPHICS")), QStringLiteral("ultra"));
+    // 4.0.0's rows: its own weather fix stays on unless turned off, and HDR10, first person and the DLSS model only when chosen
+    QCOMPARE(larpNames(v4), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_DLSS_PRESET"),
+                                         QStringLiteral("LARP_FIRST_PERSON"), QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_HDR"),
+                                         QStringLiteral("LARP_MNK_BINDINGS"), QStringLiteral("LARP_RESOLUTION"), QStringLiteral("LARP_WEATHER_FIX")}));
+    QCOMPARE(v4.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("144"));
+    QCOMPARE(v4.value(QStringLiteral("LARP_WEATHER_FIX")), QStringLiteral("0"));
+    QCOMPARE(v4.value(QStringLiteral("LARP_DLSS_PRESET")), QStringLiteral("K"));
+    QCOMPARE(v4.value(QStringLiteral("LARP_HDR")), QStringLiteral("1"));
+    QCOMPARE(v4.value(QStringLiteral("LARP_FIRST_PERSON")), QStringLiteral("on"));
 }
 
 // VIctory-LITE publishes no release, so it is a pinned commit built on this PC, and its switches come

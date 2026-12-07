@@ -366,7 +366,7 @@ void TestRunnerUpdate::initTestCase()
                                       {QStringLiteral("asset"), QStringLiteral("VIctory-SandBar-1.0.0-0a1b2c3d.zip")},
                                       {QStringLiteral("sha256"), sha256(m_enginePin)},
                                       {QStringLiteral("url"), QUrl::fromLocalFile(m_enginePin).toString()}});
-    // shown on Linux too, at their curated pins: one shared on Fluxer, one on Discord, one whose home is another forge
+    // shown on Linux too, at their curated pins: two shared on Fluxer, one whose home is another forge
     feed.insert(QStringLiteral("larp"), QJsonObject{{QStringLiteral("keep"), true}});
     feed.insert(QStringLiteral("larp-gimzzy"), QJsonObject{{QStringLiteral("keep"), true}});
     feed.insert(QStringLiteral("darner"), QJsonObject{{QStringLiteral("keep"), true}});
@@ -801,14 +801,15 @@ void TestRunnerUpdate::eachCardSaysWhereItsRunnerComesFromAndOnlyAForgeIsAskedFo
     QVERIFY(fluxerVersions);
     QVERIFY2(!fluxerVersions->isVisibleTo(fluxer), "nothing lists a Fluxer runner's versions");
 
-    QWidget* discord = w.findChild<QWidget*>(QStringLiteral("runner-larp-gimzzy"));
-    QVERIFY(discord);
-    auto* discordFrom = discord->findChild<QAbstractButton*>(QStringLiteral("runnerFrom-larp-gimzzy"));
-    QVERIFY2(discordFrom && discordFrom->isVisibleTo(discord), "a Discord runner says so");
-    QCOMPARE(discordFrom->text(), QStringLiteral("From Discord"));
-    QCOMPARE(discordFrom->toolTip(), gimzzy->source.url);
-    auto* discordVersions = discord->findChild<QAbstractButton*>(QStringLiteral("versions-larp-gimzzy"));
-    QVERIFY(discordVersions && !discordVersions->isVisibleTo(discord));
+    QWidget* shared = w.findChild<QWidget*>(QStringLiteral("runner-larp-gimzzy"));
+    QVERIFY(shared);
+    auto* sharedFrom = shared->findChild<QAbstractButton*>(QStringLiteral("runnerFrom-larp-gimzzy"));
+    QVERIFY2(sharedFrom && sharedFrom->isVisibleTo(shared), "a Fluxer runner says so");
+    QCOMPARE(sharedFrom->text(), QStringLiteral("From Fluxer"));
+    QCOMPARE(sharedFrom->toolTip(), gimzzy->source.url);
+    QVERIFY(QUrl(gimzzy->source.url).host() != QUrl(gimzzy->assetUrl).host());
+    auto* sharedVersions = shared->findChild<QAbstractButton*>(QStringLiteral("versions-larp-gimzzy"));
+    QVERIFY(sharedVersions && !sharedVersions->isVisibleTo(shared));
 
     QWidget* forge = w.findChild<QWidget*>(QStringLiteral("runner-darner"));
     QVERIFY(forge);
