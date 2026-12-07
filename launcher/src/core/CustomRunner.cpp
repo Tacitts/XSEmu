@@ -229,6 +229,7 @@ std::optional<RunnerSpec> victory(const QString& repo, const QJsonObject& source
     spec.id = QStringLiteral("custom-") + QString::fromLatin1(QCryptographicHash::hash(repo.toLower().toUtf8(), QCryptographicHash::Sha256).toHex().left(20));
     spec.name = repo.section(QLatin1Char('/'), 1).left(38);
     spec.repo = repo;
+    spec.source = {RunnerSpec::Source::Kind::GitHub, QStringLiteral("GitHub"), spec.repoUrl()};
     spec.badge = QStringLiteral("Custom");
     spec.summary = QStringLiteral("User-added community-runtime source build.");
     spec.custom = true;

@@ -417,6 +417,8 @@ QUrl RunnerUpdate::apiBase(const RunnerSpec& spec)
     return QUrl(base);
 }
 
+bool RunnerUpdate::canAsk(const RunnerSpec& spec) { return !repoPath(spec).isEmpty(); }
+
 bool RunnerUpdate::isNewerTag(const QString& candidate, const QString& installed)
 {
     const QString a = candidate.trimmed();

@@ -145,6 +145,7 @@ class Check(unittest.TestCase):
         self.assertRefused(edited(unhosted), "darner", "must name a repo")
         def replaced(catalog):
             runner(catalog, "larp-amd")["replacedBy"] = "larp"
+            runner(catalog, "larp-amd")["source"] = {"kind": "fluxer", "label": "Fluxer"}
             del runner(catalog, "larp-amd")["repo"], runner(catalog, "larp-amd")["brokenVersions"]
         code, out = run(edited(replaced))
         self.assertEqual(code, 0, out)
@@ -160,6 +161,51 @@ class Check(unittest.TestCase):
             indexed(catalog)
             runner(catalog, "darner")["assetUrl"] = "https://files.example.org/darner/v1/darner.exe"
         self.assertRefused(edited(fixed), "darner", "must name a repo")
+
+    def test_every_runner_says_where_it_comes_from(self):
+        self.assertRefused(edited(lambda c: runner(c, "sandbar").pop("source")), "sandbar", "'source' is a required property")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(kind="discord")), "sandbar", "source/kind")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(url="http://github.com/SandBar-developer/VIctory-SandBar")),
+                           "sandbar", "source/url")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].pop("label")), "sandbar", "'label' is a required property")
+
+    def test_a_github_source_is_exactly_a_runner_whose_repo_is_on_github(self):
+        self.assertRefused(edited(lambda c: runner(c, "sandbar").update(source={"kind": "fluxer", "label": "Fluxer"})),
+                           "sandbar", "its repo is on GitHub")
+        self.assertRefused(edited(lambda c: runner(c, "larp").update(source={"kind": "github", "label": "GitHub"})),
+                           "larp", "only a runner whose repo is on GitHub")
+        # a repo on another forge is not GitHub's
+        self.assertRefused(edited(lambda c: runner(c, "darner").update(source={"kind": "github", "label": "GitHub"})),
+                           "darner", "only a runner whose repo is on GitHub")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(label="Github")), "sandbar", "'GitHub'")
+        self.assertRefused(edited(lambda c: runner(c, "larp")["source"].update(label="the larp server")), "larp", "'Fluxer'")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(url="https://github.com/someone/else")),
+                           "sandbar", "not a page of its repository")
+        self.assertRefused(edited(lambda c: runner(c, "sandbar")["source"].update(url="https://github.com/SandBar-developer/VIctory-SandBarX")),
+                           "sandbar", "not a page of its repository")
+        for page in ("https://github.com/SandBar-developer/VIctory-SandBar/releases", "https://github.com/sandbar-developer/victory-sandbar"):
+            code, out = run(edited(lambda c: runner(c, "sandbar")["source"].update(url=page)))
+            self.assertEqual(code, 0, out)
+
+    def test_a_source_never_names_the_download_mirror(self):
+        hosted = runner(runner_catalog.load(), "larp")["assetUrl"]
+        bucket = hosted.split("/")[2]
+        self.assertRefused(edited(lambda c: runner(c, "larp")["source"].update(url=hosted.replace("{tag}", "2026.12.06"))),
+                           "larp", "source.url names the download mirror")
+        self.assertRefused(edited(lambda c: runner(c, "larp").update(source={"kind": "website", "label": bucket})),
+                           "larp", "source.label names the download mirror")
+        # any host its files come from other than its forge, and XSEmu's own bucket hosts wherever they appear
+        def elsewhere(catalog):
+            larp = runner(catalog, "larp")
+            larp["assetUrl"] = "https://files.example.org/larp/{tag}/larp-win64-xsemu.zip"
+            larp["source"] = {"kind": "website", "label": "Files", "url": "https://files.example.org/larp/"}
+        self.assertRefused(edited(elsewhere), "larp", "source.url names the download mirror")
+        self.assertRefused(edited(lambda c: runner(c, "larp")["source"].update(url="https://files.zortos.me/larp/")),
+                           "larp", "source.url names the download mirror")
+        code, out = run(edited(lambda c: runner(c, "larp")["source"].update(url="https://fluxer.gg/larp")))
+        self.assertEqual(code, 0, out)
+        code, out = run(edited(lambda c: runner(c, "darner")["source"].update(url="https://git.gtahub.st/TrustNo1/Darner/releases")))
+        self.assertEqual(code, 0, out)
 
     def test_arguments_after_a_switch_that_passes_the_separator_are_refused(self):
         def after(catalog):

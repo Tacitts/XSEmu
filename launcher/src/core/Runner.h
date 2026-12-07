@@ -46,6 +46,19 @@ struct RunnerSpec {
     // ("https://git.gtahub.st"), whose REST API is <forge>/api/v1
     QString forge;
     QString author;          // who makes it, when repo cannot say ("the Whiplash team"); empty: repo's owner
+    // Where people get it from (the catalog's "source"): its repository on GitHub, a Fluxer community its
+    // author shares it in, or another website, with a public page there when one is known. A file XSEmu's
+    // own download mirror keeps a copy of is named by where it was shared, never by the mirror. Only a
+    // GitHub source gets what is GitHub's (its releases, "Asked GitHub").
+    struct Source {
+        enum class Kind { None, GitHub, Fluxer, Website };
+        Kind kind = Kind::None;
+        QString label; // the place as people read it after "From": "GitHub", "Fluxer", "the community mirror"
+        QString url;   // a public page there; empty when none is known
+    };
+    Source source;
+    bool fromGitHub() const { return source.kind == Source::Kind::GitHub; }
+    QString fromLabel() const; // "From GitHub", "From Fluxer"; empty when it names no source
     QString badge;           // "AMD", "Vendor-neutral · tuned on RTX 5080"; empty: none
     Vendor recommendFor = Vendor::Any; // the GPU vendor the recommendation picks it for
     QList<Vendor> recommendAlsoFor;    // more vendors it is picked for (on Linux, from linuxBuild.recommendFor)

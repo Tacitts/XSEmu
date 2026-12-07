@@ -189,6 +189,11 @@ QString RunnerSpec::forgeName() const
     return alias.isEmpty() ? host : QStringLiteral("the %1").arg(alias);
 }
 
+QString RunnerSpec::fromLabel() const
+{
+    return source.label.isEmpty() ? QString() : QStringLiteral("From %1").arg(source.label);
+}
+
 QString RunnerSpec::placeLabel(const QUrl& url)
 {
     const QString alias = forgeAlias(url.host());

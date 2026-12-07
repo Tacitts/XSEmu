@@ -21,12 +21,17 @@ QString displayName(const RunnerSpec& spec, const QList<const RunnerSpec*>& cont
 // "" when spec's display name is unique in context, else the source detail that tells
 // colliding custom runners apart (the local folder, or the repository for a remote one).
 QString disambiguator(const RunnerSpec& spec, const QList<const RunnerSpec*>& context);
-// "github.com/owner/name · pinned c9c932c · GPL-3.0", and when a newer release is known:
-// "github.com/owner/name · pinned v0.2.0, latest v0.2.1 available · GPL-3.0".
-// A local runner names its folder instead: "C:\Games\VIctory · pinned local".
+// What follows the card's "From GitHub": "owner/name · pinned c9c932c · GPL-3.0", and when a newer
+// release is known "owner/name · pinned v0.2.0, latest v0.2.1 available · GPL-3.0"; a runner shared
+// with no repository starts at its pin. One that names no source starts with its sourceLabel(), and a
+// local runner names its folder: "C:\Games\VIctory · pinned local".
 QString repoLine(const RunnerSpec& spec, const QString& latest = {});
-// The Source row for a runner's card and dialogs: its repository, or its folder when local.
+// The Source row of a runner's dialogs: "From GitHub · owner/name", "From Fluxer"; its sourceLabel()
+// when it names no source (its folder when local).
 QString sourceLine(const RunnerSpec& spec);
+// text as a link to the runner's source page when it has one (it opens in the browser, and its tooltip
+// is the address), else as plain text: where a card or dialog says where the runner comes from.
+QWidget* sourceLink(const RunnerSpec& spec, const QString& text);
 QString provenance(const RunnerSpec& spec);   // "Community build, pinned version. Built from source on this PC."
 Badge* vendorBadge(const RunnerSpec& spec);   // nullptr when the runner has no badge
 // The badge on the recommended runner: "Recommended for low-VRAM GPUs" when the card's VRAM won it.

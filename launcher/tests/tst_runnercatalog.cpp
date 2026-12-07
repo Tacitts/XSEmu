@@ -127,6 +127,8 @@ private slots:
     void everyAddressFailingKeepsTheListAndNamesEach();
     void theCommunityMirrorIsShownByItsName();
     void whatPeopleSeeOfABuiltInRunnerNeverShowsTheMirrorsHost();
+    void aSourceIsReadAndAnEntryWithoutOneIsFromItsRepository();
+    void eachBuiltInRunnerSaysWhereItComesFromAndNeverNamesTheDownloadMirror();
     void setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLeavesTheEntryOut();
     void theLinuxBlockIsReadAndForLinuxAppliesIt();
 
@@ -928,6 +930,103 @@ void TestRunnerCatalog::whatPeopleSeeOfABuiltInRunnerNeverShowsTheMirrorsHost()
     QVERIFY(anyOnTheMirror); // the catalog still fetches from it
 }
 
+// "source" says where people get a runner: its kind, the label shown after "From", and its page there
+// when one is known. A kind this launcher does not know is shown as a website; an entry from before
+// "source" is from its repository; a source that is not https or has no label leaves the entry out.
+void TestRunnerCatalog::aSourceIsReadAndAnEntryWithoutOneIsFromItsRepository()
+{
+    const auto source = [](const QString& kind, const QString& label, const QString& url = {}) {
+        QJsonObject o{{QStringLiteral("kind"), kind}, {QStringLiteral("label"), label}};
+        if (!url.isEmpty())
+            o.insert(QStringLiteral("url"), url);
+        return o;
+    };
+    const QJsonObject shared = with(with(with(releaseRunner(QStringLiteral("shared")), QStringLiteral("repo"), QJsonValue::Undefined),
+                                         QStringLiteral("assetUrl"), QStringLiteral("https://files.example.com/shared/{tag}/shared.zip")),
+                                    QStringLiteral("source"), source(QStringLiteral("fluxer"), QStringLiteral("Fluxer")));
+    const QJsonArray runners{
+        with(releaseRunner(QStringLiteral("on-github")), QStringLiteral("source"),
+             source(QStringLiteral("github"), QStringLiteral("GitHub"), QStringLiteral("https://github.com/owner/on-github/releases"))),
+        shared,
+        with(releaseRunner(QStringLiteral("elsewhere")), QStringLiteral("source"),
+             source(QStringLiteral("forum"), QStringLiteral("the Example forum"), QStringLiteral("https://forum.example.org/t/1"))),
+        releaseRunner(QStringLiteral("older")),
+        with(with(releaseRunner(QStringLiteral("older-forge")), QStringLiteral("forge"), QStringLiteral("https://git.gtahub.st")), QStringLiteral("repo"),
+             QStringLiteral("owner/older-forge")),
+        with(releaseRunner(QStringLiteral("http-source")), QStringLiteral("source"),
+             source(QStringLiteral("website"), QStringLiteral("Example"), QStringLiteral("http://example.org/"))),
+        with(releaseRunner(QStringLiteral("no-label")), QStringLiteral("source"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("fluxer")}}),
+    };
+    const RunnerCatalog c = RunnerCatalog::parse(document(runners));
+    QVERIFY2(c.usable(), qPrintable(c.error));
+    QCOMPARE(c.runners.size(), 5);
+    QCOMPARE(c.skipped.size(), 2);
+    QVERIFY2(c.skipped.at(0).contains(QStringLiteral("source.url is not an https URL")), qPrintable(c.skipped.at(0)));
+    QVERIFY2(c.skipped.at(1).contains(QStringLiteral("source names no label")), qPrintable(c.skipped.at(1)));
+    using Kind = RunnerSpec::Source::Kind;
+
+    const RunnerSpec& github = c.runners.at(0);
+    QCOMPARE(github.source.kind, Kind::GitHub);
+    QVERIFY(github.fromGitHub());
+    QCOMPARE(github.fromLabel(), QStringLiteral("From GitHub"));
+    QCOMPARE(github.source.url, QStringLiteral("https://github.com/owner/on-github/releases"));
+
+    const RunnerSpec& fluxer = c.runners.at(1);
+    QCOMPARE(fluxer.source.kind, Kind::Fluxer);
+    QVERIFY(!fluxer.fromGitHub());
+    QCOMPARE(fluxer.fromLabel(), QStringLiteral("From Fluxer"));
+    QVERIFY(fluxer.source.url.isEmpty());
+
+    const RunnerSpec& elsewhere = c.runners.at(2);
+    QCOMPARE(elsewhere.source.kind, Kind::Website);
+    QCOMPARE(elsewhere.fromLabel(), QStringLiteral("From the Example forum"));
+
+    const RunnerSpec& older = c.runners.at(3);
+    QCOMPARE(older.source.kind, Kind::GitHub);
+    QCOMPARE(older.source.url, QStringLiteral("https://github.com/owner/older"));
+    const RunnerSpec& olderForge = c.runners.at(4);
+    QCOMPARE(olderForge.source.kind, Kind::Website);
+    QCOMPARE(olderForge.fromLabel(), QStringLiteral("From the community mirror"));
+    QCOMPARE(olderForge.source.url, QStringLiteral("https://git.gtahub.st/owner/older-forge"));
+
+    // with neither a source nor a repository there is nothing to name
+    RunnerSpec bare;
+    QCOMPARE(bare.source.kind, Kind::None);
+    QVERIFY(bare.fromLabel().isEmpty());
+}
+
+// Every curated runner names where it comes from: GitHub exactly when its repository is on GitHub, and
+// for a file XSEmu's download mirror keeps a copy of, where its author shared it, never the mirror.
+void TestRunnerCatalog::eachBuiltInRunnerSaysWhereItComesFromAndNeverNamesTheDownloadMirror()
+{
+    const RunnerCatalog c = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    QVERIFY2(c.skipped.isEmpty(), qPrintable(c.skipped.join(QLatin1Char('\n'))));
+    using Kind = RunnerSpec::Source::Kind;
+    QHash<QString, const RunnerSpec*> byId;
+    bool anyHosted = false;
+    for (const RunnerSpec& r : c.runners) {
+        byId.insert(r.id, &r);
+        QVERIFY2(r.source.kind != Kind::None && !r.source.label.isEmpty(), qPrintable(r.id));
+        QCOMPARE(r.fromGitHub(), !r.repo.isEmpty() && r.forge.isEmpty());
+        if (r.fromGitHub())
+            QVERIFY2(r.source.url.startsWith(r.repoUrl(), Qt::CaseInsensitive), qPrintable(r.id + QStringLiteral(": ") + r.source.url));
+        const QString host = QUrl(QString(r.assetUrl).replace(QLatin1String("{tag}"), QStringLiteral("t"))).host();
+        if (host.isEmpty() || host == QLatin1String("github.com"))
+            continue;
+        anyHosted = true;
+        for (const QString& text : {r.source.label, r.source.url, r.fromLabel()})
+            QVERIFY2(!text.contains(host, Qt::CaseInsensitive), qPrintable(r.id + QStringLiteral(": ") + text));
+    }
+    QVERIFY(anyHosted); // the catalog still downloads a runner from XSEmu's mirror
+    for (const char* id : {"larp", "larp-gimzzy"}) {
+        QVERIFY2(byId.contains(QLatin1String(id)), id);
+        QCOMPARE(byId.value(QLatin1String(id))->source.kind, Kind::Fluxer);
+    }
+    QVERIFY(byId.contains(QStringLiteral("larp-community")));
+    QCOMPARE(byId.value(QStringLiteral("larp-community"))->source.url, QStringLiteral("https://github.com/larpcity/larp"));
+    QVERIFY(byId.contains(QStringLiteral("darner")));
+    QCOMPARE(byId.value(QStringLiteral("darner"))->source.kind, Kind::Website);
+}
 
 // The catalog's "linux" block (docs/launcher-linux.md): larp (Community) is supported with its own Linux
 // package, the other larp builds and the two from SandBar's line experimental, victory-lite not at all;
