@@ -96,8 +96,8 @@ pub const SETTINGS: &[Def] = &[
         id: "memory.commit_at_map",
         group: "System",
         label: "Commit memory at map",
-        help: "With memory on use: on: a page is committed when the title maps it, so its first touch through the mapping doesn't fault. off: at its first touch.",
-        kind: Kind::Bool { default: false },
+        help: "With memory on use: on: a page is committed when the title maps it, before anything can reach it through the mapping; pages allocated and never mapped stay uncommitted. off: at its first touch, which loses stores that race the commit (a reference only).",
+        kind: Kind::Bool { default: true },
         apply: Apply::Restart,
     },
 ];
