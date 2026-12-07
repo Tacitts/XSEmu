@@ -467,6 +467,13 @@ RunnerCall windowsCall(const RunnerSpec& spec, const QList<QPair<QString, QStrin
         if (const QString w = windowsValue(value); w != value)
             call.environment.insert(name, w);
     }
+    // a path the runner's own entries name that no token gave, such as an adopted install's cache
+    // folder (RunnerSpec::adoptedValue), is a host path too
+    for (const auto& [name, unused] : spec.environment) {
+        Q_UNUSED(unused);
+        if (const QString value = call.environment.value(name); value.startsWith(QLatin1Char('/')))
+            call.environment.insert(name, windowsPath(value));
+    }
     for (const QString& arg : RunnerSpec::expand(argumentTemplate, tokens))
         call.arguments << windowsValue(arg);
     return call;
