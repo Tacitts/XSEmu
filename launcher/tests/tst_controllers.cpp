@@ -6,6 +6,8 @@
 #include "EmulatorController.h"
 #include "LaunchConfig.h"
 #include "Library.h"
+#include "ModDeploy.h"
+#include "ModLibrary.h"
 #include "Paths.h"
 #include "ProcessGate.h"
 #include "Runner.h"
@@ -52,6 +54,7 @@ private slots:
     void victoryConfigWrittenForPrecacheAndLaunch();
     void customRunnerPrecaches();
     void aOneConsoleRunnerStartsAsItsConsole();
+    void modsPlayFromALinkedFolderAndLeaveWithTheRun();
     void warmWaitsForThePipelineBook();
     void precacheCheckFindsNothingToBuild();
     void silentPrecacheIsNotFinished();
@@ -524,6 +527,52 @@ void TestControllers::aOneConsoleRunnerStartsAsItsConsole()
     emu.stop();
     QTRY_COMPARE_WITH_TIMEOUT(emu.state(), EmulatorController::State::Idle, 15000);
     qunsetenv("FAKE_XSEMU_RECORD");
+}
+
+// A game with an enabled mod plays it with a runner that reads game files from the folder it is
+// given: the run's game folder, its executable and its config are the linked folder, which holds the
+// mod's file, and the linked folder is gone once the run ends.
+void TestControllers::modsPlayFromALinkedFolderAndLeaveWithTheRun()
+{
+    const QString id = QStringLiteral("victory-lite");
+    installFakeRunner(id);
+    qputenv("XSEMU_LAUNCHER_DATA", m_dir->filePath(QStringLiteral("launcher")).toUtf8());
+    const auto restore = qScopeGuard([] {
+        qunsetenv("XSEMU_LAUNCHER_DATA");
+        qunsetenv("FAKE_XSEMU_RECORD");
+    });
+    const QString record = m_dir->filePath(QStringLiteral("record.jsonl"));
+    qputenv("FAKE_XSEMU_RECORD", record.toUtf8());
+    const Game game = fixtureGame(QStringLiteral("Signal Garden"));
+    m_settings->setGameOverride(game.titleId(), QStringLiteral("runner"), id);
+    const QString src = m_dir->filePath(QStringLiteral("mod/Signal Garden HD"));
+    QDir().mkpath(src);
+    QFile file(QDir(src).filePath(QStringLiteral("hd.txt")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("hd");
+    file.close();
+    QString error;
+    const auto mod = ModLibrary(Paths::modsDir()).add(src, game, {}, {}, &error);
+    QVERIFY2(mod, qPrintable(error));
+
+    RunnerManager runners;
+    EmulatorController emu(*m_settings, *m_gate);
+    emu.setRunners(&runners);
+    QSignalSpy exited(&emu, &EmulatorController::exited);
+    QVERIFY2(emu.start(game, 0, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(record), 5000);
+    const QString linked = ModDeploy::linkedFolder(game);
+    const QJsonObject run = lastRecord(record);
+    QCOMPARE(QDir::cleanPath(QDir::fromNativeSeparators(run.value(QStringLiteral("env")).toObject().value(QStringLiteral("VICTORY_GAME_DIR")).toString())), linked);
+    const QString exe = QDir::fromNativeSeparators(run.value(QStringLiteral("args")).toArray().at(1).toString());
+    QVERIFY2(exe.startsWith(linked + QLatin1Char('/')), qPrintable(exe));
+    QCOMPARE(QFile(QDir(linked).filePath(mod->files.first())).size(), 2);
+    QVERIFY(!QFileInfo::exists(QDir(game.folder).filePath(mod->files.first())));
+    QCOMPARE(ModDeploy::appliedFor(Paths::modsDir(), game.titleId()), id);
+    emu.stop();
+    QTRY_COMPARE_WITH_TIMEOUT(emu.state(), EmulatorController::State::Idle, 15000);
+    QVERIFY(!QFileInfo::exists(linked));
+    QVERIFY(ModDeploy::appliedFor(Paths::modsDir(), game.titleId()).isEmpty());
 }
 
 // A custom runner pre-caches with the command its own fork defines; the import reads that from the

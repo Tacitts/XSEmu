@@ -23,7 +23,6 @@
         "args": {"type": "array", "items": {"type": "string"}},
         "exitCodes": {
           "type": "object",
-          "minProperties": 1,
           "propertyNames": {"pattern": "^-?[0-9]{1,10}$"},
           "additionalProperties": {"enum": ["done", "notDone", "needsAdmin", "failed", "notApplicable"]},
           "description": "What each exit code means; a code not listed is failed."
@@ -357,6 +356,25 @@
               "oldPrefix": {"type": "string"},
               "newPrefix": {"type": "string"}
             }
+          }
+        },
+        "mods": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How it plays a game's mods (docs/launcher-mods.md). gameFiles linkedFolder: the run gets a folder of hard links to the game's files with the mods' files in their place as the game's folder. plugins: DLLs it loads into its own process, copied by file name into a folder it loads them from for the run. Without this field the runner loads no mods.",
+          "anyOf": [{"required": ["gameFiles"]}, {"required": ["plugins"]}],
+          "properties": {
+            "gameFiles": {"enum": ["linkedFolder"]},
+            "plugins": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["into", "extensions"],
+              "properties": {
+                "into": {"type": "string", "pattern": "^\\{(runnerDir|installDir)\\}/(?![/\\\\])(?![A-Za-z]:)(?!(.*[/\\\\])?\\.\\.([/\\\\]|$))[^{]+$", "description": "Inside {runnerDir}/ or {installDir}/."},
+                "extensions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9]{1,8}$"}}
+              }
+            },
+            "note": {"type": "string"}
           }
         },
         "windowReadyLine": {"type": "string"},

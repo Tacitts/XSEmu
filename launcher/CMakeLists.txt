@@ -83,6 +83,8 @@ add_library(xsemu_core STATIC
     src/core/GraphicsPreset.cpp src/core/GraphicsPreset.h
     src/core/HardwareInfo.cpp src/core/HardwareInfo.h
     src/core/LaunchConfig.cpp src/core/LaunchConfig.h
+    src/core/ModDeploy.cpp src/core/ModDeploy.h
+    src/core/ModLibrary.cpp src/core/ModLibrary.h
     src/core/NativeWindow.cpp src/core/NativeWindow.h
     src/core/Library.cpp src/core/Library.h
     src/core/Paths.cpp src/core/Paths.h

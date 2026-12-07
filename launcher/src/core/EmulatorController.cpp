@@ -7,6 +7,7 @@
 #include "ProcessGate.h"
 #include "ProcessTree.h"
 #include "LaunchConfig.h"
+#include "ModDeploy.h"
 #include "NativeWindow.h"
 #include "RunnerInstall.h"
 #include "RunnerManager.h"
@@ -304,18 +305,30 @@ void EmulatorController::focusGame()
 bool EmulatorController::startRunner(const RunnerSpec& spec, const Game& game, QString* error)
 {
     const QString program = m_runners->status(spec.id).executable;
-    const QString exe = QDir(game.folder).filePath(game.exe);
-    const auto tokens = spec.tokens(game.folder, exe, game.titleId(), LaunchConfig::deviceType(m_settings, game.titleId(), spec), 0);
+    const QString device = LaunchConfig::deviceType(m_settings, game.titleId(), spec);
+    // the game's enabled mods, the way this runner loads them: a linked folder becomes the game's
+    const QString modsRoot = Paths::modsDir();
+    const ModDeploy::Applied mods = ModDeploy::apply(spec, ModDeploy::plan(ModLibrary(modsRoot), game.titleId()), modsRoot, game,
+                                                     spec.tokens(game.folder, QDir(game.folder).filePath(game.exe), game.titleId(), device, 0));
+    const QString folder = mods.gameFolder;
+    const auto tokens = spec.tokens(folder, QDir(folder).filePath(game.exe), game.titleId(), device, 0);
     const QVariantMap overrides = m_settings.gameOverrides(game.titleId());
-    QString why = spec.clearCachesOfOtherVersions();
+    QString why = mods.error;
+    if (why.isEmpty())
+        why = spec.clearCachesOfOtherVersions();
     if (why.isEmpty())
         why = spec.writeConfig(tokens);
     if (!why.isEmpty()) {
+        ModDeploy::undo(modsRoot, game.titleId());
         if (error)
             *error = why;
         m_gate.release(ProcessGate::Owner::Game);
         return false;
     }
+    if (mods.files > 0 || mods.plugins > 0)
+        note(QStringLiteral("Mods: %1 file(s) from a linked copy of the game's folder, %2 plugin(s).").arg(mods.files).arg(mods.plugins));
+    for (const QString& line : mods.skipped)
+        note(line);
     auto* p = new ProcessTree(this);
     m_process = p;
     const QHash<QString, bool> choices = m_settings.runnerOptions(spec.id, game.titleId());
@@ -523,6 +536,12 @@ void EmulatorController::onFinished(int exitCode, int exitStatus)
     if (m_gameWindow) {
         m_gameWindow = 0;
         emit gameWindowChanged();
+    }
+
+    if (!runner().speaksCoreProtocol()) {
+        QString why;
+        if (!ModDeploy::undo(Paths::modsDir(), m_game.titleId(), &why))
+            note(QStringLiteral("The mods could not all be taken out after the run (the next Play tries again): %1").arg(why));
     }
 
     ExitInfo info;

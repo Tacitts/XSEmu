@@ -242,6 +242,20 @@ struct RunnerSpec {
         QString newPrefix;   // "DARNER_"
     };
     QList<SettingsCarry> carrySettings;
+    // How it plays a game's mods (ModDeploy, docs/launcher-mods.md). No runner redirects the title's
+    // file reads, so mods that replace game files work through a linked folder: the run is given a
+    // folder of hard links to the game's files with the mods' files in their place, as the game's
+    // folder ({gameDir}, {gameExe}, {gameExeDir}). Plugin mods (DLLs a runner loads into its process
+    // before the title starts) are copied, by file name, into the folder the runner loads them from
+    // and taken out after the run, any file they replaced put back.
+    struct ModLoading {
+        bool gameFiles = false;       // "gameFiles": "linkedFolder"
+        QString pluginsInto;          // inside {runnerDir}/ or {installDir}/; empty: no plugin mods
+        QStringList pluginExtensions; // lowercase, without the dot: {"dll", "asi"}
+        QString note;                 // anything else to know, one line for Game details; empty: none
+        bool loadsMods() const { return gameFiles || !pluginsInto.isEmpty(); }
+    };
+    ModLoading mods;
     QString windowReadyLine; // output line after which its game window may be touched; empty: when visible
     Stop stop = Stop::CloseWindow;
     int stopGraceMs = 5000;

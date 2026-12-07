@@ -121,6 +121,7 @@ QString runnerDir(const QString& runnerId) { return join(runnerLocation(runnerId
 
 QString settingsFile() { return join(launcherDataDir(), QStringLiteral("settings.ini")); }
 QString coverCacheDir() { return join(launcherDataDir(), QStringLiteral("covers")); }
+QString modsDir() { return join(launcherDataDir(), QStringLiteral("mods")); }
 
 QString defaultEmulatorPath()
 {

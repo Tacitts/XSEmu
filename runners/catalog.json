@@ -17,7 +17,8 @@
         "never set: LARP_OWNED, which the script fills from options.ini's licenses line (all by default) with the store ids of two paid add-ons, so the title sees their licences as valid. Unset, larp reports no add-on as owned (larp-hle xstore.rs), and the launcher clears it with every other LARP_* name.",
         "DLSS, Streamline and FSR are NVIDIA's and AMD's own libraries. From 2026.12.06 the author's package leaves them out, and its configure.cmd offers to download them (bin\\libraries.ps1): nvngx_dlss.dll of DLSS 310.9.16 from github.com/NVIDIA/DLSS at commit 9981c63, six files of Streamline 2.14.16's release archive (sl.interposer, sl.common, sl.dlss_g, sl.reflex, sl.pcl, nvngx_dlssg), and FidelityFX 2.4.0's loader, upscaler and frame generation from the FidelityFX SDK at commit 7539ae8, each checked by SHA-256. The launcher installs one archive and has no step that fetches into a release install, so XSEmu's package carries those same files, each with the SHA-256 the script checks: bin\\dlss, bin\\streamline and bin\\fsr, each with its licence text (DLSS's LICENSE.txt; Streamline's license.txt, nvngx_dlss.license.txt, reflex.license.txt and 3rd-party-licenses.md; FidelityFX's licence). This keeps what 2026.12.05.3 shipped (DLSS and FSR, now with Streamline's frame generation too); NVIDIA's licence lets DLSS go out inside an application, not on its own, and AMD's allows binary redistribution with its notice. LARP_DLSS_PATH and LARP_FSR_PATH name bin\\dlss and bin\\fsr, and larp looks for bin\\streamline beside its executable by itself. Fetching them on consent at install, so the author's own package can be pinned, needs a launcher change (a follow-up).",
         "the NVIDIA driver setting: larp needs 0x001ABC0F with bit 0x40000000 (a larger shader heap) in the driver's profile for larp.exe, the one otherwise set with NVIDIA Profile Inspector; without it the game is reported to crash on NVIDIA's driver with the device removed (larp's own message: 'on NVIDIA check the shader heap'). setup runs larp.exe nvprofile (larp-gpu nvprofile.rs; exit 0 set, 1 failed, 2 needs administrator rights, 3 nothing to do: not NVIDIA, or Wine) as the player before every Play: with the setting there it reads and writes nothing, so it is the check. On 2 the launcher asks, and on the player's word runs it once more as administrator through Windows' prompt, as the author's configure.cmd does. It takes no arguments and has no undo (deleting the profile in NVIDIA's own settings program, or Profile Inspector, does). The form 'larp.exe nv-profile --mb 2048' (also --mb 1024 and --remove, profile \"Larp (shader heap)\") is gamingwithhomie/larp's Enhanced larp.exe (its docs/setup-and-quickstart.md, release v1.1.12), a different build that is not in this list; this larp.exe answers neither nv-profile nor --mb.",
-        "cardBudget: larp.exe run's own --card-budget <MB> (apps/larp/src/main.rs), which the package's scripts never pass; it goes in through runnerArguments, so it stays before the -- of Skip intro videos, and launchers older than that field leave it out rather than pass it to the game. keys: the package's README.txt (F9, F10) and bindings.ini (mouse and keyboard). Neither larp.exe nor its scripts have in-game typed or slash commands: larp.exe's commands are its subcommands (run, nvprofile, config, inspect, translate and the like), of which a player needs run (Play) and nvprofile (setup)."
+        "cardBudget: larp.exe run's own --card-budget <MB> (apps/larp/src/main.rs), which the package's scripts never pass; it goes in through runnerArguments, so it stays before the -- of Skip intro videos, and launchers older than that field leave it out rather than pass it to the game. keys: the package's README.txt (F9, F10) and bindings.ini (mouse and keyboard). Neither larp.exe nor its scripts have in-game typed or slash commands: larp.exe's commands are its subcommands (run, nvprofile, config, inspect, translate and the like), of which a player needs run (Play) and nvprofile (setup).",
+        "mods: larp reads the game only from the folder it is given, mounted as the console's G: drive (larp-src crates/larp-hle/src/modules/files.rs, apps/larp/src/run.rs), and has no plugin loader, so game-file mods play from the launcher's linked folder and plugins are not offered"
       ],
       "summary": "Community-runtime fork with FSR and DLSS upscaling, frame generation, Reflex and an in-game settings menu (F10).",
       "badge": "NVIDIA",
@@ -220,6 +221,7 @@
       "cacheDir": "{runnerDir}/cache",
       "brokenVersions": ["2026.12.05"],
       "clearOnVersionChange": ["{runnerDir}/cache/shaders", "{runnerDir}/cache/pipelines"],
+      "mods": {"gameFiles": "linkedFolder"},
       "stop": "sysCommandClose",
       "stopGraceMs": 10000,
       "embed": "docked"
@@ -233,7 +235,8 @@
         "the package (larp-amd-fix-4.2.zip, 127,205,444 bytes) keeps everything under bin\\: larp.exe (BUILD.txt: built from commit f6954fc with Rust 1.98.1 and MSVC; the same larp.exe as the rdna2-test3 pre-release, as the release says), shader-replace\\ (154 files: 85 compiled replacement shaders, one for each .hlsl in the fork's shaders/replace, with 64 .views and 5 .interface files; made from one title's own shader programs, game-derived. The .views and .interface files are byte-identical to larp 2026.12.05.3's; all 85 .dxil differ, rebuilt by the fork, 72 of whose sources declare WaveSize(32)), D3D12\\ (the same Agility SDK D3D12Core.dll as larp 2026.12.05.3), fsr\\ (the same FidelityFX upscaler, frame generation and loader DLLs as larp 2026.12.05.3), dlss\\ (NVIDIA DLSS, unused on AMD cards), SDL3 and the VC++ runtime. Its root's configure.cmd, launcher.cmd, series-*.cmd, options.ini, bindings.ini, README.txt and BUILD.txt are the author's own launch scripts and notes; the launcher does not use them.",
         "the launch is the one bin\\launch.ps1 starts the game with: every LARP_* variable cleared but LARP_CACHE_DIR, LARP_DATA_DIR, LARP_FRAME_RATE (60 unless set), LARP_DLSS_PATH and LARP_FSR_PATH; run <exe> --execute, --console series-s for a Series S (series-x, larp's default, for a Series X), --stream-budget 2000 when chosen, then -- and -skipToIIS unless the intro is kept. Its options.ini switches the launcher offers: frame_rate (Frame rate), wave_lanes (LARP_HOST_MAX_WAVE), fsr_fg_version (LARP_FSR_FG_VERSION), heap_first_lane (LARP_HEAP_FIRST_LANE: 1 on, 0 off, unset for the card's default), darner_mouse (LARP_MNK=1) and gpu_debug (LARP_D3D12_DRED=1). Left out: mesh_counts, audio_gain, audio_reverb, byte_views and shader_replace, which this larp.exe does not read (they came after commit f6954fc) or which are test switches. The cache and data live in the runner's own folder, as for larp. clearEnvironment is every LARP_* name in the fork's source at f6954fc but those five.",
         "brokenVersions: v2026.12.05-amd-4 and v2026.12.05-amd-4.1 are withdrawn by their author (characters drawn as their hair alone, and some PCs could not start); the v2026.12.05-amd-rdna2-test, -test2 and -test3 pre-releases are test builds that ship only larp.exe (and launch.ps1). scripts/pin_runners.py never moves a pin to a pre-release or to a version listed here, and each release so far renames its zip (larp-amd-fix-<n>.zip), which the daily bump reports as a layout change for a person to move.",
-        "clearOnVersionChange: the fork keeps larp's cache layout (larp-core config, apps/larp/src/run.rs at f6954fc): shaders\\, pipelines\\, dstorage\\ and images\\ under LARP_CACHE_DIR; the translated shaders and pipeline blobs are emptied when the installed version changes, as for larp. Its own notes give the first start's translation of every shader as 20 to 30 minutes."
+        "clearOnVersionChange: the fork keeps larp's cache layout (larp-core config, apps/larp/src/run.rs at f6954fc): shaders\\, pipelines\\, dstorage\\ and images\\ under LARP_CACHE_DIR; the translated shaders and pipeline blobs are emptied when the installed version changes, as for larp. Its own notes give the first start's translation of every shader as 20 to 30 minutes.",
+        "mods: before the title starts it loads every .dll and .asi in <package>\\mods (also bin\\mods and %LOCALAPPDATA%\\larp\\mods; subfolders are not read; LARP_NO_MODS=1 turns it off; apps/larp/src/mods.rs at the tag), so plugins go flat into {installDir}/mods; it reads the game only from the folder it is given, so game-file mods play from the linked folder"
       ],
       "summary": "larp with fixes for AMD Radeon cards (a black picture, faces and water, and the RX 6000 crash once the world loads), with FSR upscaling and frame generation.",
       "badge": "AMD Radeon",
@@ -467,6 +470,7 @@
         "v2026.12.05-amd-rdna2-test3"
       ],
       "clearOnVersionChange": ["{runnerDir}/cache/shaders", "{runnerDir}/cache/pipelines"],
+      "mods": {"gameFiles": "linkedFolder", "plugins": {"into": "{installDir}/mods", "extensions": ["dll", "asi"]}},
       "stop": "sysCommandClose",
       "stopGraceMs": 10000,
       "embed": "docked"
@@ -482,7 +486,8 @@
         "the NVIDIA driver setting: bin\\nvidia-profile.ps1 (run by nvidia-profile.cmd, which the author's menu offers once, 'NEEDED TO FIX CRASHES') sets NVIDIA driver setting 0x001abc0f to 0x40000000 for larp.exe through nvapi64.dll: in a profile \"cnf\" it makes, or in the profile that already holds larp.exe, keeping the old value in nvidia-profile-backup.txt beside bin\\ (a larger value is left as it is). -Status only reads (exit 0 set or no NVIDIA driver, 1 not set); a write or -Remove exits 0, or 2 on any error, a write without administrator rights included (NVAPI -137). setup runs -Status as the player before Play until it says set, then the script itself as administrator through Windows' prompt on the player's word (elevate always: it only works as one, as the author's .cmd elevates first), and -Remove the same way for its undo. Its larp.exe also has larp's nvprofile; the launcher uses the author's script so its undo finds its own backup. Not taken over: fix-gpu.cmd checks Windows and the GPU and can set Windows' graphics preference; the ultrawide option of the author's menu downloads a third-party dxgi.dll beside larp.exe, and bin\\uw-options.ini only sets that mod, which this package does not carry; change-cache.cmd picks the cache folder, which is LARP_CACHE_DIR in the runner's own folder here (the Runners page moves it).",
         "warm-up: none. The first run compiles every pipeline while the title waits at its menu (its notes: about 13 minutes on an RTX 4070 Ti SUPER, a cache of about 4 GB, then about 20 seconds to the menu); launch.ps1 never runs larp precompile. That subcommand is in this larp.exe (files or folders to translate, --used-only), but it prints plain 'precompile:' lines with no count that any of the launcher's progress parsers reads, so a warm-up hook would need a new parser in the launcher. shader_wait = skip plays at once instead.",
         "the cache is laid out as larp's (LARP_CACHE_DIR: shaders\\, pipelines\\, dstorage\\, images\\), so clearOnVersionChange empties the translated shaders and the pipeline blobs when the installed version changes, as for larp.",
-        "cardBudget: larp.exe run's own --card-budget <MB>, as for larp, through runnerArguments. keys: the package's KEYBOARD.txt and bin\\bindings.ini (the mouse and keyboard switch), and CHANGES.txt (F2). Its MFG switch (LARP_MFG_UNLOCKER) needs mfg\\MFGUnlocker.dll, which this package does not carry, so it is not offered. Its larp.exe's other subcommand for players, precompile (--used-only, --if-needed), prints no count a launcher parser reads (see warm-up)."
+        "cardBudget: larp.exe run's own --card-budget <MB>, as for larp, through runnerArguments. keys: the package's KEYBOARD.txt and bin\\bindings.ini (the mouse and keyboard switch), and CHANGES.txt (F2). Its MFG switch (LARP_MFG_UNLOCKER) needs mfg\\MFGUnlocker.dll, which this package does not carry, so it is not offered. Its larp.exe's other subcommand for players, precompile (--used-only, --if-needed), prints no count a launcher parser reads (see warm-up).",
+        "mods: no plugin folder; its own menu puts a proxy dxgi.dll beside larp.exe (menu.ps1), which Windows loads in place of the system one, so a plugin is copied beside the program for the run; the game is read only from the folder it is given, so game-file mods play from the linked folder"
       ],
       "summary": "GIMZZY's larp: Streamline frame generation, ultrawide and 16:10 sizes, ray-tracing and graphics presets, a mouse and keyboard layout, and fixes for crashes, memory growth and blocky effects.",
       "badge": "NVIDIA",
@@ -871,6 +876,11 @@
       ],
       "cacheDir": "{runnerDir}/cache",
       "clearOnVersionChange": ["{runnerDir}/cache/shaders", "{runnerDir}/cache/pipelines"],
+      "mods": {
+        "gameFiles": "linkedFolder",
+        "plugins": {"into": "{installDir}/Gimzzy-Larp1/bin", "extensions": ["dll"]},
+        "note": "It has no plugin folder: a plugin works only as a proxy DLL beside its program, such as a dxgi.dll."
+      },
       "stop": "sysCommandClose",
       "stopGraceMs": 10000,
       "embed": "docked"
@@ -886,7 +896,8 @@
         "the launch is the one bin\\launch.ps1 starts the game with: every LARP_* variable cleared, then LARP_CACHE_DIR, LARP_DATA_DIR, LARP_FRAME_RATE (60 unless set: options.ini's frame_rate), LARP_DLSS_PATH and LARP_FSR_PATH (bin\\dlss and bin\\fsr), LARP_DS_TRIGGERS=1 (DualSense adaptive triggers), LARP_PROMPTS=auto (the button style, picked at start) and LARP_TRAINER=1 (a page shared with an in-game mod menu, unused without one); run <exe> --execute, --console series-s for a Series S (series-x, larp's default, for a Series X), --stream-budget 2000 when chosen (options.ini's stream_budget), then -- and -skipToIIS unless the intro is kept. The script's two commented-out switches, LARP_HDR=1 and LARP_MFG_UNLOCKER=1, are switches here, off. The upscaler, frame generation, Reflex and the controls are set in larp's F10 menu and kept in its data. The cache, the data and controls.ini live in the runner's own folder, not the package's as the script has them, so they outlive updates: LARP_CONTROLS_INI names {runnerDir}/controls.ini, which larp reads first and saves its F10 controls page to (larp-hle gameinput/mouse.rs). The working directory is bin\\ (the script's is the package folder); larp looks for shader-replace, D3D12, dlss, fsr and mods beside its executable or its parent folder, so nothing changes. clearEnvironment is every LARP_* name in the fork's source at v1.1.12 but the nine set here.",
         "the NVIDIA driver setting: against device removals (0x887A0005) the fork's notes say to raise NVIDIA's shader heap (driver setting 0x001ABC0F, profile \"Larp (shader heap)\") once, from an administrator PowerShell: larp.exe nv-profile --mb 2048, or --mb 1024; the only sizes it takes (apps/larp/src/main.rs NvProfile and nvprofile.rs at v1.1.12, ported from Darner). nv-profile alone shows the setting, --remove takes the profile away, and --exe adds executable names beside larp.exe. The F10 menu can start it elevated, and the startup advisor logs when the heap is at the driver's default 512 MiB. setup runs nv-profile --mb 2048 as administrator through Windows' prompt on the player's word (elevate always: it writes the driver's settings, which only an administrator can) and nv-profile --remove the same way for its undo; each exits 0 when done and 1 on any error (main returns its anyhow error), no NVIDIA driver included. nv-profile alone always exits 0 whatever the heap is, so it is no check: Play asks until the apply has answered done once, and that answer is kept for the runner. 2048 is the size its notes give for 12 GB cards and up and what the user ran. Where larp.exe is already in another profile (one larp or larp (GIMZZY) made), the fork sets the heap there and --remove leaves that one, as its own output says.",
         "no clearOnVersionChange: the fork's translated shaders are keyed by the translator's own sources and settings (larp-gpu shader_cache.rs), and its pipeline blobs by adapter and driver (cache\\pipelines\\blobs-windows-v1-<adapter>-<driver>-plain, docs/releases.md), so a new version reuses what still fits and starts anew where it does not. Each release's notes label the change to the cache NONE, PARTIAL or FULL, and patch releases aim for NONE; emptying the cache at every update would force the whole first-start compile again for nothing.",
-        "recommendFor: its Windows release is its NVIDIA build (AMD cards have larp (AMD)). It comes after larp and larp (GIMZZY) in the list, so it is NVIDIA's pick only where neither can be installed."
+        "recommendFor: its Windows release is its NVIDIA build (AMD cards have larp (AMD)). It comes after larp and larp (GIMZZY) in the list, so it is NVIDIA's pick only where neither can be installed.",
+        "mods: before the title starts it loads every .dll and .asi in <Larp>\\mods (and %LOCALAPPDATA%\\larp\\mods; LARP_NO_MODS=1 turns it off; mods.rs at the tag), so plugins go flat into {installDir}/Larp/mods; game-file mods play from the linked folder"
       ],
       "summary": "larp's community fork: DLSS and FSR with frame generation, HDR10, DualSense triggers and button prompts, mouse and keyboard with controls profiles in the F10 menu, and frequent fixes from many contributors.",
       "badge": "NVIDIA",
@@ -1166,6 +1177,7 @@
         }
       ],
       "cacheDir": "{runnerDir}/cache",
+      "mods": {"gameFiles": "linkedFolder", "plugins": {"into": "{installDir}/Larp/mods", "extensions": ["dll", "asi"]}},
       "stop": "sysCommandClose",
       "stopGraceMs": 10000,
       "embed": "docked"
@@ -1183,7 +1195,8 @@
         "A switch's runner-default side passes nothing, so its F1 menu's own choice rules until the switch is turned to the other side: the menu saves only rows changed in a run, and a \\`--set\\` passed at every start would undo such a change at the next one.",
         "its F1 menu's Display, Lighting and Controls rows (crates/victory-gpu/src/host/menu.rs, ITEMS), with its defaults",
         "`victory preload` prints what Darner's does (the same translate.rs and warm.rs lines)",
-        "mirrors: the copy on the community mirror serves the pinned zip with the same SHA-256 (checked 2026-12-03)"
+        "mirrors: the copy on the community mirror serves the pinned zip with the same SHA-256 (checked 2026-12-03)",
+        "mods: before the title starts it loads every .dll in <home>\\mods, home being VICTORY_HOME, which the environment above sets to {runnerDir} (apps/victory/src/play.rs), so plugins go into {runnerDir}/mods; it mounts the folder it is given as the game, so game-file mods play from the linked folder"
       ],
       "repo": "SandBar-developer/VIctory-SandBar",
       "mirrors": [{"forge": "https://git.gtahub.st", "repo": "github/SandBar-developer--VIctory-SandBar"}],
@@ -1370,6 +1383,7 @@
       "precacheMethod": "victory.exe preload",
       "precacheNote": "Translates every shader of the game, then builds the pipelines earlier runs recorded. A first preload takes a long time; stopped, the next one goes on from there.",
       "cacheDir": "{runnerDir}/cache",
+      "mods": {"gameFiles": "linkedFolder", "plugins": {"into": "{runnerDir}/mods", "extensions": ["dll"]}},
       "stop": "closeWindow",
       "stopGraceMs": 10000,
       "embed": "docked"
@@ -1386,7 +1400,8 @@
         "its F1 menu's Display, Lighting and Controls rows (crates/darner-gpu/src/host/menu.rs, ITEMS), with its defaults; at a switch's default nothing is passed, so what the F1 menu saved applies",
         "preload: every shader of the title translated, then every pipeline earlier runs created, then what loading needs stored in the pipeline library; stopped, the next one goes on from there",
         "VIctory-NVIDIA's F1 choices (resolution, DLSS, frame generation, controls...) under their new names",
-        "mirrors, tried in this order when the author's repository fails: the community mirror's copy of its Codeberg home (gone, HTTP 404), which serves darner.exe of the pin with the same SHA-256, then tyr0nsur/Darner, an unofficial GitHub copy synced hourly whose release of the pin hashes the same (checked 2026-12-03). The the community mirror copy of its CodeFloe home is not listed: its release of the pin has no darner.exe."
+        "mirrors, tried in this order when the author's repository fails: the community mirror's copy of its Codeberg home (gone, HTTP 404), which serves darner.exe of the pin with the same SHA-256, then tyr0nsur/Darner, an unofficial GitHub copy synced hourly whose release of the pin hashes the same (checked 2026-12-03). The the community mirror copy of its CodeFloe home is not listed: its release of the pin has no darner.exe.",
+        "mods: before the title starts it loads every .dll in <home>\\mods, home being DARNER_HOME, which the environment above sets to {runnerDir} (apps/darner/src/play.rs), so plugins go into {runnerDir}/mods; it mounts the folder it is given as the game, so game-file mods play from the linked folder"
       ],
       "author": "TrustNo1-Coder",
       "forge": "https://git.gtahub.st",
@@ -1616,6 +1631,7 @@
           "newPrefix": "DARNER_"
         }
       ],
+      "mods": {"gameFiles": "linkedFolder", "plugins": {"into": "{runnerDir}/mods", "extensions": ["dll"]}},
       "stop": "closeWindow",
       "embed": "docked"
     },
@@ -1633,7 +1649,8 @@
         "readmet3xt-lab/foxhound at v0.8.2: a fork of codec_d's cool_fox (whose GitHub repository is gone) with DLSS Super Resolution and Frame Generation through NVIDIA's Streamline, a native 1440p output and speed work of its own and of VIctory-NVIDIA, tested on one RTX 4070 SUPER 12 GB and 32 GB PC. It publishes tested Windows builds, so this pins the release asset and its SHA-256; the daily pin run moves it. On Windows 10 the fork needs Microsoft's Direct3D 12 runtime in a D3D12 folder beside victory.exe: `victory get-d3d12` fetches and signature-checks it. Its environment is the switch set its own launcher and play script test; the game's console reaches --console, and the 1440p output is the per-game choice. The programs are unsigned, which the card says. the decal heap's defragmentation and the heat-haze pass, left out",
         "its launcher's Base (launcher/Launcher.cs:510-534)",
         "submissions prepared while the one before is sent, the write watch asked beside the first steps, card steps' slots on the sender (v0.8.2, Launcher.cs:520-522; host.rs:3422, watch.rs:736, host.rs:3349)",
-        "mirrors: the copy on the community mirror carries the pinned commit and tree (checked 2026-12-03); the update check asks it when GitHub fails"
+        "mirrors: the copy on the community mirror carries the pinned commit and tree (checked 2026-12-03); the update check asks it when GitHub fails",
+        "mods: it has no plugin loader and mounts the folder it is given as the game (run.rs), so game-file mods play from the linked folder"
       ],
       "repo": "vix0e0e/VIctory-LITE",
       "summary": "Community runtime for 4 GB VRAM and 16 GB RAM PCs (GTX 16xx or later, RX 6000 or later, Arc): 1080p menus over a half-scale world.",
@@ -1908,6 +1925,7 @@
         {"key": "cache_dir", "value": "{runnerDir}/cache", "create": true},
         {"key": "data_dir", "value": "{runnerDir}/data", "create": true}
       ],
+      "mods": {"gameFiles": "linkedFolder"},
       "stop": "sysCommandClose",
       "embed": "docked"
     }

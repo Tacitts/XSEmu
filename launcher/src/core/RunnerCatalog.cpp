@@ -49,6 +49,7 @@ constexpr const char* kTag = "^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$";
 constexpr const char* kAsset = "^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$";
 constexpr const char* kVariable = "^[A-Za-z_][A-Za-z0-9_]*$";
 constexpr const char* kConfigKey = "^[A-Za-z0-9_.-]+$";
+constexpr const char* kPluginExtension = "^[a-z0-9]{1,8}$";
 const QStringList kToolchains = {QStringLiteral("git"), QStringLiteral("msvc"), QStringLiteral("rust"), QStringLiteral("cmake"), QStringLiteral("ninja")};
 
 bool isHttps(const QString& url)
@@ -514,6 +515,29 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
             c.fail(QStringLiteral("carrySettings names a file outside the runner's folder"));
         r.fail(c.problem());
         s.carrySettings << carry;
+    }
+    if (r.has("mods")) {
+        Reader m(r.object("mods"), QStringLiteral("mods."));
+        s.mods.gameFiles = m.choice("gameFiles", {{"linkedFolder", true}}, false);
+        s.mods.note = m.str("note");
+        if (m.has("plugins")) {
+            Reader p(m.object("plugins"), QStringLiteral("mods.plugins."));
+            s.mods.pluginsInto = p.str("into", true);
+            // a folder the runner owns: every plugin copied there is taken out after the run
+            if (!s.mods.pluginsInto.isEmpty() && !isRunnerPath(s.mods.pluginsInto))
+                p.failField(QStringLiteral("into"), QStringLiteral("is not inside {runnerDir}/ or {installDir}/"));
+            s.mods.pluginExtensions = p.list("extensions");
+            if (s.mods.pluginExtensions.isEmpty())
+                p.failField(QStringLiteral("extensions"), QStringLiteral("is missing or empty"));
+            for (const QString& ext : std::as_const(s.mods.pluginExtensions)) {
+                if (!matches(kPluginExtension, ext))
+                    p.failField(QStringLiteral("extensions"), QStringLiteral("holds \"%1\", which is not a lowercase extension without its dot").arg(ext));
+            }
+            m.fail(p.problem());
+        }
+        if (!s.mods.loadsMods())
+            m.fail(QStringLiteral("mods names neither gameFiles nor plugins"));
+        r.fail(m.problem());
     }
     s.windowReadyLine = r.str("windowReadyLine");
     s.stop = r.choice("stop", {{"controlPipe", RunnerSpec::Stop::ControlPipe}, {"closeWindow", RunnerSpec::Stop::CloseWindow},

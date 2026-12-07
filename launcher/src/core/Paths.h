@@ -33,6 +33,7 @@ QString driverBlobDir();       // <dxil>\driver\<vendor-device-umd>\*.pso
 QString launcherDataDir();
 QString settingsFile(); // <launcher data>\settings.ini
 QString coverCacheDir(); // <launcher data>\covers
+QString modsDir();       // <launcher data>\mods: the mod library, each game's load order and what a run applied (ModLibrary, ModDeploy)
 
 // Third-party runners: %XSEMU_RUNNERS_DIR%, else the Runners folder the user chose, else
 // %LOCALAPPDATA%\\XSEmu\\runners (Linux: ~/.local/share/XSEmu/runners). The Rust toolchain cache

@@ -45,6 +45,7 @@ xsemu_test(tst_savestore)
 xsemu_test(tst_savetransfer)
 xsemu_test(tst_savesync)
 xsemu_test(tst_savewgs)
+xsemu_test(tst_mods)
 xsemu_test(tst_savespage)
 target_link_libraries(tst_savespage PRIVATE xsemu_ui)
 
