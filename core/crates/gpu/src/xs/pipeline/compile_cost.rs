@@ -104,6 +104,9 @@ fn cost(device: &Device, file: &[u8]) -> Result<Cost, String> {
             );
             let program = translated(device, &s, &known).map_err(|(_, why)| why)?;
             let dxil = &program.dxil;
+            if let Some(keep) = std::env::var_os("XSEMU_COMPILE_KEEP") {
+                std::fs::write(keep, &dxil[..]).expect("the kept DXIL");
+            }
             let root = host_root(device).map_err(|hr| format!("the root signature: {hr:#x}"))?;
             let t = Instant::now();
             compute_pipeline(host, &root, dxil, &compute_refusal_key(&s, &known)).map_err(|e| format!("the host refused it: {e}"))?;

@@ -1378,7 +1378,11 @@ impl<'m, 'p> Ctx<'m, 'p> {
             if let Some(l) = &mut self.lowered {
                 l.push(Lowered { at: (i, index), op: inst.op.name(), insts: first..first, parts: Vec::new() });
             }
-            let lowered = self.inst(inst);
+            let at = next - u32::from(inst.words);
+            let name = inst.op.name();
+            let cut = std::env::var("ABL_UPTO").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|k| at >= k);
+            let control = matches!(inst.fields, Fields::Sopp { .. }) || name.starts_with("s_setpc") || name.starts_with("s_swappc");
+            let lowered = if cut && !control { Ok(()) } else { self.inst(inst) };
             let end = self.b.made();
             if let Some(l) = self.lowered.as_mut().and_then(|l| l.last_mut()) {
                 l.insts.end = end;
