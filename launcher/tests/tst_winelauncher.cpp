@@ -205,6 +205,11 @@ private slots:
         QVERIFY2(c.problem.contains(QStringLiteral("umu-run was not found at")), qPrintable(c.problem));
         c = choose(found, Prefs{Tool::Auto, {}, home.path(), {}}, 0);
         QVERIFY2(c.problem.contains(QStringLiteral("has no proton script")), qPrintable(c.problem));
+        // a Proton folder chosen before and gone since does not stop Wine once Wine is the choice
+        c = choose(found, Prefs{Tool::Wine, {}, home.filePath(QStringLiteral("gone")), {}}, 0);
+        QVERIFY2(c.problem.isEmpty(), qPrintable(c.problem));
+        QCOMPARE(c.tool, Tool::Wine);
+        QVERIFY(c.proton.isEmpty());
         found.protons.clear();
         c = choose(found, {}, 0);
         QCOMPARE(c.tool, Tool::Umu);

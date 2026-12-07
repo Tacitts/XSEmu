@@ -234,19 +234,23 @@ ProtonBuild pickProton(const QList<ProtonBuild>& protons, quint32 gpuVendorId)
 Choice choose(const Found& found, const Prefs& prefs, quint32 gpuVendorId)
 {
     Choice c;
-    QString proton = prefs.proton;
+    // Wine chosen in Settings uses no Proton, so a Proton choice left from before never stands in its way
+    QString proton;
     QString protonWhy;
-    if (!proton.isEmpty()) {
-        if (!isProtonFolder(proton)) {
-            c.problem = QStringLiteral("The Proton folder chosen in Settings, %1, has no proton script. Pick another in Settings > Linux.").arg(proton);
+    if (prefs.tool != Tool::Wine && !prefs.proton.isEmpty()) {
+        if (!isProtonFolder(prefs.proton)) {
+            c.problem = QStringLiteral("The Proton folder chosen in Settings, %1, has no proton script. Pick another in Settings > Linux.").arg(prefs.proton);
             return c;
         }
+        proton = prefs.proton;
         protonWhy = QStringLiteral("%1, as chosen in Settings").arg(QFileInfo(proton).fileName());
-    } else if (const ProtonBuild b = pickProton(found.protons, gpuVendorId); !b.path.isEmpty()) {
-        proton = b.path;
-        protonWhy = gpuVendorId == Runners::kVendorAmd || gpuVendorId == Runners::kVendorNvidia
-            ? QStringLiteral("%1, picked for this %2 GPU").arg(b.name, Runners::vendorName(gpuVendorId))
-            : QStringLiteral("%1, the first Proton found").arg(b.name);
+    } else if (prefs.tool != Tool::Wine) {
+        if (const ProtonBuild b = pickProton(found.protons, gpuVendorId); !b.path.isEmpty()) {
+            proton = b.path;
+            protonWhy = gpuVendorId == Runners::kVendorAmd || gpuVendorId == Runners::kVendorNvidia
+                ? QStringLiteral("%1, picked for this %2 GPU").arg(b.name, Runners::vendorName(gpuVendorId))
+                : QStringLiteral("%1, the first Proton found").arg(b.name);
+        }
     }
     const QString umu = !prefs.umuRun.isEmpty() ? prefs.umuRun : found.umuRun;
     const QString wine = !prefs.wine.isEmpty() ? prefs.wine : found.wine;
