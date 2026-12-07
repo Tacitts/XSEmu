@@ -84,7 +84,7 @@ pub struct Device {
     /// When the raw-view pages were last counted for `gpu.activity`.
     raw_census: Mutex<Option<std::time::Instant>>,
     /// Every queue's submits, by which retired raw-view textures are released.
-    queues: Mutex<Vec<Arc<Submitted>>>,
+    queues: Arc<Queues>,
     /// The device's DXGI view, made when the title first asks for it.
     dxgi: OnceLock<ComPtr<DxgiDevice>>,
     /// The host pipelines its pipelines' builds compiled or are compiling, by their compiled-pipeline cache key, while
@@ -132,7 +132,26 @@ fn desc_key(d: &D3D12_RESOURCE_DESC) -> Desc {
 }
 
 /// Each queue's fence and the submit count it reaches once the work given to it by some moment is done.
-type Work = Vec<(ID3D12Fence, u64)>;
+pub(super) type Work = Vec<(ID3D12Fence, u64)>;
+
+/// Every queue's submits, by which what the GPU may still use is released ([`RawViews`], `resource::Remains`).
+#[derive(Default)]
+pub(super) struct Queues(Mutex<Vec<Arc<Submitted>>>);
+
+impl Queues {
+    /// What every queue has been given so far: a queue the title released counts until the GPU is done with its work.
+    pub(super) fn now(&self) -> Work {
+        let mut queues = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        queues.retain(|q| Arc::strong_count(q) > 1 || !q.done());
+        queues.iter().map(|q| q.now()).collect()
+    }
+}
+
+/// Whether the GPU has finished `work`.
+pub(super) fn finished(work: &Work) -> bool {
+    // SAFETY: plain queries on live fences.
+    work.iter().all(|(fence, n)| unsafe { fence.GetCompletedValue() } >= *n)
+}
 
 impl Device {
     /// The host buffer standing in as `host` for buffers placed on title memory not all mapped: 64 KiB of VRAM, made
@@ -217,14 +236,12 @@ impl Device {
 
     /// Notes a new queue's submits, which retired raw-view textures wait for.
     pub fn add_queue(&self, submitted: &Arc<Submitted>) {
-        self.queues.lock().unwrap_or_else(|e| e.into_inner()).push(submitted.clone());
+        self.queues.0.lock().unwrap_or_else(|e| e.into_inner()).push(submitted.clone());
     }
 
-    /// What every queue has been given so far: a queue the title released counts until the GPU is done with its work.
+    /// What every queue has been given so far.
     fn submitted_now(&self) -> Work {
-        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
-        queues.retain(|q| Arc::strong_count(q) > 1 || !q.done());
-        queues.iter().map(|q| q.now()).collect()
+        self.queues.now()
     }
 
     /// Brings every mirrored heap's host descriptors up to date with what the title wrote into
@@ -271,10 +288,10 @@ impl Device {
         let released = {
             let mut views = self.raw_views.lock().unwrap_or_else(|e| e.into_inner());
             views.stamp(now);
-            // SAFETY: plain queries on live fences.
-            views.release(|work| work.iter().all(|(fence, n)| unsafe { fence.GetCompletedValue() } >= *n))
+            views.release(finished)
         };
         drop(released);
+        self.chunks.settle();
         super::activity::add(super::activity::Count::SyncUs, started.elapsed().as_micros() as u64);
     }
 
@@ -291,6 +308,7 @@ impl Device {
         let views = HostViews::new(&gpu.device);
         let bindless = Arc::new(Bindless::new(&gpu.device, HEAP_DESCRIPTORS).map_err(|e| e.code().0)?);
         let frames = Frames::new().map_err(|e| e.code().0)?;
+        let queues = Arc::new(Queues::default());
         Ok(Device {
             fields: DeviceFields { null_constant_buffer: null_cb.base(), reserved },
             gpu,
@@ -298,7 +316,7 @@ impl Device {
             raytracing,
             edition,
             lists: Pools::default(),
-            chunks: Chunks::default(),
+            chunks: Chunks::new(queues.clone()),
             small: SmallHeaps::default(),
             views,
             bindless,
@@ -308,7 +326,7 @@ impl Device {
             fills: Fills::default(),
             raw_views: Mutex::new(RawViews::default()),
             raw_census: Mutex::new(None),
-            queues: Mutex::new(Vec::new()),
+            queues,
             dxgi: OnceLock::new(),
             compute_root: OnceLock::new(),
             graphics_root: OnceLock::new(),

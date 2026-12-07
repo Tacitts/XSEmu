@@ -33,11 +33,16 @@
 //! and resumes the access. What reaches the pages without faulting commits them first through
 //! [`xsemu_memory::commit`]: the OS writing from the kernel, write tracking arming them, the title's
 //! `VirtualProtect`, and the GPU opening a section's bytes as a heap. A section can't decommit, so a
-//! page stays committed until its section closes. With `memory.commit_at_map` (off by default), a
-//! page is committed when the title maps it instead, through the Core's view of its section, so a
-//! first touch through the mapping doesn't fault; one the host can't commit then is left to its
-//! first touch. The commits' sections (`title.graphics`) are committed whole: the title committed
-//! those pages itself.
+//! page stays committed until its section closes. With `memory.commit_at_map` (on by default), a
+//! page is committed when the title maps it instead, through the Core's view of its section, before
+//! the view is registered anywhere (its section, write tracking), so no access through it, the
+//! title's, the OS's from the kernel or another view's, meets the page only reserved; one the host
+//! can't commit then is left to its first touch. Pages allocated and never mapped stay uncommitted.
+//! Committing at first touch instead lost stores: in title runs, a byte DirectStorage inflated at
+//! the start of a 4 KiB page into a page committed on use was found holding the page's earlier
+//! contents (`storage`'s destination-changed lines), 4 to 6 times a run, and the title crashed on the
+//! data it had loaded; with the pages committed whole, none was. The commits' sections
+//! (`title.graphics`) are committed whole: the title committed those pages itself.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -188,7 +193,7 @@ pub fn set_commit_on_use(on: bool) {
 
 /// Whether a page committed on use is committed when the title maps it, rather than at its first touch
 /// (`memory.commit_at_map`).
-static AT_MAP: AtomicBool = AtomicBool::new(false);
+static AT_MAP: AtomicBool = AtomicBool::new(true);
 
 /// Sets `memory.commit_at_map` for views mapped from now on.
 pub fn set_commit_at_map(on: bool) {
@@ -519,6 +524,14 @@ impl Physical {
         if view.Value.is_null() {
             return Err(last_error());
         }
+        if AT_MAP.load(Ordering::Relaxed) {
+            let bits = self.pools[&first].bits.clone();
+            for i in 0..pages {
+                if let Ok(true) = bits.commit(n + i) {
+                    watch::backed((page + i) * PAGE, PAGE);
+                }
+            }
+        }
         let view = View { page, pages, cache, protect };
         self.views.insert(at, view);
         self.alias(&view, true);
@@ -532,14 +545,6 @@ impl Physical {
         sections::insert(at, len, section, n * PAGE);
         watch::replaced(at, len);
         watch::mapped(at, len, page * PAGE);
-        if AT_MAP.load(Ordering::Relaxed) {
-            let bits = pool.bits.clone();
-            for i in 0..pages {
-                if let Ok(true) = bits.commit(n + i) {
-                    watch::backed((page + i) * PAGE, PAGE);
-                }
-            }
-        }
         Ok(())
     }
 
@@ -1030,6 +1035,23 @@ pub(crate) mod tests {
     /// Held by every test that changes the title's memory charges, so each can measure its own.
     pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
 
+    /// Pages mapped from now until dropped wait for their first touch (`memory.commit_at_map` off), for the tests of
+    /// that path.
+    struct FirstTouch;
+
+    impl FirstTouch {
+        fn new() -> FirstTouch {
+            set_commit_at_map(false);
+            FirstTouch
+        }
+    }
+
+    impl Drop for FirstTouch {
+        fn drop(&mut self) {
+            set_commit_at_map(true);
+        }
+    }
+
     /// Short of budget for a new section, pages one already has free are still given, fewer than
     /// asked.
     #[test]
@@ -1053,6 +1075,7 @@ pub(crate) mod tests {
     #[test]
     fn pages_are_committed_on_first_use() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _first_touch = FirstTouch::new();
         use windows::Win32::System::Memory::{MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, VirtualAlloc2};
 
         let backed = |page: u64| {
@@ -1113,8 +1136,8 @@ pub(crate) mod tests {
         assert_eq!(free(&pages), CLUSTER as usize);
     }
 
-    /// With `memory.commit_at_map`, mapping a page commits it through the Core's view of its section, before
-    /// anything touches it, and counts it once; without it, a page waits for its first touch.
+    /// With `memory.commit_at_map` (the default), mapping a page commits it through the Core's view of its section,
+    /// before anything touches it, and counts it once; without it, a page waits for its first touch.
     #[test]
     fn a_page_is_committed_when_mapped_with_commit_at_map() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1130,12 +1153,12 @@ pub(crate) mod tests {
         let at =
             unsafe { VirtualAlloc2(None, None, (3 * PAGE) as usize, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS.0, None) } as u64;
         assert_ne!(at, 0);
+        let first_touch = FirstTouch::new();
         map(at, Some(pages[0]), 1, PAGE_NOACCESS.0, 0).expect("mapped");
         assert_eq!(backed(pages[0]), 0, "off: not until it is touched");
-        set_commit_at_map(true);
+        drop(first_touch);
         map(at + PAGE, Some(pages[1]), 1, PAGE_NOACCESS.0, 0).expect("mapped");
         map(at + 2 * PAGE, Some(pages[1]), 1, PAGE_READWRITE.0, 0).expect("mapped again");
-        set_commit_at_map(false);
         assert_eq!(backed(pages[0]), 1, "on: committed as it is mapped, with no access to touch it through, once");
         // SAFETY: the second mapping of the page, read-write and committed.
         assert_eq!(unsafe { ((at + 2 * PAGE) as *const u64).read_volatile() }, 0);
@@ -1150,6 +1173,7 @@ pub(crate) mod tests {
     #[test]
     fn a_fault_commits_while_the_mapping_lock_is_held_and_waits_only_for_a_change_to_its_address() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _first_touch = FirstTouch::new();
         use std::sync::mpsc;
         use std::time::Duration;
         use windows::Win32::System::Memory::{MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, VirtualAlloc2};
@@ -1193,6 +1217,7 @@ pub(crate) mod tests {
     #[test]
     fn a_fault_on_a_committed_page_resumes_while_the_page_allows_the_access() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _first_touch = FirstTouch::new();
         use windows::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
         use windows::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD};
         use windows::Win32::System::Memory::{

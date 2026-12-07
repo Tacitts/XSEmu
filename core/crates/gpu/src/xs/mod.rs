@@ -71,6 +71,7 @@ pub mod rawviews;
 pub mod record;
 #[cfg(windows)]
 mod resource;
+pub mod retire;
 pub mod rootsig;
 pub mod serialized;
 #[cfg(windows)]
