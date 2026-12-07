@@ -255,8 +255,13 @@ private slots:
         QVERIFY(put(community + u"/BUILD.txt"_s, "Larp Community Enhanced Fork v1.2.3 (Linux / Proton)\n"));
         QVERIFY(save(home + u"/.local/share/larp/data"_s, slot(u"slot_2"_s, "larp on Linux")));
         QVERIFY(QDir().mkpath(home + u"/.cache/larp/pipelines"_s));
-        // the launcher's own prefix for SandBar, with the lineage's home in it
+        // the launcher's own prefix for SandBar, with the lineage's home in it and a copy of SandBar
+        // the player unpacked into its drive_c\Games; the launcher's other data is never searched
         QVERIFY(save(launcher + u"/prefixes/sandbar/pfx/drive_c/users/steamuser/AppData/Local/victory/data"_s, slot(u"slot_3"_s, "sandbar's prefix")));
+        const QString sandbar = launcher + u"/prefixes/sandbar/pfx/drive_c/Games/VIctory-SandBar-0.3.2"_s;
+        QVERIFY(put(sandbar + u"/victory.exe"_s, "sandbar stand-in"));
+        QVERIFY(put(sandbar + u"/SOURCE.txt"_s, "VIctory-SandBar 0.3.2\nBuilt from commit 5f53e6a5\n"));
+        QVERIFY(put(launcher + u"/mods/m/darner.exe"_s, "a file in the mod library"));
         // a game Steam installed is not walked into
         QVERIFY(game(steam + u"/steamapps/common/Contoso"_s));
         QVERIFY(game(home + u"/Games/Fabrikam"_s));
@@ -276,6 +281,11 @@ private slots:
         QCOMPARE(d->folder, QDir::cleanPath(darner));
         QCOMPARE(d->home, QDir::cleanPath(user + u"/AppData/Local/darner"_s));
         QCOMPARE(d->saves, 1);
+        const auto* sb = byId(found, u"sandbar"_s);
+        QVERIFY(sb);
+        QCOMPARE(sb->folder, QDir::cleanPath(sandbar));
+        QCOMPARE(sb->home, QDir::cleanPath(launcher + u"/prefixes/sandbar/pfx/drive_c/users/steamuser/AppData/Local/victory"_s));
+        QVERIFY(!byId(found, u"darner"_s, QDir::cleanPath(launcher + u"/mods/m"_s)));
         const auto* c = byId(found, u"larp-community"_s);
         QVERIFY(c);
         QCOMPARE(c->home, QDir::cleanPath(home + u"/.local/share/larp"_s));
