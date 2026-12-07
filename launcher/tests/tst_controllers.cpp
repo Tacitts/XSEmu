@@ -770,10 +770,14 @@ void TestControllers::liteSettingsReachItsRuns()
                   // Play-4GB-VRAM.cmd 8gb, over the 16 GB profile's values
                   {QStringLiteral("ram8gb"), false,
                    {{QStringLiteral("VICTORY_DYNAMIC_SLOTS"), QStringLiteral("262144")}, {QStringLiteral("VICTORY_TEXTURE_STAGE_MB"), QStringLiteral("64")},
-                    {QStringLiteral("VICTORY_CARD_BUFFERS_MB"), QStringLiteral("128")}, {QStringLiteral("VICTORY_WINDOW_IDLE_MS"), QStringLiteral("1500")},
+                    {QStringLiteral("VICTORY_TEXTURE_MAX_DIM"), QStringLiteral("256")},
+                    {QStringLiteral("VICTORY_CARD_BUFFERS_MB"), QStringLiteral("128")}, {QStringLiteral("VICTORY_WINDOW_KB"), QStringLiteral("256")},
+                    {QStringLiteral("VICTORY_WINDOW_IDLE_MS"), QStringLiteral("1000")}, {QStringLiteral("VICTORY_LIBRARY_IDLE_MS"), QStringLiteral("15000")},
                     {QStringLiteral("VICTORY_SEND_SPARE_MB"), QStringLiteral("16")}},
                    {{QStringLiteral("VICTORY_DYNAMIC_SLOTS"), QStringLiteral("524288")}, {QStringLiteral("VICTORY_TEXTURE_STAGE_MB"), QStringLiteral("256")},
-                    {QStringLiteral("VICTORY_CARD_BUFFERS_MB"), QStringLiteral("512")}, {QStringLiteral("VICTORY_WINDOW_IDLE_MS"), QStringLiteral("2000")},
+                    {QStringLiteral("VICTORY_TEXTURE_MAX_DIM"), QStringLiteral("512")},
+                    {QStringLiteral("VICTORY_CARD_BUFFERS_MB"), QStringLiteral("512")}, {QStringLiteral("VICTORY_WINDOW_KB"), QStringLiteral("512")},
+                    {QStringLiteral("VICTORY_WINDOW_IDLE_MS"), QStringLiteral("2000")}, {QStringLiteral("VICTORY_LIBRARY_IDLE_MS"), QStringLiteral("120000")},
                     {QStringLiteral("VICTORY_SEND_SPARE_MB"), QStringLiteral("32")}}}});
 }
 
