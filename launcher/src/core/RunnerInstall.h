@@ -59,6 +59,12 @@ public:
     // folder keeps its copy, because the replaced program is kept for a rollback. False when a copy
     // failed, so the caller can leave the old folder alone rather than delete the only copy.
     static bool copyPlacedRuntime(const RunnerSpec& spec, const QString& oldInstallDir);
+    // Makes the setup steps' state files (SetupStep::state) in toInstallDir what they are in
+    // fromInstallDir: each one there is copied over, each one missing there is removed. An update and
+    // a rebuild carry them from the replaced copy, a rollback from the copy it puts aside, so an undo
+    // run from the copy that runs next still finds what its apply kept. The source keeps its files.
+    // False when a file could not be copied or removed.
+    static bool carrySetupState(const RunnerSpec& spec, const QString& fromInstallDir, const QString& toInstallDir);
     // Puts the runtime back from the copy kept for a rollback (<installDir>.old) when the installed
     // copy lost it: an update from before the carry, a crash between the swap and the copy, or a
     // deleted file. Warm-up and launch call this before refusing on a missing runtime, so the repair

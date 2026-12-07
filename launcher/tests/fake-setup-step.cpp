@@ -6,6 +6,9 @@
 //   na      exit 3 (nothing to do on this PC); its last line says whether FAKE_SETUP_CLEARED reached it
 //   odd     exit 42 (a code no step declares)
 //   hang    prints a line, then never ends on its own
+// With FAKE_SETUP_BACKUP set, set also keeps a backup file there (as a script that saves the old value
+// beside itself does), and remove puts the setting back only from that backup: without it, it says
+// there is nothing to put back and leaves the setting set.
 // Every run appends "<mode> <elevated 0|1>" to FAKE_SETUP_LOG.
 #include <QCoreApplication>
 #include <QFile>
@@ -18,6 +21,7 @@ int main(int argc, char** argv)
     const QString mode = app.arguments().value(1);
     const bool elevated = qEnvironmentVariable("FAKE_SETUP_ELEVATED") == QLatin1String("1");
     const QString state = qEnvironmentVariable("FAKE_SETUP_STATE");
+    const QString backup = qEnvironmentVariable("FAKE_SETUP_BACKUP");
     QFile log(qEnvironmentVariable("FAKE_SETUP_LOG"));
     if (log.open(QIODevice::Append | QIODevice::Text))
         QTextStream(&log) << mode << ' ' << (elevated ? 1 : 0) << '\n';
@@ -33,6 +37,12 @@ int main(int argc, char** argv)
             out << "writing the setting needs administrator rights\n";
             return 2;
         }
+        if (!backup.isEmpty()) {
+            QFile kept(backup);
+            if (!kept.open(QIODevice::WriteOnly))
+                return 1;
+            kept.write("not set before\n");
+        }
         QFile f(state);
         out << "the setting was written\n";
         return f.open(QIODevice::WriteOnly) ? 0 : 1;
@@ -40,6 +50,13 @@ int main(int argc, char** argv)
     if (mode == QLatin1String("remove")) {
         if (!elevated)
             return 2;
+        if (!backup.isEmpty()) {
+            if (!QFile::exists(backup)) {
+                out << "no backup: nothing to put back\n";
+                return 0;
+            }
+            QFile::remove(backup);
+        }
         QFile::remove(state);
         return 0;
     }

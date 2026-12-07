@@ -2,16 +2,20 @@
 // command runs as administrator only when asked to and then once, through the elevator (a stand-in here
 // that runs fake-setup-step with FAKE_SETUP_ELEVATED=1, as Windows' prompt would run it as administrator).
 #include "AppSettings.h"
+#include "RunnerInstall.h"
 #include "RunnerSetup.h"
 #include "shell/LaunchErrors.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QUrl>
 
 namespace {
 
@@ -68,6 +72,7 @@ private slots:
     void theRunnersClearedEnvironmentDoesNotReachIt();
     void aPowerShellScriptRunsThroughPowerShell();
     void anExitSaysTheHint();
+    void anUndoAfterAnUpdateStillFindsWhatTheApplyKept();
 
 private:
     // One runner with one step whose program is the stand-in; its "setting" lives in m_dir.
@@ -374,6 +379,71 @@ void TestRunnerSetup::anExitSaysTheHint()
     info.hint = QStringLiteral("larp needs the NVIDIA driver profile, which is not set on this PC.");
     const QString hinted = LaunchErrors::describeExit(info).body;
     QCOMPARE(hinted, plain + QLatin1Char(' ') + info.hint);
+}
+
+
+// A step whose apply keeps a backup inside the install (its state): an update moves the runner to a new
+// copy and keeps the old one for a rollback, and carries the backup into the new copy, so Remove run
+// from there still finds it and puts the setting back. A rollback carries it the other way.
+void TestRunnerSetup::anUndoAfterAnUpdateStillFindsWhatTheApplyKept()
+{
+    qputenv("XSEMU_RUNNERS_DIR", m_dir->filePath(QStringLiteral("runners")).toUtf8());
+    Step st = step(Step::Elevate::Always);
+    st.check = command(QStringLiteral("status"), {{0, O::Done}, {1, O::NotDone}});
+    st.undo = command(QStringLiteral("remove"), {{0, O::Done}, {2, O::NeedsAdmin}});
+    st.undoAction = QStringLiteral("Remove driver setting");
+    st.state = {QStringLiteral("kept/profile-backup.txt")};
+    RunnerSpec s = spec(st);
+    s.install = RunnerSpec::Install::ReleaseAsset;
+    s.linuxBuild.support = RunnerSpec::LinuxSupport::Supported;
+    s.executable = QStringLiteral("engine.exe");
+    s.assetName = QStringLiteral("engine.exe");
+    const auto install = [this, &s](const QString& tag, const QByteArray& bytes) {
+        const QString asset = m_dir->filePath(tag + QStringLiteral(".exe"));
+        QFile f(asset);
+        if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+            return QStringLiteral("could not write the asset");
+        f.close();
+        s.releaseTag = tag;
+        s.assetUrl = QUrl::fromLocalFile(asset).toString();
+        s.assetSha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+        RunnerInstall in(s);
+        QSignalSpy done(&in, &RunnerInstall::finished);
+        in.start();
+        if (!done.wait(30000))
+            return QStringLiteral("timed out");
+        return done.first().at(0).toBool() ? QString() : done.first().at(1).toString();
+    };
+    QString failed = install(QStringLiteral("v1"), "first build\n");
+    QVERIFY2(failed.isEmpty(), qPrintable(failed));
+    const QString app = s.installDir();
+    const QString backup = QDir(app).filePath(st.state.first());
+    QVERIFY(QDir().mkpath(QFileInfo(backup).absolutePath()));
+    qputenv("FAKE_SETUP_BACKUP", backup.toUtf8());
+
+    RunnerSetup::Result r = runAndWait(*m_setup, s, st, Mode::Apply, true);
+    QCOMPARE(r.outcome, O::Done);
+    QVERIFY(settingSet());
+    QVERIFY(QFile::exists(backup));
+
+    failed = install(QStringLiteral("v2"), "second build\n");
+    QVERIFY2(failed.isEmpty(), qPrintable(failed));
+    QFile exe(QDir(app).filePath(s.executable));
+    QVERIFY(exe.open(QIODevice::ReadOnly));
+    QCOMPARE(exe.readAll(), QByteArray("second build\n"));
+    QVERIFY(QFile::exists(backup));                                               // carried into the new copy
+    QVERIFY(QFile::exists(QDir(app + QStringLiteral(".old")).filePath(st.state.first()))); // and kept in the old one
+
+    r = runAndWait(*m_setup, s, st, Mode::Undo, true);
+    QCOMPARE(r.outcome, O::Done);
+    QVERIFY(!settingSet()); // the backup was found, so the setting was put back
+    QVERIFY(!QFile::exists(backup));
+
+    // a rollback makes the restored copy hold what the copy it puts aside holds: nothing, now
+    QVERIFY(RunnerInstall::carrySetupState(s, app, app + QStringLiteral(".old")));
+    QVERIFY(!QFile::exists(QDir(app + QStringLiteral(".old")).filePath(st.state.first())));
+    qunsetenv("FAKE_SETUP_BACKUP");
+    qunsetenv("XSEMU_RUNNERS_DIR");
 }
 
 QTEST_MAIN(TestRunnerSetup)

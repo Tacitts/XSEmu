@@ -221,6 +221,7 @@ struct RunnerSpec {
         std::optional<Command> undo;
         Elevate elevate = Elevate::Never;
         bool checkEveryPlay = false; // checked again before every Play once done (a cheap check)
+        QStringList state; // files inside the install it writes and its undo reads back; they follow the copy that runs
     };
     QList<SetupStep> setup;
     // What a key does in the game, for the runner's page ("F10", "the settings menu").

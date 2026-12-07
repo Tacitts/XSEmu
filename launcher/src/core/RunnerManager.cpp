@@ -908,6 +908,8 @@ bool RunnerManager::rollback(const QString& id, QString* error)
                               : QStringLiteral("Could not record the rollback of %1, and its two copies could not be put back in order; install the version you want again.")
                                     .arg(spec->name));
     }
+    // what the setup steps kept follows the player to the copy that runs now, so an undo still finds it
+    RunnerInstall::carrySetupState(*spec, old, app);
     if (restoredSpec && !storedKey.isEmpty()) {
         m_custom.insert_or_assign(id, *restoredSpec);
         m_settings->setCustomRunner(storedKey, restoredEntry);
@@ -1173,7 +1175,8 @@ bool RunnerManager::startInstall(const QString& id, const RunnerSpec& chosen, QS
             if (ok) {
                 bool carried = true;
                 if (const RunnerSpec* now = this->spec(id))
-                    carried = RunnerInstall::copyPlacedRuntime(*now, rebuild.oldInstallDir);
+                    carried = RunnerInstall::copyPlacedRuntime(*now, rebuild.oldInstallDir)
+                              && RunnerInstall::carrySetupState(*now, rebuild.oldInstallDir, now->installDir());
                 // a copy that did not land leaves the old folder alone: it still has the only copy
                 if (carried)
                     QThreadPool::globalInstance()->start([dir = rebuild.oldDir] { QDir(dir).removeRecursively(); });

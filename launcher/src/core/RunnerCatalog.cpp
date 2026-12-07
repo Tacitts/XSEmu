@@ -540,6 +540,11 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
                                              {"always", RunnerSpec::SetupStep::Elevate::Always}},
                                  RunnerSpec::SetupStep::Elevate::Never);
         step.checkEveryPlay = st.flag("checkEveryPlay");
+        step.state = st.list("state");
+        for (const QString& file : std::as_const(step.state)) {
+            if (!isInside(file))
+                st.failField(QStringLiteral("state"), QStringLiteral("names %1, which is outside the install").arg(file));
+        }
         for (const RunnerSpec::SetupStep& other : std::as_const(s.setup)) {
             if (other.key == step.key)
                 st.failField(QStringLiteral("key"), QStringLiteral("is used by another step"));

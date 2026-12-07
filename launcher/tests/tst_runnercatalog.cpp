@@ -1022,7 +1022,8 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
                            {QStringLiteral("apply"), command({}, {{QStringLiteral("0"), QStringLiteral("done")}, {QStringLiteral("2"), QStringLiteral("needsAdmin")}, {QStringLiteral("3"), QStringLiteral("notApplicable")}})},
                            {QStringLiteral("undo"), command({QStringLiteral("-Remove")}, {{QStringLiteral("0"), QStringLiteral("done")}})},
                            {QStringLiteral("elevate"), QStringLiteral("always")},
-                           {QStringLiteral("checkEveryPlay"), true}};
+                           {QStringLiteral("checkEveryPlay"), true},
+                           {QStringLiteral("state"), QJsonArray{QStringLiteral("setting-backup.txt")}}};
     const QJsonObject setting{{QStringLiteral("key"), QStringLiteral("budget")},
                               {QStringLiteral("label"), QStringLiteral("Budget")},
                               {QStringLiteral("runnerArguments"), QJsonArray{QStringLiteral("--budget"), QStringLiteral("{value}")}},
@@ -1045,6 +1046,7 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
         {broken(QStringLiteral("odd-code"), QStringLiteral("apply"), command({}, {{QStringLiteral("zero"), QStringLiteral("done")}})), QStringLiteral("not an exit code and an outcome")},
         {broken(QStringLiteral("no-codes"), QStringLiteral("apply"), QJsonObject{{QStringLiteral("args"), QJsonArray{}}}), QStringLiteral("setup[].apply.exitCodes is missing")},
         {broken(QStringLiteral("outside"), QStringLiteral("program"), QStringLiteral("../other.exe")), QStringLiteral("setup[].program is outside the install")},
+        {broken(QStringLiteral("state-outside"), QStringLiteral("state"), QJsonArray{QStringLiteral("../backup.txt")}), QStringLiteral("setup[].state names ../backup.txt, which is outside the install")},
         {broken(QStringLiteral("undo-unnamed"), QStringLiteral("undoAction"), QJsonValue::Undefined), QStringLiteral("names undo and undoAction together, or neither")},
         {broken(QStringLiteral("new-elevate"), QStringLiteral("elevate"), QStringLiteral("sometimes")), QStringLiteral("setup[].elevate")},
         {broken(QStringLiteral("no-action"), QStringLiteral("action"), QJsonValue::Undefined), QStringLiteral("setup[].action is missing")},
@@ -1077,6 +1079,7 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
     QCOMPARE(st.apply.outcome(3), O::NotApplicable);
     QCOMPARE(st.apply.outcome(7), O::Failed); // a code not listed
     QCOMPARE(st.undoAction, QStringLiteral("Remove driver setting"));
+    QCOMPARE(st.state, QStringList{QStringLiteral("setting-backup.txt")});
     QCOMPARE(r.keys.size(), 1);
     QCOMPARE(r.keys.first().keys, QStringLiteral("F10"));
     QCOMPARE(r.settings.first().runnerArguments, (QStringList{QStringLiteral("--budget"), QStringLiteral("{value}")}));
@@ -1118,6 +1121,7 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
     QCOMPARE(gimzzy->setup.first().elevate, RunnerSpec::SetupStep::Elevate::Always);
     QVERIFY(gimzzy->setup.first().check && gimzzy->setup.first().undo);
     QCOMPARE(gimzzy->setup.first().undo->args, QStringList{QStringLiteral("-Remove")});
+    QCOMPARE(gimzzy->setup.first().state, QStringList{QStringLiteral("Gimzzy-Larp1/nvidia-profile-backup.txt")});
     // larp (Community)'s nv-profile always exits 0 alone, so it has no check: its apply runs as administrator
     // on the player's word, and its answer is kept
     const RunnerSpec* community = find(QStringLiteral("larp-community"));

@@ -324,7 +324,16 @@
                 "enum": ["never", "needsAdmin", "always"],
                 "description": "When the apply or undo may run as administrator, always after the player chose it and through Windows' prompt: never (the default), once it answered needsAdmin as the player, or from the start (a script that only works as administrator)."
               },
-              "checkEveryPlay": {"type": "boolean", "description": "Checked again before every Play once set (for a check that takes a moment); otherwise a step that is set is not run again before Play."}
+              "checkEveryPlay": {"type": "boolean", "description": "Checked again before every Play once set (for a check that takes a moment); otherwise a step that is set is not run again before Play."},
+              "state": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!(.*[/\\\\])?\\.\\.([/\\\\]|$)).+$"
+                },
+                "description": "Files inside the install that the step writes and its undo reads back (a backup of what the apply changed). An update or a rebuild carries them into the new copy, and a rollback into the copy it restores, so the undo still finds them. Launchers older than this field ignore it."
+              }
             },
             "dependentRequired": {"undo": ["undoAction"], "undoAction": ["undo"]}
           }

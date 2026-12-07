@@ -733,6 +733,36 @@ bool RunnerInstall::copyPlacedRuntime(const RunnerSpec& spec, const QString& old
     return true;
 }
 
+bool RunnerInstall::carrySetupState(const RunnerSpec& spec, const QString& fromInstallDir, const QString& toInstallDir)
+{
+    bool ok = true;
+    for (const RunnerSpec::SetupStep& step : spec.setup) {
+        for (const QString& file : step.state) {
+            const QString from = QDir(fromInstallDir).filePath(file);
+            const QString to = QDir(toInstallDir).filePath(file);
+            if (!QFileInfo(from).isFile()) {
+                if (QFileInfo::exists(to) && !QFile::remove(to))
+                    ok = false;
+                continue;
+            }
+            // copied under another name and renamed into place, so a copy cut short is never read as the state
+            const QString partial = to + QStringLiteral(".part");
+            QFile::remove(partial);
+            if (!QDir().mkpath(QFileInfo(to).absolutePath()) || !QFile::copy(from, partial)) {
+                QFile::remove(partial);
+                ok = false;
+                continue;
+            }
+            QFile::remove(to);
+            if (!QFile::rename(partial, to)) {
+                QFile::remove(partial);
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
 bool RunnerInstall::ensurePlacedRuntime(const RunnerSpec& spec)
 {
     if (spec.runtimeFile.isEmpty())
@@ -875,6 +905,8 @@ void RunnerInstall::finishInstall(const QString& stagingDir)
     }
     if (!copyPlacedRuntime(m_spec, old))
         log(QStringLiteral("%1 could not be copied from the previous copy of %2; place it beside the new copy again.").arg(m_spec.runtimeFile, m_spec.name));
+    if (QFileInfo(old).isDir() && !carrySetupState(m_spec, old, app))
+        log(QStringLiteral("What %1's setup steps kept could not all be copied from the previous copy; an undo may not find it.").arg(m_spec.name));
     QFile::setPermissions(QDir(app).filePath(executable), QFile::permissions(QDir(app).filePath(executable)) | QFile::ExeOwner);
     // the install record is what makes the runner Installed: a copy without one is not installed
     QSaveFile f(QDir(m_dir).filePath(QStringLiteral("runner.json")));
