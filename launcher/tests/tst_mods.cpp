@@ -498,10 +498,10 @@ void TestMods::aRunningLaunchersModsAreLeftAlone()
     f.close();
     // the same pid with another start time is a program that reused it, not the launcher
     journal.insert(QStringLiteral("pid"), double(other.processId()));
-    journal.insert(QStringLiteral("started"), double(started + 1));
+    journal.insert(QStringLiteral("started"), QString::number(started + 1));
     write(record, QJsonDocument(journal).toJson());
     QVERIFY(!ModDeploy::ownerRunning(m_mods, game.titleId()));
-    journal.insert(QStringLiteral("started"), double(started));
+    journal.insert(QStringLiteral("started"), QString::number(started));
     write(record, QJsonDocument(journal).toJson());
 
     QVERIFY(ModDeploy::ownerRunning(m_mods, game.titleId()));

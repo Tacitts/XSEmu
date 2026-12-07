@@ -166,7 +166,7 @@ Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot,
     const QString into = plugins.isEmpty() ? QString() : QDir::cleanPath(RunnerSpec::expand(spec.mods.pluginsInto, runnerTokens));
     QJsonObject journal{{QStringLiteral("runner"), spec.id}, {QStringLiteral("linked"), linked}, {QStringLiteral("into"), into},
                         {QStringLiteral("pid"), QCoreApplication::applicationPid()},
-                        {QStringLiteral("started"), double(processStartedAt(QCoreApplication::applicationPid()))}};
+                        {QStringLiteral("started"), QString::number(processStartedAt(QCoreApplication::applicationPid()))}};
     QJsonArray entries;
     for (const auto& plugin : std::as_const(plugins))
         entries.append(QJsonObject{{QStringLiteral("name"), plugin.first}, {QStringLiteral("original"), QFileInfo::exists(QDir(into).filePath(plugin.first))}});
@@ -315,6 +315,8 @@ qint64 processStartedAt(qint64 pid)
     if (pid <= 0)
         return 0;
 #ifdef Q_OS_WIN
+    // PROCESS_QUERY_LIMITED_INFORMATION is granted for the same user's processes at any integrity
+    // level, so a launcher of this user (whose data this is) can always be read
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
     if (!h)
         return 0;
@@ -341,7 +343,7 @@ bool ownerRunning(const QString& modsRoot, const QString& game)
         return false;
     const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
     const qint64 pid = qint64(o.value(QLatin1String("pid")).toDouble());
-    const qint64 started = qint64(o.value(QLatin1String("started")).toDouble());
+    const qint64 started = o.value(QLatin1String("started")).toString().toLongLong(); // a string: a FILETIME does not fit a double
     // the pid alone may belong to another program by now (a reboot, a crash long ago): it is the
     // launcher that wrote the record only while the process with that pid started when it did
     return pid != QCoreApplication::applicationPid() && started != 0 && processStartedAt(pid) == started;
