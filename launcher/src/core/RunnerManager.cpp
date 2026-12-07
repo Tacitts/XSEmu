@@ -1446,7 +1446,7 @@ bool RunnerManager::adopt(const RunnerDetect::Install& found, Adoption how, QStr
         // the catalog's install is
         jobs.append({found.program, app, kept});
     } else {
-        // the package is a folder below the catalog's root (Larp\, Gimzzy-Larp1\): it goes where the
+        // the package is a folder below the catalog's root (Larp\, d\): it goes where the
         // catalog's program path puts it
         const QString rel = QDir(found.folder).relativeFilePath(found.executable);
         const QString exe = QDir::cleanPath(spec->executable);

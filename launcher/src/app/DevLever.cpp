@@ -831,8 +831,8 @@ RunnerDetect::Result foundOnThisPc()
     larp.how = QStringLiteral("Its program is the catalog's larp %1 (SHA-256)").arg(larp.version);
     RunnerDetect::Install gimzzy;
     gimzzy.runnerId = QStringLiteral("larp-gimzzy");
-    gimzzy.folder = QStringLiteral("D:\\Games\\Gimzzy-Larp_3\\Gimzzy-Larp1");
-    gimzzy.program = QStringLiteral("D:\\Games\\Gimzzy-Larp_3");
+    gimzzy.folder = QStringLiteral("D:\\Games\\GimzzyLarpV3.0.0\\d");
+    gimzzy.program = QStringLiteral("D:\\Games\\GimzzyLarpV3.0.0");
     gimzzy.executable = gimzzy.folder + QStringLiteral("\\bin\\larp.exe");
     gimzzy.home = QStringLiteral("C:\\Users\\player\\AppData\\Roaming\\GimzzyLarp");
     gimzzy.cache = QStringLiteral("E:\\LarpCache\\GimzzyLarpCache");

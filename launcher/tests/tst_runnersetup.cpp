@@ -362,8 +362,8 @@ void TestRunnerSetup::aPowerShellScriptRunsThroughPowerShell()
     s.executable = QStringLiteral("bin/larp.exe");
     Step own;
     QVERIFY(RunnerSetup::programPath(s, own).endsWith(QStringLiteral("app/bin/larp.exe")));
-    own.program = QStringLiteral("Gimzzy-Larp1/bin/nvidia-profile.ps1");
-    QVERIFY(RunnerSetup::programPath(s, own).endsWith(QStringLiteral("app/Gimzzy-Larp1/bin/nvidia-profile.ps1")));
+    own.program = QStringLiteral("d/bin/nvidia-profile.ps1");
+    QVERIFY(RunnerSetup::programPath(s, own).endsWith(QStringLiteral("app/d/bin/nvidia-profile.ps1")));
 }
 
 void TestRunnerSetup::anExitSaysTheHint()
