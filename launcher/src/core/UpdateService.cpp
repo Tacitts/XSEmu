@@ -503,7 +503,7 @@ void UpdateService::runInstall(const ReleasePart& releasePart)
     const auto fail = [this](const QString& why) {
         post([this, why] { finishFailed(why); });
     };
-    const QString updateDir = join(m_appDir, QString::fromLatin1(kUpdateDir));
+    const QString updateDir = stagingDir();
     removeTree(updateDir);
     if (!QDir().mkpath(updateDir)) {
         fail(QStringLiteral("Could not write to %1.").arg(QDir::toNativeSeparators(m_appDir)));
@@ -612,6 +612,15 @@ void UpdateService::restarting()
     });
 }
 
+QString UpdateService::stagingDir() const
+{
+    // beside an AppImage, whose folder is the player's own (~/Applications, Downloads), a hidden folder
+    // named after it, which nothing else would use
+    if (!m_appImage.isEmpty())
+        return join(m_appDir, QStringLiteral(".%1.xsemu-update").arg(QFileInfo(m_appImage).fileName()));
+    return join(m_appDir, QString::fromLatin1(kUpdateDir));
+}
+
 void UpdateService::replaceAppImage(const QString& asset, const ReleasePart& releasePart)
 {
     const auto fail = [this](const QString& why) {
@@ -624,6 +633,7 @@ void UpdateService::replaceAppImage(const QString& asset, const ReleasePart& rel
         fail(QStringLiteral("Could not put %1 in place of %2: %3.").arg(releasePart.asset, m_appImage, QString::fromLocal8Bit(std::strerror(errno))));
         return;
     }
+    removeTree(stagingDir());
     // the new launcher starts once this one has quit, without the old AppImage's runtime variables
     const QStringList args = {QStringLiteral("-c"),
                               QStringLiteral("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; unset APPDIR APPIMAGE ARGV0 OWD; exec \"$2\""),

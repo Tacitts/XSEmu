@@ -136,6 +136,7 @@ private:
     void runCheck(const CheckInputs& in);
     void runInstall(const ReleasePart& releasePart);
     void replaceAppImage(const QString& asset, const ReleasePart& releasePart);
+    QString stagingDir() const; // where a download waits: <app dir>/update, or a hidden folder beside the AppImage
     void restarting();
     void stepTestInstall();
     void noteTestLever(const QString& line);

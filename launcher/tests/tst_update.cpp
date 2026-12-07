@@ -708,6 +708,9 @@ private slots:
     // Linux entry, puts the new AppImage over its own file, executable, and starts it once it has quit.
     void anAppImageReplacesItself()
     {
+#ifdef Q_OS_WIN
+        QSKIP("an AppImage is Linux's");
+#endif
         Fixture f;
         Fake::Options options;
         options.appImage = QByteArray("the new AppImage");
@@ -718,6 +721,12 @@ private slots:
         QVERIFY(old.open(QIODevice::WriteOnly));
         old.write("the old AppImage");
         old.close();
+        // the player's own folder named update, beside the AppImage, is not the launcher's
+        QVERIFY(QDir().mkpath(QDir(f.appDir).filePath(QStringLiteral("update"))));
+        QFile mine(QDir(f.appDir).filePath(QStringLiteral("update/notes.txt")));
+        QVERIFY(mine.open(QIODevice::WriteOnly));
+        mine.write("the player's");
+        mine.close();
 
         AppSettings settings(f.appSettingsIni);
         settings.setPrereleaseUpdates(true);
@@ -742,6 +751,10 @@ private slots:
         QVERIFY(gate.isFree());
         QCOMPARE(bytesOf(appImage), QByteArray("the new AppImage"));
         QVERIFY(QFileInfo(appImage).isExecutable());
+        QCOMPARE(bytesOf(mine.fileName()), QByteArray("the player's"));
+        QStringList left = QDir(f.appDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+        left.sort();
+        QCOMPARE(left, (QStringList{QStringLiteral("XSEmu.AppImage"), QStringLiteral("core"), QStringLiteral("update")}));
         QVERIFY(updater.started);
         QCOMPARE(updater.arguments.value(0), QStringLiteral("-c"));
         QCOMPARE(updater.arguments.mid(3), (QStringList{QString::number(QCoreApplication::applicationPid()), QDir::cleanPath(appImage)}));
