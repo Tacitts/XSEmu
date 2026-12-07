@@ -503,23 +503,37 @@ void TestRunners::larpAmdLaunchesAsItsRelease()
     qputenv("LARP_HOST_MAX_WAVE", "32");
     qputenv("LARP_SHADER_REPLACE", "0");
     const QProcessEnvironment defaults = l->processEnvironment(lockhart, {}, false);
-    const QProcessEnvironment chosen = l->processEnvironment(lockhart, {{QStringLiteral("darnerMouse"), true}, {QStringLiteral("gpuDebug"), true}}, false,
+    const QProcessEnvironment chosen = l->processEnvironment(lockhart,
+                                                             {{QStringLiteral("darnerMouse"), true}, {QStringLiteral("gpuDebug"), false}, {QStringLiteral("fgHudless"), true},
+                                                              {QStringLiteral("pipelineHold"), true}, {QStringLiteral("keepGameTaa"), true}},
+                                                             false,
                                                              {{QStringLiteral("heapFirstLane"), QStringLiteral("0")}, {QStringLiteral("waveLanes"), QStringLiteral("64")},
-                                                              {QStringLiteral("fsrFgVersion"), QStringLiteral("3.1")}, {QStringLiteral("frameRate"), QStringLiteral("40")}});
+                                                              {QStringLiteral("fsrFgVersion"), QStringLiteral("3.1")}, {QStringLiteral("frameRate"), QStringLiteral("40")},
+                                                              {QStringLiteral("cpuCores"), QStringLiteral("free")}, {QStringLiteral("compileThreads"), QStringLiteral("max")},
+                                                              {QStringLiteral("antiLag2"), QStringLiteral("0")}});
     qunsetenv("LARP_HEAP_FIRST_LANE");
     qunsetenv("LARP_HOST_MAX_WAVE");
     qunsetenv("LARP_SHADER_REPLACE");
-    QCOMPARE(larpNames(defaults), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_PATH")}));
-    QCOMPARE(defaults.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("60"));
-    QCOMPARE(larpNames(chosen), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_D3D12_DRED"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"),
-                                             QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_FG_VERSION"), QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_HEAP_FIRST_LANE"),
-                                             QStringLiteral("LARP_HOST_MAX_WAVE"), QStringLiteral("LARP_MNK")}));
+    // 4.5.1's launch.ps1: GPU crash data on and HUD-less frame generation off by default, and no frame-rate cap unless one is chosen
+    QCOMPARE(larpNames(defaults), (QStringList{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_D3D12_DRED"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_PATH"),
+                                               QStringLiteral("LARP_FG_HUDLESS"), QStringLiteral("LARP_FSR_PATH")}));
+    QCOMPARE(defaults.value(QStringLiteral("LARP_D3D12_DRED")), QStringLiteral("1"));
+    QCOMPARE(defaults.value(QStringLiteral("LARP_FG_HUDLESS")), QStringLiteral("0"));
+    QCOMPARE(larpNames(chosen), (QStringList{QStringLiteral("LARP_ANTILAG2"), QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_CORES"), QStringLiteral("LARP_DATA_DIR"),
+                                             QStringLiteral("LARP_DLSS_PATH"), QStringLiteral("LARP_FG_HUDLESS"), QStringLiteral("LARP_FRAME_RATE"), QStringLiteral("LARP_FSR_FG_VERSION"),
+                                             QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_HEAP_FIRST_LANE"), QStringLiteral("LARP_HOST_MAX_WAVE"), QStringLiteral("LARP_KEEP_GAME_TAA"),
+                                             QStringLiteral("LARP_MNK"), QStringLiteral("LARP_PIPELINE_HOLD"), QStringLiteral("LARP_PRELOAD_THREADS")}));
     QCOMPARE(chosen.value(QStringLiteral("LARP_HEAP_FIRST_LANE")), QStringLiteral("0"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_HOST_MAX_WAVE")), QStringLiteral("64"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_FSR_FG_VERSION")), QStringLiteral("3.1"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("40"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_MNK")), QStringLiteral("1"));
-    QCOMPARE(chosen.value(QStringLiteral("LARP_D3D12_DRED")), QStringLiteral("1"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_FG_HUDLESS")), QStringLiteral("1"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_PIPELINE_HOLD")), QStringLiteral("drawn"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_KEEP_GAME_TAA")), QStringLiteral("1"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_CORES")), QStringLiteral("free"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_PRELOAD_THREADS")), QStringLiteral("max"));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_ANTILAG2")), QStringLiteral("0"));
 }
 
 // larp (GIMZZY) starts the way its package's bin/launch.ps1 does, from inside the package's one
@@ -589,8 +603,8 @@ void TestRunners::victoryLite()
     QCOMPARE(lite->repo, QStringLiteral("vix0e0e/VIctory-LITE"));
     QCOMPARE(lite->licence, QStringLiteral("GPL-3.0"));
     QCOMPARE(lite->install, RunnerSpec::Install::BuildFromSource);
-    QCOMPARE(lite->commit, QStringLiteral("f702b8022a9f525787af5f804e97ec0b4cb2e5dd"));
-    QCOMPARE(lite->tree, QStringLiteral("9c5fa4aa2f5c9ef3510ef1fbe5cdc77918176d99"));
+    QCOMPARE(lite->commit, QStringLiteral("7b26ecbae1ada4f6015503439c1bba134f3b0213"));
+    QCOMPARE(lite->tree, QStringLiteral("afa3dba71e2ba0837d549af191148f0fdfa190e2"));
     QVERIFY(lite->isPinned());
     QCOMPARE(lite->executable, QStringLiteral("victory.exe"));
     QCOMPARE(lite->buildSteps.size(), 1);
@@ -857,13 +871,13 @@ void TestRunners::darnerRunner()
 
     // the pin: one exe from the tag's release, from the first of its homes that serves it, by its SHA-256
     QCOMPARE(dn->install, RunnerSpec::Install::ReleaseAsset);
-    QCOMPARE(dn->releaseTag, QStringLiteral("v2026.12.01.02"));
-    QCOMPARE(dn->assetSha256, QStringLiteral("58f8193edfbf0b34f1bf1fd49dcced1666bba9c7446907de11cfe4311b703c29"));
+    QCOMPARE(dn->releaseTag, QStringLiteral("v2026.12.04.01"));
+    QCOMPARE(dn->assetSha256, QStringLiteral("21882f3e20f6462fb3d7ebfad295f9defde65593789289eb0adaaf88ff026669"));
     QCOMPARE(dn->executable, QStringLiteral("darner.exe"));
     QCOMPARE(dn->assetName, dn->executable);
-    QCOMPARE(dn->downloadUrls(), (QStringList{QStringLiteral("https://git.gtahub.st/TrustNo1/Darner/releases/download/v2026.12.01.02/darner.exe"),
-                                              QStringLiteral("https://git.gtahub.st/github/codeberg.org--TrustNo1-Coder--Darner/releases/download/v2026.12.01.02/darner.exe"),
-                                              QStringLiteral("https://github.com/tyr0nsur/Darner/releases/download/v2026.12.01.02/darner.exe")}));
+    QCOMPARE(dn->downloadUrls(), (QStringList{QStringLiteral("https://git.gtahub.st/TrustNo1/Darner/releases/download/v2026.12.04.01/darner.exe"),
+                                              QStringLiteral("https://git.gtahub.st/github/codeberg.org--TrustNo1-Coder--Darner/releases/download/v2026.12.04.01/darner.exe"),
+                                              QStringLiteral("https://github.com/tyr0nsur/Darner/releases/download/v2026.12.04.01/darner.exe")}));
     QCOMPARE(dn->sourceLabel(), QStringLiteral("community mirror: TrustNo1/Darner"));
     // a repository on a forge: the update check asks it, so a newer Darner is offered (without a repo it never was)
     QCOMPARE(RunnerUpdate::apiBase(*dn), QUrl(QStringLiteral("https://git.gtahub.st/api/v1")));
