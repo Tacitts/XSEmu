@@ -233,6 +233,63 @@ private slots:
 
     void init() { reset(); }
 
+    // Linux (docs/launcher-linux.md): installs inside Wine prefixes (Steam's compatdata, the launcher's
+    // own) keep their homes in that prefix's AppData, larp's Linux package keeps its own under
+    // ~/.local/share/larp and ~/.cache/larp, and Steam's game folders are never walked.
+    void findsInstallsThroughWinePrefixesAndLinuxHomes()
+    {
+        QTemporaryDir root;
+        const QString home = root.filePath(u"home"_s);
+        const QString launcher = root.filePath(u"launcher"_s);
+        const QString steam = home + u"/.local/share/Steam"_s;
+        const QString user = steam + u"/steamapps/compatdata/4242/pfx/drive_c/users/steamuser"_s;
+        // Darner unpacked in a Proton prefix's Downloads, its home where it puts it on Windows
+        const QString darner = user + u"/Downloads/darner"_s;
+        QVERIFY(put(darner + u"/darner.exe"_s, "darner stand-in"));
+        QVERIFY(save(user + u"/AppData/Local/darner/data"_s, slot(u"slot_1"_s, "darner in a prefix")));
+        // larp (Community)'s Linux package in ~/Games, run by its own linux/run.sh before the launcher
+        const QString community = home + u"/Games/larp-linux/Larp"_s;
+        QVERIFY(put(community + u"/bin/larp.exe"_s, "community stand-in"));
+        QVERIFY(put(community + u"/linux/run.sh"_s, "#!/usr/bin/env bash\n"));
+        QVERIFY(put(community + u"/controls.example.ini"_s, ""));
+        QVERIFY(put(community + u"/BUILD.txt"_s, "Larp Community Enhanced Fork v1.2.3 (Linux / Proton)\n"));
+        QVERIFY(save(home + u"/.local/share/larp/data"_s, slot(u"slot_2"_s, "larp on Linux")));
+        QVERIFY(QDir().mkpath(home + u"/.cache/larp/pipelines"_s));
+        // the launcher's own prefix for SandBar, with the lineage's home in it
+        QVERIFY(save(launcher + u"/prefixes/sandbar/pfx/drive_c/users/steamuser/AppData/Local/victory/data"_s, slot(u"slot_3"_s, "sandbar's prefix")));
+        // a game Steam installed is not walked into
+        QVERIFY(game(steam + u"/steamapps/common/Contoso"_s));
+        QVERIFY(game(home + u"/Games/Fabrikam"_s));
+
+        QProcessEnvironment env;
+        env.insert(u"HOME"_s, home);
+        env.insert(u"USER"_s, u"player"_s);
+        const RunnerDetect::Places places = RunnerDetect::Places::linuxPc(env, launcher);
+        QCOMPARE(places.prefixes.size(), 2);
+        QVERIFY(places.shallow.contains(QDir::cleanPath(user + u"/Downloads"_s)));
+        QVERIFY(places.prefixOf(darner));
+        QVERIFY(!places.prefixOf(community));
+
+        const auto found = RunnerDetect::scan(places, specs());
+        const auto* d = byId(found, u"darner"_s);
+        QVERIFY(d);
+        QCOMPARE(d->folder, QDir::cleanPath(darner));
+        QCOMPARE(d->home, QDir::cleanPath(user + u"/AppData/Local/darner"_s));
+        QCOMPARE(d->saves, 1);
+        const auto* c = byId(found, u"larp-community"_s);
+        QVERIFY(c);
+        QCOMPARE(c->home, QDir::cleanPath(home + u"/.local/share/larp"_s));
+        QCOMPARE(c->cache, QDir::cleanPath(home + u"/.cache/larp"_s));
+        QCOMPARE(c->saves, 1);
+        QStringList saveHomes;
+        for (const RunnerDetect::SaveHome& s : found.saves)
+            saveHomes << s.data;
+        QVERIFY2(saveHomes.contains(QDir::cleanPath(launcher + u"/prefixes/sandbar/pfx/drive_c/users/steamuser/AppData/Local/victory/data"_s)),
+                 qPrintable(saveHomes.join(u'\n')));
+        QVERIFY(found.games.contains(QDir::cleanPath(home + u"/Games/Fabrikam"_s)));
+        QVERIFY(!found.games.contains(QDir::cleanPath(steam + u"/steamapps/common/Contoso"_s)));
+    }
+
     // Every kind of install is found where its player left it and named as the runner it is.
     void findsEachKind()
     {

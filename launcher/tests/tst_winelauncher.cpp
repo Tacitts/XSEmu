@@ -397,6 +397,41 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!alive(daemon), 5000);
     }
 
+    // A Windows program under Wine gets its paths on Z:, with backslashes, and the folders its *_DIR
+    // variables name are made where the host keeps them.
+    void hostPathsReachTheRunnerOnZ()
+    {
+        QCOMPARE(windowsPath(QStringLiteral("/home/p/Games/x")), QStringLiteral("Z:\\home\\p\\Games\\x"));
+        QCOMPARE(windowsPath(QStringLiteral("/home/p/Games/x/../y/")), QStringLiteral("Z:\\home\\p\\Games\\y"));
+        QCOMPARE(windowsPath(QString()), QString());
+        QCOMPARE(windowsValue(QStringLiteral("Z:\\r/cache")), QStringLiteral("Z:\\r\\cache"));
+        QCOMPARE(windowsValue(QStringLiteral("a/b")), QStringLiteral("a/b"));
+
+        QTemporaryDir temp;
+        const QString runnerDir = temp.filePath(QStringLiteral("runners/fixture"));
+        const QString gameDir = temp.filePath(QStringLiteral("Games/Contoso"));
+        RunnerSpec spec;
+        spec.id = QStringLiteral("fixture");
+        spec.environment = {{QStringLiteral("FIXTURE_CACHE_DIR"), QStringLiteral("{runnerDir}/cache")},
+                            {QStringLiteral("FIXTURE_BINDINGS"), QStringLiteral("{installDir}\\bindings.ini")},
+                            {QStringLiteral("FIXTURE_MODE"), QStringLiteral("fast/smooth")}};
+        spec.launchArgs = {QStringLiteral("--game"), QStringLiteral("{gameDir}"), QStringLiteral("--title"), QStringLiteral("{titleId}")};
+        const QList<QPair<QString, QString>> tokens{{QStringLiteral("gameDir"), gameDir},
+                                                    {QStringLiteral("runnerDir"), runnerDir},
+                                                    {QStringLiteral("installDir"), runnerDir + QStringLiteral("/app")},
+                                                    {QStringLiteral("titleId"), QStringLiteral("1A2B3C4D")}};
+        const RunnerCall call = windowsCall(spec, tokens, {}, {});
+        QCOMPARE(call.environment.value(QStringLiteral("FIXTURE_CACHE_DIR")), windowsPath(runnerDir) + QStringLiteral("\\cache"));
+        QCOMPARE(call.environment.value(QStringLiteral("FIXTURE_BINDINGS")), windowsPath(runnerDir) + QStringLiteral("\\app\\bindings.ini"));
+        QCOMPARE(call.environment.value(QStringLiteral("FIXTURE_MODE")), QStringLiteral("fast/smooth"));
+        QVERIFY(QFileInfo(runnerDir + QStringLiteral("/cache")).isDir());
+        QVERIFY(!QFileInfo(QStringLiteral("Z:")).exists());
+        QCOMPARE(call.arguments, (QStringList{QStringLiteral("--game"), windowsPath(gameDir), QStringLiteral("--title"), QStringLiteral("1A2B3C4D")}));
+
+        const RunnerCall warm = windowsCall(spec, tokens, {QStringLiteral("--warm"), QStringLiteral("{gameDir}/MicrosoftGame.config")}, {}, {});
+        QCOMPARE(warm.arguments, (QStringList{QStringLiteral("--warm"), windowsPath(gameDir) + QStringLiteral("\\MicrosoftGame.config")}));
+    }
+
     void aWindowsPathInArgvIsSplit()
     {
         // a stand-in whose argv[0] is a Windows path, the way Wine shows a process

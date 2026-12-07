@@ -51,7 +51,8 @@ launcher's records), and an update installs the launcher's own copy while keepin
 settings and caches. **Copy into XSEmu** copies the program, its `data\` and its cache into the
 Runners folder and leaves the original alone. Game folders found with them (a `MicrosoftGame.config`,
 or the `game_dir` an `options.ini` or `victory.toml` names) join the library, and their saves join the
-save sync as sources (docs/launcher-saves.md).
+save sync as sources (docs/launcher-saves.md). On Linux the scan also looks inside Wine prefixes and
+larp's own Linux folders (docs/launcher-linux.md).
 
 Linux (Ubuntu 24.04). Windows runners start through umu-run, Proton or Wine in a prefix per runner;
 [docs/launcher-linux.md](../docs/launcher-linux.md) says how, and what is untested:

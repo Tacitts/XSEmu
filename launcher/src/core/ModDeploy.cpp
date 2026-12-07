@@ -108,6 +108,12 @@ QString linkedFolder(const Game& game)
     return QDir(folder.absolutePath()).filePath(QStringLiteral(".xsemu-mods/") + game.titleId());
 }
 
+#ifdef Q_OS_WIN
+const QString kLinkingDrive = QStringLiteral("an NTFS drive");
+#else
+const QString kLinkingDrive = QStringLiteral("a drive that keeps hard links (ext4, Btrfs or XFS; not FAT or exFAT)");
+#endif
+
 bool hardLink(const QString& existing, const QString& link)
 {
 #ifdef Q_OS_WIN
@@ -210,8 +216,8 @@ Applied apply(const RunnerSpec& spec, const Plan& plan, const QString& modsRoot,
             }
             QDir().mkpath(QFileInfo(to).absolutePath());
             if (!hardLink(info.isSymLink() ? info.canonicalFilePath() : info.filePath(), to))
-                return failed(QStringLiteral("Could not link %1 into %2: mods that replace game files need the game on an NTFS drive whose folder holding it can be written to.")
-                                  .arg(QDir::toNativeSeparators(rel), QDir::toNativeSeparators(linked)));
+                return failed(QStringLiteral("Could not link %1 into %2: mods that replace game files need the game on %3 whose folder holding it can be written to.")
+                                  .arg(QDir::toNativeSeparators(rel), QDir::toNativeSeparators(linked), kLinkingDrive));
         }
         for (const auto& file : plan.files) {
             const QString to = QDir(linked).filePath(replaced.value(file.first.toLower()));

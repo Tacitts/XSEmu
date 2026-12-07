@@ -72,6 +72,31 @@ Before Play, the launch check says what to install when no tool is found, or whe
 first setup needs `winetricks`, `curl`, `sha256sum` or `cabextract` and they are missing. The run
 log's first line names the tool, the Proton build and why, and the prefix.
 
+## Paths, found installs, saves and mods
+
+A Windows runner sees the host's files on Wine's `Z:` drive, which maps `/`. Every path the launcher
+gives it goes through `WineLauncher::windowsCall`: the path tokens (`{gameDir}`, `{gameExe}`,
+`{gameExeDir}`, `{runnerDir}`, `{installDir}`, `{cacheDir}`) become `Z:\home\...` form, and so do the
+arguments and environment values built from them (`LARP_DATA_DIR={runnerDir}/data` is
+`Z:\home\p\...\data`). The folders the `*_DIR` variables name are made on the host side first, as on
+Windows. Every catalog runner keeps its data and cache under `{runnerDir}`, so saves, pipeline
+caches and the Saves page all read the same host folders the runner writes through `Z:`.
+
+The scan for installs set up before the launcher (`RunnerDetect::Places::linuxPc`) looks in the home
+folder's Games, Downloads, Desktop and Documents and in `~/.local/share`, and in each Wine prefix it
+finds: the launcher's own `prefixes/<id>/pfx`, Steam's `steamapps/compatdata/<id>/pfx` in every
+library, `~/.wine` and larp's own `~/.local/share/larp/pfx/pfx`. In a prefix it looks in
+`drive_c/users/<user>`'s Downloads, Desktop and Documents and in `drive_c/Games`. An install inside a
+prefix keeps its home in that prefix's `AppData` (`RunnerDetect::Places::prefixOf`); larp's Linux
+package (a `Larp/` with `linux/run.sh`) keeps its home and cache where its scripts put them by
+default, `~/.local/share/larp` and `~/.cache/larp`. Steam's `steamapps/common`, `shadercache`,
+`downloading`, `temp` and `workshop`, the bin, Flatpak's folders and the launcher's own data are
+never walked.
+
+A game's mods for one run are a hard-linked copy of its folder beside it (docs/launcher-mods.md),
+made on the host, so the game must be on a file system that keeps hard links (ext4, Btrfs, XFS;
+not FAT or exFAT).
+
 ## Tracking and stopping a run
 
 A Wine run is not one process: umu-run starts pressure-vessel, which starts Proton's wine, which
@@ -88,7 +113,6 @@ wineserver included. The running-emulator scan reads a Wine process's Windows-st
 
 - The game opens in a window of its own with the launcher's game bar; it is not embedded in the
   launcher's window, and there is no Steam Deck Game Mode (gamescope) support.
-- Game, save and mod paths are passed as host paths; mapping them to `Z:\` form is the next step.
 - The GPU is read from sysfs; a Vulkan device query (name, driver, VRAM) is the next step.
 - No Linux release package yet: build from source (launcher/README.md).
 
