@@ -203,7 +203,7 @@ QList<VulkanGpus::Gpu> VulkanGpus::list(const QString& library)
     VkResult listed = VK_INCOMPLETE;
     for (int attempt = 0; enumerate && properties && memory && listed == VK_INCOMPLETE && attempt < 3; ++attempt) {
         uint32_t count = 0;
-        if (enumerate(instance, &count, nullptr) != VK_SUCCESS)
+        if (enumerate(instance, &count, nullptr) != VK_SUCCESS || count == 0)
             break;
         devices.resize(count);
         listed = enumerate(instance, &count, devices.data());
