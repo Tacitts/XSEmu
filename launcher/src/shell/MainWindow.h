@@ -17,6 +17,7 @@ class Sidebar;
 class TitleBar;
 class WarmupPage;
 class RunnersPage;
+class ModsPage;
 class SavesPage;
 
 // The frameless main window. Three modes share it: setup (first launch, no sidebar), the shell
@@ -39,6 +40,7 @@ public:
 
     LibraryPage* libraryPage() const { return m_library; }
     SettingsPage* settingsPage() const { return m_settings; }
+    ModsPage* modsPage() const { return m_mods; }
     GameDetailsPage* gameDetailsPage() const { return m_details; }
     FloatingBar* floatingBar() const { return m_floating; }
     FirstLaunchPage* firstLaunchPage() const { return m_firstLaunch; }
@@ -67,6 +69,7 @@ private:
     WarmupPage* m_warmup;
     RunnersPage* m_runners;
     SavesPage* m_saves;
+    ModsPage* m_mods;
     FloatingBar* m_floating;
     SettingsPage* m_settings;
     GameDetailsPage* m_details;

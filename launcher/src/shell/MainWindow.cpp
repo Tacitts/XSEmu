@@ -13,6 +13,7 @@
 #include "pages/LibraryPage.h"
 #include "pages/SettingsPage.h"
 #include "pages/RunnersPage.h"
+#include "pages/ModsPage.h"
 #include "pages/SavesPage.h"
 #include "pages/WarmupPage.h"
 #include "theme/Theme.h"
@@ -52,6 +53,7 @@ MainWindow::MainWindow(Services& services, QWidget* parent)
     , m_warmup(new WarmupPage(services))
     , m_runners(new RunnersPage(services))
     , m_saves(new SavesPage(services))
+    , m_mods(new ModsPage(services))
     , m_floating(new FloatingBar(services))
     , m_settings(new SettingsPage(services))
     , m_details(new GameDetailsPage(services))
@@ -77,6 +79,7 @@ MainWindow::MainWindow(Services& services, QWidget* parent)
     m_pages->addWidget(m_warmup);
     m_pages->addWidget(m_runners);
     m_pages->addWidget(m_saves);
+    m_pages->addWidget(m_mods);
     m_pages->addWidget(m_settings);
     m_pages->addWidget(m_details);
 
@@ -107,6 +110,10 @@ MainWindow::MainWindow(Services& services, QWidget* parent)
     connect(m_library, &LibraryPage::warmupRequested, this, warmUp);
     connect(m_details, &GameDetailsPage::warmupRequested, this, warmUp);
     connect(m_details, &GameDetailsPage::manageRunners, this, [this] { showPage(Page::Runners); });
+    connect(m_details, &GameDetailsPage::manageMods, this, [this](const QString& titleId) {
+        m_mods->showGame(titleId);
+        showPage(Page::Mods);
+    });
     // a third-party runner's own window: the floating bar over it brings the launcher back
     connect(this, &QObject::destroyed, m_floating, &QObject::deleteLater);
     connect(m_floating, &FloatingBar::showLauncher, this, [this] {
@@ -176,6 +183,7 @@ void MainWindow::showPage(Page page)
     case Page::Warmup: Motion::switchTo(m_pages, m_warmup); break;
     case Page::Runners: Motion::switchTo(m_pages, m_runners); break;
     case Page::Saves: Motion::switchTo(m_pages, m_saves); break;
+    case Page::Mods: Motion::switchTo(m_pages, m_mods); break;
     case Page::Settings: Motion::switchTo(m_pages, m_settings); break;
     case Page::GameDetails: Motion::switchTo(m_pages, m_details); break;
     }

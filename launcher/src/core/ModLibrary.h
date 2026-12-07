@@ -65,8 +65,8 @@ public:
     // a path into the game's by removing strip from its front and putting add there. Of the wrapper
     // folders every file shares, and of the game executable's folder, it takes the mapping that puts
     // the most files onto files the game has (case-insensitively); when none lands on one, it strips
-    // wrapper folders the game's root has no folder of that name for. gameFiles: the game's relative
-    // paths, lowercase, '/'-separated.
+    // the one folder they all sit in unless the game's root has a folder of that name. gameFiles: the
+    // game's relative paths, lowercase, '/'-separated.
     struct Mapping {
         QString strip;
         QString add;

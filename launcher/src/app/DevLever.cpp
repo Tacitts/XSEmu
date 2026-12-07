@@ -10,6 +10,7 @@
 #include "core/DevFixtures.h"
 #include "core/DiskSpace.h"
 #include "core/EmulatorController.h"
+#include "core/ModLibrary.h"
 #include "core/Paths.h"
 #include "core/Runner.h"
 #include "core/RunnerCatalog.h"
@@ -22,6 +23,7 @@
 #include "pages/ArtworkCard.h"
 #include "pages/FirstLaunchPage.h"
 #include "pages/GameDetailsPage.h"
+#include "pages/ModsPage.h"
 #include "pages/ImportSettingsDialog.h"
 #include "pages/ShareSettingsDialog.h"
 #include "core/SettingsProfile.h"
@@ -583,6 +585,37 @@ void seedLibrary(Services& s)
 
 }
 
+namespace {
+
+// Four mods for one game, added the way a person adds them: two that replace the same file (the later
+// one wins it), a plugin DLL, and one switched off.
+void seedMods(const Game& game)
+{
+    const ModLibrary lib(Paths::modsDir());
+    const QString src = root(QStringLiteral("mod-sources"));
+    const auto mod = [&](const QString& name, const QString& version, const QList<QPair<QString, int>>& files) {
+        const QString dir = QDir(src).filePath(name);
+        for (const auto& [path, bytes] : files) {
+            QDir().mkpath(QFileInfo(QDir(dir).filePath(path)).absolutePath());
+            QFile f(QDir(dir).filePath(path));
+            if (f.open(QIODevice::WriteOnly))
+                f.write(QByteArray(bytes, 'm'));
+        }
+        QString error;
+        const auto added = lib.add(dir, game, name, version, &error);
+        return added ? added->id : QString();
+    };
+    mod(QStringLiteral("Sharper Signs"), QStringLiteral("1.4"),
+        {{QStringLiteral("Sharper Signs/Content/Textures/signs.pak"), 6 << 20}, {QStringLiteral("Sharper Signs/Content/Textures/roads.pak"), 3 << 20}});
+    mod(QStringLiteral("Night Lighting"), QStringLiteral("2.0"),
+        {{QStringLiteral("Night Lighting/Content/Textures/signs.pak"), 5 << 20}, {QStringLiteral("Night Lighting/Content/Lighting/night.pak"), 2 << 20}});
+    mod(QStringLiteral("Ultrawide Fix"), QStringLiteral("0.9"), {{QStringLiteral("dxgi.dll"), 380 << 10}});
+    const QString off = mod(QStringLiteral("Classic HUD"), {}, {{QStringLiteral("Classic HUD/Content/UI/hud.pak"), 900 << 10}});
+    lib.setEnabled(game.titleId(), off, false);
+}
+
+}
+
 QStringList DevLever::states()
 {
     return {
@@ -590,6 +623,7 @@ QStringList DevLever::states()
         QStringLiteral("library-search-none"), QStringLiteral("library-paused"), QStringLiteral("library-stop-first"),
         QStringLiteral("saves"), QStringLiteral("saves-exporting"), QStringLiteral("saves-custom-runner"),
         QStringLiteral("saves-synced"), QStringLiteral("saves-sync-conflict"),
+        QStringLiteral("mods"), QStringLiteral("mods-empty"), QStringLiteral("details-mods"), QStringLiteral("details-mods-no-loader"),
         QStringLiteral("cold-cache"), QStringLiteral("details"), QStringLiteral("details-no-art"),
         QStringLiteral("warmup-idle"), QStringLiteral("warmup-running"), QStringLiteral("warmup-paused-ram"),
         QStringLiteral("warmup-failed"), QStringLiteral("warmup-finished"), QStringLiteral("warmup-blocked"),
@@ -700,7 +734,8 @@ bool DevLever::prepare(const Options& o, QString* error)
     qputenv("XSEMU_RUNNER_FEED", feed.fileName().toUtf8());
     // the in-game states embed a protocol Core, which is a runner only while XSEMU_EMULATOR names it:
     // fake-xsemu plays it (set before the runner list is first read)
-    if ((o.state.startsWith(QLatin1String("in-game")) || o.state.startsWith(QLatin1String("details-overrides-core")))
+    if ((o.state.startsWith(QLatin1String("in-game")) || o.state.startsWith(QLatin1String("details-overrides-core"))
+         || o.state == QLatin1String("details-mods-no-loader"))
         && qEnvironmentVariableIsEmpty("XSEMU_EMULATOR")) {
 #ifdef Q_OS_WIN
         const QString fake = QStringLiteral("fake-xsemu.exe");
@@ -814,6 +849,12 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         w.showGameDetails(signal);
     else if (st == QLatin1String("details-precache-unsupported")) {
         s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("larp-amd"));
+        w.showGameDetails(coast);
+    } else if (st == QLatin1String("details-mods") || st == QLatin1String("details-mods-no-loader")) {
+        // the game's mods under a runner that loads game files and plugins, and under one that loads none
+        seedMods(coast);
+        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"),
+                                   st == QLatin1String("details-mods") ? QStringLiteral("darner") : QString::fromLatin1(Runners::kProtocolCore));
         w.showGameDetails(coast);
     } else if (st == QLatin1String("details-runs-with-victory-lite")) {
         // the fork's four switches for this game: render scale, display size, texture cap, VRAM pressure
@@ -1047,6 +1088,12 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             s.updates.simulateForScreenshot(shown);
             w.settingsPage()->showSection(SettingsPage::Section::Updates);
         }
+    } else if (st == QLatin1String("mods") || st == QLatin1String("mods-empty")) {
+        if (st == QLatin1String("mods"))
+            seedMods(coast);
+        s.settings.setGameOverride(coast.titleId(), QStringLiteral("runner"), QStringLiteral("larp-amd"));
+        w.modsPage()->showGame(coast.titleId());
+        w.showPage(Page::Mods);
     } else if (st.startsWith(QLatin1String("saves"))) {
         // a user-added fork is a save location like the curated runners: show it in the list
         QString customId;
@@ -1363,6 +1410,13 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
             }
         });
     }
+    if (st.startsWith(QLatin1String("details-mods")))
+        QTimer::singleShot(0, &w, [&w] {
+            if (QWidget* card = w.gameDetailsPage()->findChild<QWidget*>(QStringLiteral("modsCard"))) {
+                QScrollArea* scroll = w.gameDetailsPage()->findChild<QScrollArea*>();
+                scroll->verticalScrollBar()->setValue(card->mapTo(scroll->widget(), QPoint()).y() - 24);
+            }
+        });
     if (st == QLatin1String("details-runs-with-victory-lite") || st.startsWith(QLatin1String("details-overrides")))
         QTimer::singleShot(0, &w, [&w] {
             // the grab shows the overrides card, not the top of the page

@@ -1,6 +1,7 @@
 #include "GameDetailsPage.h"
 
 #include "ArtworkCard.h"
+#include "ModsCard.h"
 #include "ImportSettingsDialog.h"
 #include "RunProfileEditor.h"
 #include "RunsWithPicker.h"
@@ -489,6 +490,7 @@ GameDetailsPage::GameDetailsPage(Services& services, QWidget* parent)
     , m_cacheCard(new InfoCard(QStringLiteral("Shader cache"), QStringLiteral("bolt")))
     , m_runCard(new InfoCard(QStringLiteral("Last run"), QStringLiteral("clock")))
     , m_artCard(new ArtworkCard(services))
+    , m_mods(new ModsCard(services, false))
     , m_overrides(new InfoCard(QStringLiteral("Per-game overrides"), QStringLiteral("gear")))
     , m_overridesNote(new Label({}, Label::Style::Caption, Theme::Role::Text3))
     , m_profileCard(new InfoCard(QStringLiteral("Run profile"), QStringLiteral("runner")))
@@ -549,6 +551,11 @@ GameDetailsPage::GameDetailsPage(Services& services, QWidget* parent)
     QVBoxLayout* left = cols->left();
     left->addWidget(m_gameCard);
     left->addWidget(m_runCard);
+    left->addWidget(m_mods);
+    auto* modsLink = new Button(QStringLiteral("Mods page"), Button::Variant::Link, Button::Size::Tiny);
+    modsLink->setObjectName(QStringLiteral("manageMods"));
+    m_mods->addFooterWidget(modsLink);
+    connect(modsLink, &Button::clicked, this, [this] { emit manageMods(m_game.titleId()); });
     left->addWidget(m_artCard);
     left->addStretch(1);
     QVBoxLayout* right = cols->right();
@@ -676,6 +683,7 @@ void GameDetailsPage::setGame(const Game& game)
     }
     m_game = game;
     m_runsWith->setGame(game);
+    m_mods->setGame(game);
     refresh();
     if (!m_s.warmup.unwarmed(game.titleId()) && !m_s.warmup.asked(game.titleId()) && !m_s.emulator.isActive())
         m_s.warmup.check(game);

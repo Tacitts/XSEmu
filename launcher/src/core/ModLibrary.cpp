@@ -59,7 +59,7 @@ std::optional<Mod> readMod(const QString& dir)
     for (const QJsonValue& v : o.value(QLatin1String("files")).toArray())
         m.files << v.toString();
     m.bytes = qint64(o.value(QLatin1String("bytes")).toDouble());
-    m.added = QDateTime::fromString(o.value(QLatin1String("added")).toString(), Qt::ISODate);
+    m.added = QDateTime::fromString(o.value(QLatin1String("added")).toString(), Qt::ISODateWithMs);
     return m;
 }
 
@@ -73,7 +73,7 @@ QJsonObject toJson(const Mod& m)
             {QStringLiteral("plugin"), m.plugin},
             {QStringLiteral("files"), QJsonArray::fromStringList(m.files)},
             {QStringLiteral("bytes"), double(m.bytes)},
-            {QStringLiteral("added"), m.added.toUTC().toString(Qt::ISODate)}};
+            {QStringLiteral("added"), m.added.toUTC().toString(Qt::ISODateWithMs)}};
 }
 
 // the game's files, relative and lowercase, for mapping a mod onto them
@@ -204,7 +204,8 @@ ModLibrary::Mapping ModLibrary::mapping(const QStringList& files, const QStringL
     }
     if (bestScore > 0)
         return best;
-    // no file replaces one the game has: take off the wrappers the game's root has no folder for
+    // no file replaces one the game has: take off the one folder they all sit in, unless the game's
+    // root has a folder of that name
     QSet<QString> topFolders;
     for (const QString& f : gameFiles) {
         const qsizetype slash = f.indexOf(QLatin1Char('/'));
@@ -214,12 +215,8 @@ ModLibrary::Mapping ModLibrary::mapping(const QStringList& files, const QStringL
     Mapping fallback;
     if (gameFiles.isEmpty())
         return fallback;
-    for (qsizetype i = 1; i < strips.size(); ++i) {
-        const QString folder = strips.at(i).mid(strips.at(i - 1).size()).chopped(1).toLower();
-        if (topFolders.contains(folder))
-            break;
-        fallback.strip = strips.at(i);
-    }
+    if (strips.size() > 1 && !topFolders.contains(strips.at(1).chopped(1).toLower()))
+        fallback.strip = strips.at(1);
     return fallback;
 }
 

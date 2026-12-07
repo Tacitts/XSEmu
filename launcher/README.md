@@ -140,7 +140,7 @@ The runners the launcher offers are listed in [`runners/catalog.json`](../runner
 (`repo`, `forge`, and `mirrors`, below), how it installs (`install`: `release` or `source`), the pin (`releaseTag`,
 `assetName`, `assetSha256`, `assetUrl`, `fileSha256`, or `commit` and `tree`), the build, the launch
 arguments and environment (`"NAME=value"`, in order), the card's switches and per-game settings, the
-pre-cache steps, and how a run stops and embeds. `comments` holds notes for maintainers; the launcher
+pre-cache steps, how it loads mods (`mods`, below), and how a run stops and embeds. `comments` holds notes for maintainers; the launcher
 ignores it.
 
 How the launcher gets it (`src/core/RunnerCatalog.cpp`):
@@ -205,6 +205,12 @@ moved. A runner with no Git home, whose release asset or source archive comes fr
 holding `{tag}`, moves the same way, from the `index.json` beside its `{tag}` folders. A source
 build's commit moves by hand.
 
+**Mods.** `mods` says how a runner plays a game's mods ([docs/launcher-mods.md](../docs/launcher-mods.md)): `gameFiles: "linkedFolder"` when it reads the game only from the folder it is given, so a run gets a folder of hard links to the game's files with the mods' files in their place as `{gameDir}`; `plugins` with `into` (inside `{runnerDir}/` or `{installDir}/`) and `extensions` (lowercase, no dot) when it loads DLLs into its own process from a folder, where each plugin is copied for the run and taken out after it. Without `mods` the runner loads no mods, Game details says so, and Play starts without them. Launchers from before this field ignore it.
+
+## Mods
+
+The **Mods** page (`src/pages/ModsPage`) keeps mods for each game: added from a ZIP or a folder with a name and version, stored in `<launcher data>\mods` (`src/core/ModLibrary`), each mapped onto the game's own paths, with a per-game load order and on/off switch that the page and the **Mods** card on Game details (`src/pages/ModsCard`) show, conflicts included. At Play, `EmulatorController::startRunner` puts the enabled mods in place the way the runner's `mods` entry says and takes them away when the run ends (`src/core/ModDeploy`); the game's own folder is never written. The full behaviour and what each runner does is in [docs/launcher-mods.md](../docs/launcher-mods.md).
+
 ## Screenshot lever
 
 Developer builds can put the window into a design state on fixture data and save a grab, so a state
@@ -268,7 +274,7 @@ variables come from `LaunchConfig::runEnvironment`.
 | `src/theme` | Design tokens, light and dark palettes, the global style sheet. |
 | `src/widgets` | The component kit: Label, Button, Badge, Toggle, SegmentedControl, SearchBox, CoverTile, ProgressBlock, Card, Dialog, InfoNote, ChoiceCard, NavItem, PageHeader, Spinner, icons and the app mark. |
 | `src/shell` | The frameless main window, title bar, sidebar, in-game view and error dialogs. |
-| `src/pages` | Library, Warm-up, Settings, Game details and First launch. Each Settings section is a file in `src/pages/settings`. |
+| `src/pages` | Library, Saves, Mods, Warm-up, Runners, Settings, Game details and First launch. Each Settings section is a file in `src/pages/settings`. |
 | `src/app` | Service wiring and the screenshot lever. |
 | `cmake` | `EmbedFile.cmake`, which builds `runners/catalog.json` into the launcher. |
 | `resources` | Line icons as SVG, the Qt resource file and the Windows `.rc`. The app logo comes from `assets/logo` at the repository root. |

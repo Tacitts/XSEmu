@@ -103,6 +103,18 @@ class Check(unittest.TestCase):
         self.assertRefused(edited(lambda c: runner(c, "victory-lite")["configPaths"][0].update(create=True)), "victory-lite", "configPaths")
         self.assertRefused(edited(lambda c: runner(c, "victory-lite")["configPaths"][0].update(key="x\n[run]")), "victory-lite", "configPaths")
 
+    def test_mods_name_a_way_to_load_them_and_plugins_stay_in_the_runners_folders(self):
+        def plugins_into(into):
+            return edited(lambda c: runner(c, "darner").update(mods={"plugins": {"into": into, "extensions": ["dll"]}}))
+
+        self.assertRefused(plugins_into("{gameDir}/mods"), "darner", "mods/plugins/into")
+        self.assertRefused(plugins_into("{runnerDir}/../elsewhere"), "darner", "mods/plugins/into")
+        self.assertRefused(edited(lambda c: runner(c, "darner").update(mods={"note": "nothing"})), "darner", "mods")
+        self.assertRefused(edited(lambda c: runner(c, "darner").update(mods={"gameFiles": "overlay"})), "darner", "mods/gameFiles")
+        self.assertRefused(
+            edited(lambda c: runner(c, "darner").update(mods={"plugins": {"into": "{runnerDir}/mods", "extensions": [".dll"]}})),
+            "darner", "mods/plugins/extensions")
+
     def test_broken_versions_never_name_the_pin_and_caches_to_clear_stay_in_the_runners_folders(self):
         self.assertRefused(edited(lambda c: runner(c, "larp")["brokenVersions"].append(runner(c, "larp")["releaseTag"])), "larp", "pinned version")
         self.assertRefused(edited(lambda c: runner(c, "larp").update(brokenVersions=[""])), "larp", "brokenVersions")

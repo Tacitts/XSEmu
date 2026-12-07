@@ -13,6 +13,7 @@ class Button;
 class DetailsHero;
 class InfoCard;
 class Label;
+class ModsCard;
 class ElidedLabel;
 class QScrollArea;
 class RunProfileEditor;
@@ -40,6 +41,7 @@ signals:
     void playRequested(const Game& game);
     void warmupRequested(const Game& game);
     void manageRunners();
+    void manageMods(const QString& titleId);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -67,6 +69,7 @@ private:
     InfoCard* m_cacheCard;
     InfoCard* m_runCard;
     ArtworkCard* m_artCard;
+    ModsCard* m_mods;
     InfoCard* m_overrides;
     Label* m_overridesNote;
     InfoCard* m_profileCard;
