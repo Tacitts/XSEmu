@@ -7619,6 +7619,88 @@ mod graphics {
         assert_eq!(pixel(3, 8), [0, 0, 255, 255], "the dropped one drew nothing");
         crate::xs::entry::tests::assert_no_debug_errors();
     }
+
+    /// The indirect guard checks draw records too: records of all-ones instances (one of them of no vertices) and one past the most vertices run empty
+    /// and are logged, the title's own arguments stay as it wrote them, and a sane record beside them still draws.
+    #[test]
+    fn the_indirect_guard_runs_runaway_draw_records_empty_and_logs_them() {
+        use super::compute::signature;
+        use super::resources::{DIRECT, buffer, committed, map, rtv_heap, target};
+        use crate::xs::clamp::VERTICES;
+        use crate::xs::com::ComPtr;
+        use crate::xs::device::Device;
+        use crate::xs::pipeline::PipelineState;
+        use xsemu_shader::container::native::{RootParam, RootType};
+
+        let Some(d) = title_device() else { return };
+        if let Some(lacks) = super::compute::host_lacks() {
+            super::skip(&format!("the host can't run translated programs ({lacks})"));
+            return;
+        }
+        // SAFETY: the title's device is ours.
+        let device = unsafe { ComPtr::<Device>::from_title(d.as_raw()) }.unwrap();
+        let (vs, ps) = (crate::shader::compile(VS, "main", "vs_5_1").unwrap(), crate::shader::compile(PS, "main", "ps_5_1").unwrap());
+        let host = host_graphics(&device.inner, &stream(&title_stream()).unwrap(), &[(Stage::Vertex, &vs), (Stage::Pixel, &ps)]).unwrap();
+        let constants =
+            |slot| vec![RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot }];
+        let pso: Unknown =
+            ComPtr::new(PipelineState::graphics_for_tests(device, host, vec![(Stage::Vertex, constants(0)), (Stage::Pixel, constants(1))]))
+                .into();
+        let rt = committed(&d, D3D12_HEAP_TYPE_DEFAULT, &target(16), 0x4);
+        let (_rtvs, rtv) = rtv_heap(&d);
+        let make_rtv: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u64) = call(d.as_raw(), "CreateRenderTargetView");
+        // SAFETY: the method's shape.
+        unsafe { make_rtv(d.as_raw(), rt.as_raw(), std::ptr::null(), rtv) };
+        let arguments = committed(&d, D3D12_HEAP_TYPE_UPLOAD, &buffer(256), 0xAC3);
+        let records: [u32; 16] = [3, u32::MAX, 0, 0, VERTICES / 128 + 1, 128, 0, 0, 0, u32::MAX, 0, 0, 3, 1, 0, 0];
+        // SAFETY: a mapped upload buffer of 256 bytes: four draw records 16 bytes apart.
+        unsafe { std::ptr::copy_nonoverlapping(records.as_ptr(), map(&arguments).cast(), 16) };
+        let root = signature(&d);
+        let draws = command_signature(&d, &[[0, 0, 0, 0]], 16);
+        let before = crate::xs::clamp::counts();
+        let f = |v: [f32; 4]| v.map(f32::to_bits);
+        let (q, a, fence) = (super::queue(&d, DIRECT), super::allocator(&d, DIRECT), super::fence(&d));
+        let l = super::list(&d, DIRECT, &a);
+        {
+            let raw = l.as_raw();
+            let targets: unsafe extern "system" fn(*mut c_void, u32, *const u64, i32, *const u64) = call(raw, "OMSetRenderTargets");
+            let viewports: unsafe extern "system" fn(*mut c_void, u32, *const D3D12_VIEWPORT) = call(raw, "RSSetViewports");
+            let scissors: unsafe extern "system" fn(*mut c_void, u32, *const windows::Win32::Foundation::RECT) =
+                call(raw, "RSSetScissorRects");
+            let topology: unsafe extern "system" fn(*mut c_void, u32) = call(raw, "IASetPrimitiveTopology");
+            let set_signature: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetGraphicsRootSignature");
+            let set_constants: unsafe extern "system" fn(*mut c_void, u32, u32, *const u32, u32) =
+                call(raw, "SetGraphicsRoot32BitConstants");
+            let set_pipeline: unsafe extern "system" fn(*mut c_void, *mut c_void) = call(raw, "SetPipelineState");
+            let indirect: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut c_void, u64, *mut c_void, u64) =
+                call(raw, "ExecuteIndirect");
+            // SAFETY: the methods' shapes, with the test's objects.
+            unsafe {
+                targets(raw, 1, &rtv, 0, std::ptr::null());
+                viewports(raw, 1, &D3D12_VIEWPORT { Width: 16.0, Height: 16.0, MaxDepth: 1.0, ..Default::default() });
+                scissors(raw, 1, &windows::Win32::Foundation::RECT { right: 16, bottom: 16, ..Default::default() });
+                topology(raw, 4);
+                set_signature(raw, root.as_raw());
+                set_pipeline(raw, pso.as_raw());
+                set_constants(raw, 0, 4, f([1.0, 0.0, 0.0, 0.0]).as_ptr(), 0);
+                set_constants(raw, 1, 4, f([1.0, 0.0, 0.0, 1.0]).as_ptr(), 0);
+                indirect(raw, draws.as_raw(), 4, arguments.as_raw(), 0, std::ptr::null_mut(), 0);
+            }
+        }
+        assert_eq!(close(&l), S_OK);
+        super::execute(&q, &[&l]);
+        super::signal(&q, &fence, 1);
+        super::wait_cpu(&fence, 1);
+        let reset: unsafe extern "system" fn(*mut c_void) -> i32 = call(a.as_raw(), "Reset");
+        // SAFETY: the method's shape; the GPU is done with the allocator's list.
+        assert_eq!(unsafe { reset(a.as_raw()) }, S_OK);
+        let after = crate::xs::clamp::counts();
+        assert!(after[0] > before[0] && after[4] > before[4], "logged {before:?} before, {after:?} after");
+        // SAFETY: a mapped upload buffer the GPU is done with.
+        let kept = unsafe { std::slice::from_raw_parts(map(&arguments).cast::<u32>(), 16) };
+        assert_eq!(kept, &records[..], "the guard changes its own copy, never the title's arguments");
+        crate::xs::entry::tests::assert_no_debug_errors();
+    }
 }
 
 /// `COVERAGE.md`'s table is the tables the Core hands out: per interface, the slots a method of

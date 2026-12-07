@@ -1,7 +1,8 @@
 //! `xsemu-core warm-up`: a title's pipelines built before it runs, so its first minutes of play compile none
 //! (docs/core/ARCHITECTURE.md section 7). It reads the title's pipeline record (`xsemu_gpu::xs::record`: each pipeline
 //! a run bound, in the order it first did, with what its build translated) and builds each one as that run did,
-//! outside the game, on threads of its own: translated into the translation cache, compiled into the compiled-pipeline
+//! outside the game, on threads of its own, what a run found feeding the present first, nearest first, then what it
+//! bound before the title's first present, then the rest ([`present_first`]): translated into the translation cache, compiled into the compiled-pipeline
 //! cache, both in the sandbox the runs use. A pipeline either cache already holds costs a lookup, so a warm-up stopped
 //! part way goes on where it stopped when run again, and pipelines that come out the same are compiled once. With
 //! `--progress-json` it speaks the launcher's warm-up lines on stdout (docs/launcher-protocol.md, "Warm-up") and takes
@@ -62,6 +63,9 @@ pub struct Counts {
     pub giants: AtomicU64,
     /// Milliseconds the driver compiles took, summed over the threads.
     pub compile_ms: AtomicU64,
+    /// The pipelines of the pass a run found writing what feeds the present, and those of them whose build ended.
+    pub present_total: AtomicU64,
+    pub present_done: AtomicU64,
 }
 
 #[cfg(windows)]
@@ -141,6 +145,9 @@ pub fn progress_line(phase: &str, counts: &Counts, total: u64, secs: f64, ram_fr
         "read_back": get(&counts.read_back),
         "phase": phase,
         "paused_for_ram": paused_for_ram,
+        "present_done": get(&counts.present_done),
+        "present_total": get(&counts.present_total),
+        "present_ready": present_ready(counts),
     });
     if rate > 0.0 {
         line["eta_s"] = json!((total.saturating_sub(done) as f64 / rate).round() as u64);
@@ -149,6 +156,29 @@ pub fn progress_line(phase: &str, counts: &Counts, total: u64, secs: f64, ram_fr
         line["ram_free_mb"] = json!(mb);
     }
     line.to_string()
+}
+
+/// Whether every pipeline a run found writing what feeds the present has been built, so a run started now draws its
+/// picture without waiting on compiles; false while the record knows of none.
+pub fn present_ready(counts: &Counts) -> bool {
+    let total = get(&counts.present_total);
+    total > 0 && get(&counts.present_done) >= total
+}
+
+/// Puts `record`'s pipelines (and their keys) in the order a warm-up builds them ([`Record::warm_order`]): what a run
+/// found feeding the present, nearest first, then what it bound before the first present, then the rest. Whether each
+/// feeds the present, in the new order.
+#[cfg(any(windows, test))]
+fn present_first(record: &mut xsemu_gpu::xs::record::Record) -> Vec<bool> {
+    let order = record.warm_order();
+    let feeding = order.iter().map(|&n| record.role(n).feeds.is_some()).collect();
+    let mut pipelines: Vec<_> = std::mem::take(&mut record.pipelines).into_iter().map(Some).collect();
+    let keys = std::mem::take(&mut record.keys);
+    for &n in &order {
+        record.pipelines.push(pipelines[n].take().expect("each place once"));
+        record.keys.push(keys[n]);
+    }
+    feeding
 }
 
 /// The last line: what the pass built, whether it ran out its list, and its exit code.
@@ -457,19 +487,27 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
         Some(file) => std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).map_or(0.0, |v| carry_on(&counts, &v)),
         None => 0.0,
     };
+    let mut feeding = present_first(&mut record);
+    let present_total = feeding.iter().filter(|&&f| f).count() as u64;
+    counts.present_total.store(present_total, Ordering::Relaxed);
+    eprintln!("xsemu-core: warm-up: {present_total} of the {total} pipelines feed the present, built first");
     // a warm-up started again after one stopped to give memory back goes on where that one stopped: the pipelines it
     // tried are counted done, and the launcher sees one warm-up
     if child.is_some_and(|n| n > 0) {
-        let (pipelines, keys): (Vec<_>, Vec<_>) = std::mem::take(&mut record.pipelines)
-            .into_iter()
-            .zip(std::mem::take(&mut record.keys))
-            .filter(|(_, k)| !record.warmed.contains(&(*k, host)))
-            .unzip();
-        counts.done.store(total - pipelines.len() as u64, Ordering::Relaxed);
-        (record.pipelines, record.keys) = (pipelines, keys);
+        let left: Vec<bool> = record.keys.iter().map(|k| !record.warmed.contains(&(*k, host))).collect();
+        let mut kept = left.iter().copied();
+        record.pipelines.retain(|_| kept.next().unwrap_or(true));
+        let mut kept = left.iter().copied();
+        record.keys.retain(|_| kept.next().unwrap_or(true));
+        let built = feeding.iter().zip(&left).filter(|&(&f, &l)| f && !l).count() as u64;
+        counts.present_done.store(built, Ordering::Relaxed);
+        let mut kept = left.iter().copied();
+        feeding.retain(|_| kept.next().unwrap_or(true));
+        counts.done.store(total - record.pipelines.len() as u64, Ordering::Relaxed);
     } else {
         say(json_out, &start_line(total, opts.full, threads), || format!("{total} pipelines on {threads} threads"));
     }
+    let feeding = Arc::new(feeding);
     let read_backs = Arc::new(xsemu_gpu::xs::pipeline_cache::ReadBacks::under(&exe_name()));
     let owed: Arc<Vec<bool>> = Arc::new(record.keys.iter().map(|k| !record.is_warmed(k, &read_back)).collect());
     let pipelines = Arc::new(record.pipelines);
@@ -497,8 +535,8 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                 said.clone(),
                 waiting.clone(),
             );
-            let (pipeline_keys, same_as_another, owed, read_backs) =
-                (pipeline_keys.clone(), same_as_another.clone(), owed.clone(), read_backs.clone());
+            let (pipeline_keys, same_as_another, owed, read_backs, feeding) =
+                (pipeline_keys.clone(), same_as_another.clone(), owed.clone(), read_backs.clone(), feeding.clone());
             spawn_with_stack(&format!("warm-up-{k}"), Role::ShaderCompile, Some(xsemu_gpu::xs::compile::stack_bytes()), move || {
                 let _scope = owner_scope(Owner::GpuObjects);
                 let compile =
@@ -579,6 +617,13 @@ pub fn run(opts: &crate::cli::WarmUpOptions) -> std::process::ExitCode {
                         }
                     };
                     counts.done.fetch_add(1, Ordering::Relaxed);
+                    if feeding[n] && counts.present_done.fetch_add(1, Ordering::Relaxed) + 1 == present_total {
+                        eprintln!(
+                            "xsemu-core: warm-up: the {present_total} pipelines that feed the present are built in {:.1} s: a run \
+                             started now draws its picture without waiting on them",
+                            started.elapsed().as_secs_f64()
+                        );
+                    }
                 }
             })
             .ok()
@@ -812,6 +857,39 @@ mod tests {
 
     fn value(line: &str) -> serde_json::Value {
         serde_json::from_str(line).unwrap()
+    }
+
+    /// A warm-up builds what a run found feeding the present first, nearest first, then what it bound before the first
+    /// present, then the rest, each pipeline keeping its key; the progress line says when the first of them are built.
+    #[test]
+    fn what_feeds_the_present_is_built_first_and_the_line_says_when_it_is_done() {
+        use xsemu_gpu::xs::record::{Of, Pipeline, Record, Role, of_digest};
+        let compute =
+            |program: u8| Pipeline { of: Of::Compute { program: [program; 16], threads: [64, 1, 1] }, shape: vec![], read: vec![] };
+        let mut record =
+            Record { pipelines: (0..5).map(compute).collect(), keys: (0..5).map(|k| [k + 100; 16]).collect(), ..Record::default() };
+        let mut role = |program: u8, feeds, early| record.roles.insert(of_digest(&compute(program).of), Role { feeds, early });
+        role(1, None, true);
+        role(2, Some(4), false);
+        role(4, Some(1), true);
+        let feeding = present_first(&mut record);
+        let programs: Vec<u8> = record.pipelines.iter().map(|p| p.programs()[0][0]).collect();
+        assert_eq!(programs, [4, 2, 1, 0, 3]);
+        assert_eq!(record.keys.iter().map(|k| k[0] - 100).collect::<Vec<_>>(), programs, "each keeps its key");
+        assert_eq!(feeding, [true, true, false, false, false]);
+
+        let c = Counts::default();
+        let p = value(&progress_line(BOUND, &c, 5, 1.0, None, false));
+        assert_eq!(p["present_ready"].as_bool(), Some(false), "no run found what feeds the present");
+        c.present_total.store(2, Ordering::Relaxed);
+        c.present_done.store(1, Ordering::Relaxed);
+        let p = value(&progress_line(BOUND, &c, 5, 1.0, None, false));
+        assert_eq!(
+            (p["present_done"].as_u64(), p["present_total"].as_u64(), p["present_ready"].as_bool()),
+            (Some(1), Some(2), Some(false))
+        );
+        c.present_done.store(2, Ordering::Relaxed);
+        assert_eq!(value(&progress_line(BOUND, &c, 5, 1.0, None, false))["present_ready"].as_bool(), Some(true));
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! The pipeline record (L3, docs/core/ARCHITECTURE.md section 7): per title, each pipeline a run built, in the order its
 //! first draw or dispatch bound it, with everything its build translated (each program as its pipeline took it, the
 //! graphics state, the shape the bind gave each program and what it read to give it), and each static sampler where the
-//! run placed it. `xsemu-core warm-up` builds from it outside the game, each shape derived again from what was read so a
+//! run placed it, and what a run's binds said of each pipeline: that one came before the title's first present, and how
+//! near the present the nearest bound draw or dispatch writing what feeds it was (`super::feeds`). `xsemu-core
+//! warm-up` builds from it outside the game, what feeds the present first ([`Record::warm_order`]), each shape derived again from what was read so a
 //! change in how the Core derives shapes leaves the record good, and the next run places the samplers where the record says before the
 //! title makes any, so a program translates to the same DXIL in both and every cache keyed on that DXIL hits.
 //!
@@ -22,6 +24,9 @@
 //!        3 sampler:  the S#'s 4 words and its sampler heap index
 //!        4 warmed:   a pipeline's digest (its frame's payload past its place) and the digest of the Core build, ray settings,
 //!                    adapter and driver a warm-up tried it for (built, kept or refused alike)
+//!        5 role:     the digest of what a pipeline runs ([`of_digest`]: its frame's payload past its place, up to its
+//!                    shape), u8 how many passes back from the present the bound call writing what feeds it was (255
+//!                    none), u8 whether one bound it before the first present
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -51,6 +56,7 @@ const PROGRAM: u8 = 1;
 const PIPELINE: u8 = 2;
 const SAMPLER: u8 = 3;
 const WARMED: u8 = 4;
+const ROLE: u8 = 5;
 const CHECK: usize = 8;
 /// Others may read the record while a run writes it, and none may write it.
 #[cfg(windows)]
@@ -151,6 +157,8 @@ pub struct Record {
     pub warmed: HashSet<(Digest, Digest)>,
     /// Each static sampler's S# and where it was placed.
     pub samplers: Vec<([u32; 4], u32)>,
+    /// What runs' binds said of what pipelines run, by [`of_digest`], all runs' together.
+    pub roles: HashMap<Digest, Role>,
     /// Frames whose bytes read whole but whose contents don't (written by another version of the Core).
     pub unreadable: usize,
 }
@@ -341,10 +349,50 @@ fn stage_tag(s: Stage) -> u8 {
     Stage::ALL.iter().position(|&a| a == s).expect("every stage") as u8
 }
 
-fn pipeline_payload(order: u64, p: &Pipeline) -> Vec<u8> {
-    let mut w = Writer::default();
-    w.0.extend_from_slice(&order.to_le_bytes());
-    match &p.of {
+/// What a run's binds said of a pipeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Role {
+    /// How many passes back from the present the nearest bound draw or dispatch writing what feeds the present was.
+    pub feeds: Option<u8>,
+    /// Whether one bound it before the title's first present.
+    pub early: bool,
+}
+
+impl Role {
+    /// Where a warm-up builds it: what feeds the present, nearest first, then what was bound before the first present,
+    /// then the rest.
+    pub fn rank(self) -> (u8, u8) {
+        match self {
+            Role { feeds: Some(depth), .. } => (0, depth),
+            Role { early: true, .. } => (1, 0),
+            _ => (2, 0),
+        }
+    }
+
+    /// What a pipeline's record of its binds `noted` (bit 7 an early bind, the rest one more than the nearest depth, 0
+    /// for none) becomes once a bind says this, where that's news: an early bind the first time, or a depth nearer
+    /// than any before.
+    pub fn news(self, noted: u8) -> Option<u8> {
+        let nearer = self.feeds.filter(|d| noted & 0x7f == 0 || d + 1 < noted & 0x7f);
+        let early = self.early && noted & 0x80 == 0;
+        if nearer.is_none() && !early {
+            return None;
+        }
+        let now = noted | u8::from(self.early) << 7;
+        Some(nearer.map_or(now, |d| now & 0x80 | (d + 1)))
+    }
+
+    fn with(self, other: Role) -> Role {
+        let feeds = match (self.feeds, other.feeds) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Role { feeds, early: self.early || other.early }
+    }
+}
+
+fn of_bytes(w: &mut Writer, of: &Of) {
+    match of {
         Of::Compute { program, threads } => {
             w.u8(0);
             w.0.extend_from_slice(program);
@@ -352,7 +400,7 @@ fn pipeline_payload(order: u64, p: &Pipeline) -> Vec<u8> {
         }
         Of::Graphics { g, serialized, stages } => {
             w.u8(1);
-            graphics(&mut w, g);
+            graphics(w, g);
             w.bool(*serialized);
             w.list(stages, |w, (s, d)| {
                 w.u8(stage_tag(*s));
@@ -360,6 +408,32 @@ fn pipeline_payload(order: u64, p: &Pipeline) -> Vec<u8> {
             });
         }
     }
+}
+
+/// The digest of what a pipeline runs, its shape left out, as role frames name it.
+pub fn of_digest(of: &Of) -> Digest {
+    let mut w = Writer::default();
+    of_bytes(&mut w, of);
+    md5(&w.0)
+}
+
+fn role_payload(of: &Of, role: Role) -> Vec<u8> {
+    let mut b = of_digest(of).to_vec();
+    b.push(role.feeds.unwrap_or(u8::MAX));
+    b.push(u8::from(role.early));
+    b
+}
+
+fn read_role(b: &[u8]) -> Option<(Digest, Role)> {
+    let (digest, rest) = b.split_first_chunk::<16>()?;
+    let &[feeds, early] = rest else { return None };
+    Some((*digest, Role { feeds: (feeds != u8::MAX).then_some(feeds), early: early != 0 }))
+}
+
+fn pipeline_payload(order: u64, p: &Pipeline) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.0.extend_from_slice(&order.to_le_bytes());
+    of_bytes(&mut w, &p.of);
     w.list(&p.shape, codec::known);
     if !p.read.is_empty() {
         w.list(&p.read, |w, r| {
@@ -465,6 +539,12 @@ impl Record {
                     .is_some(),
                 SAMPLER => read_sampler(payload).map(|s| record.samplers.push(s)).is_some(),
                 WARMED => read_warmed(payload).map(|w| record.warmed.insert(w)).is_some(),
+                ROLE => read_role(payload)
+                    .map(|(d, r)| {
+                        let had = record.roles.entry(d).or_default();
+                        *had = had.with(r);
+                    })
+                    .is_some(),
                 _ => false,
             };
             record.unreadable += usize::from(!read);
@@ -472,6 +552,19 @@ impl Record {
         pipelines.sort_by_key(|(order, ..)| *order);
         (record.keys, record.pipelines) = pipelines.into_iter().map(|(_, key, p)| (key, p)).unzip();
         record
+    }
+
+    /// What runs' binds said of the pipeline at `n` in [`Record::pipelines`].
+    pub fn role(&self, n: usize) -> Role {
+        self.roles.get(&of_digest(&self.pipelines[n].of)).copied().unwrap_or_default()
+    }
+
+    /// The places in [`Record::pipelines`] in the order a warm-up builds them: what feeds the present, nearest first,
+    /// then what was bound before the first present, then the rest, each in bind order.
+    pub fn warm_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.pipelines.len()).collect();
+        order.sort_by_cached_key(|&n| self.role(n).rank());
+        order
     }
 
     /// The record at `path`, or an empty one where there is none.
@@ -707,6 +800,13 @@ pub fn warmed(pipeline: &Digest, host: &Digest) {
 fn read_warmed(b: &[u8]) -> Option<(Digest, Digest)> {
     let (pipeline, host) = b.split_first_chunk::<16>()?;
     Some((*pipeline, host.try_into().ok()?))
+}
+
+/// Records what a run's bind said of the pipeline that runs `of`, once a record.
+pub fn role(of: &Of, role: Role) {
+    if enabled() {
+        append(ROLE, &role_payload(of, role));
+    }
 }
 
 /// Records that the static sampler of S# `words` was placed at `index`, once a record.
@@ -986,6 +1086,48 @@ mod tests {
         open(None).unwrap();
         later(|| panic!("nothing is noted while no record is open"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Role frames from several runs read back as one role per pipeline, the nearest depth and any early bind kept,
+    /// whatever shape each pipeline was built for, and a warm-up's order puts what feeds the present first, nearest
+    /// first, then what was bound before the first present, then the rest, each in bind order.
+    #[test]
+    fn a_warm_up_builds_what_feeds_the_present_first_then_what_was_bound_early() {
+        let [graphics, compute] = <[Pipeline; 2]>::try_from(pipelines([1; 16], [2; 16])).unwrap();
+        let other_shape = Pipeline { shape: vec![Known::default(); 2], read: vec![], ..graphics.clone() };
+        let early = Pipeline { of: Of::Compute { program: [3; 16], threads: [8, 8, 1] }, shape: vec![], read: vec![] };
+        let near = Pipeline { of: Of::Compute { program: [4; 16], threads: [8, 8, 1] }, shape: vec![], read: vec![] };
+        let mut file = MAGIC.to_vec();
+        for (order, p) in [&compute, &graphics, &early, &other_shape, &near].into_iter().enumerate() {
+            file.extend(frame(PIPELINE, &pipeline_payload(order as u64, p)));
+        }
+        let role = |of: &Of, feeds, early| frame(ROLE, &role_payload(of, Role { feeds, early }));
+        file.extend(role(&graphics.of, Some(5), false));
+        file.extend(role(&graphics.of, Some(3), true));
+        file.extend(role(&graphics.of, Some(6), false));
+        file.extend(role(&early.of, None, true));
+        file.extend(role(&near.of, Some(0), false));
+        let record = Record::parse(&file);
+        assert_eq!(record.unreadable, 0);
+        assert_eq!(record.role(1), Role { feeds: Some(3), early: true }, "the nearest depth and an early bind, of every run");
+        assert_eq!(record.role(3), record.role(1), "what a pipeline runs, whatever shape it was built for");
+        assert_eq!(record.role(0), Role::default());
+        assert_eq!(record.warm_order(), [4, 1, 3, 2, 0]);
+        assert_eq!(of_digest(&graphics.of), of_digest(&other_shape.of));
+        assert_ne!(of_digest(&graphics.of), of_digest(&compute.of));
+        assert_eq!(
+            read_role(&role_payload(&compute.of, Role { feeds: None, early: false })),
+            Some((of_digest(&compute.of), Role::default()))
+        );
+        let (early, feeds) = (Role { feeds: None, early: true }, |d| Role { feeds: Some(d), early: false });
+        assert_eq!(early.news(0), Some(0x80));
+        assert_eq!(early.news(0x80), None, "an early bind is news once");
+        assert_eq!(Role::default().news(0), None);
+        assert_eq!(feeds(3).news(0x80), Some(0x84));
+        assert_eq!(feeds(3).news(0x84), None);
+        assert_eq!(feeds(5).news(0x84), None, "a deeper bind is no news");
+        assert_eq!(feeds(0).news(0x84), Some(0x81));
+        assert_eq!(Role { feeds: Some(8), early: true }.news(0), Some(0x89));
     }
 
     #[test]

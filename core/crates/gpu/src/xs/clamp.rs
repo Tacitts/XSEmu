@@ -4,7 +4,10 @@
 //! host's [`DIMENSION`] is cut to it; a record past what is left of the list's budget runs empty. A work queue whose
 //! drain or reset the Core dropped or ran wrongly then turns into empty records rather than a GPU that works for
 //! seconds a frame, and every record it changed is logged with the program, the record and its group counts
-//! ([`seen`]). It hides nothing: the line names what the title asked for. `gpu.indirect_budget` is the budget, 0 off.
+//! ([`seen`]). Indirect draws are checked by the same pass: a record whose vertex (or index) count or instance count is
+//! all ones, or that makes more than [`VERTICES`] vertices, runs empty (its count and instance count both become 0: a
+//! host may still walk every instance of a draw of no vertices, so an empty record gets no instances either), and draws charge nothing to the budget. An
+//! indirect mesh dispatch's records are capped by the pass that flattens them (one row of at most 65535 groups). It hides nothing: the line names what the title asked for. `gpu.indirect_budget` is the budget, 0 off.
 //! The pass is recorded only for a dispatch that issues, so a dispatch the Core drops charges nothing. Plain Rust but
 //! for the host's pass ([`Clamps`]).
 
@@ -23,6 +26,16 @@ pub const DIMENSION: u32 = 65535;
 pub const GROUPS: u32 = 1 << 20;
 /// `gpu.indirect_budget`'s default: the threads one title list may run through indirect dispatches.
 pub const BUDGET: u64 = 1 << 27;
+/// The most vertices (count times instances) one indirect draw record may make.
+pub const VERTICES: u32 = 1 << 26;
+
+/// What the records a pass checks hold: a dispatch's group counts, or a draw's (or indexed draw's) vertex or index
+/// count and instance count, its first two dwords.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Dispatch = 0,
+    Draw = 1,
+}
 
 static SETTING: AtomicU64 = AtomicU64::new(BUDGET);
 
@@ -47,6 +60,7 @@ pub enum Reason {
     Dimension = 2,
     Groups = 3,
     Budget = 4,
+    Vertices = 5,
 }
 
 impl Reason {
@@ -56,6 +70,7 @@ impl Reason {
             Reason::Dimension => format!("pass the host's {DIMENSION} a dimension, so it ran cut to that"),
             Reason::Groups => format!("are more than {GROUPS} groups, so it ran empty"),
             Reason::Budget => "pass what was left of the list's budget, so it ran empty".into(),
+            Reason::Vertices => format!("make more than {VERTICES} vertices, so it ran empty"),
         }
     }
 }
@@ -88,6 +103,21 @@ pub fn clamp(g: [u32; 3], threads: u32, remaining: &mut u32) -> ([u32; 3], Optio
     (o, reason)
 }
 
+/// What the pass does with one draw record of `count` vertices (or indices) and `instances` instances: the count the
+/// host runs and why it changed, if it did. Empty records pass as they are. The pass's program does the same.
+pub fn clamp_draw(count: u32, instances: u32) -> (u32, Option<Reason>) {
+    if count == u32::MAX || instances == u32::MAX {
+        return (0, Some(Reason::AllOnes));
+    }
+    if count == 0 || instances == 0 {
+        return (0, None);
+    }
+    if count > VERTICES / instances {
+        return (0, Some(Reason::Vertices));
+    }
+    (count, None)
+}
+
 /// One record the pass changed, as its log entry holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clamped {
@@ -103,6 +133,7 @@ pub struct Checked {
     pub call: Call,
     pub args: u64,
     pub threads: u32,
+    pub shape: Shape,
 }
 
 /// How many records of each call and reason were changed in the run.
@@ -125,6 +156,15 @@ pub fn seen(c: &Checked, k: &Clamped) {
 
 fn line(c: &Checked, k: &Clamped, n: u64) -> String {
     let [x, y, z] = k.groups;
+    if c.shape == Shape::Draw {
+        return format!(
+            "{} with arguments at {:#x}, record {}: its {x} vertices (or indices) of {y} instances {} ({n} such records so far)",
+            super::call_times::call_text(&c.call),
+            c.args,
+            k.record,
+            k.reason.text(),
+        );
+    }
     format!(
         "{} with arguments at {:#x}, record {}: its groups ({x}, {y}, {z}) of {} threads {}; {} threads of the list's budget left ({n} such records so far)",
         super::call_times::call_text(&c.call),
@@ -138,9 +178,9 @@ fn line(c: &Checked, k: &Clamped, n: u64) -> String {
 
 /// How many records of each reason the guard changed in the run.
 #[cfg(test)]
-pub fn counts() -> [u64; 4] {
+pub fn counts() -> [u64; 5] {
     let s = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out = [0; 4];
+    let mut out = [0; 5];
     for ((_, r), n) in s.iter().flatten() {
         out[*r as usize - 1] += n;
     }
@@ -156,12 +196,12 @@ mod host {
     use xsemu_telemetry::alloc::owner_scope;
     use xsemu_telemetry::{Charge, Domain, Owner, charge};
 
-    use super::{Checked, Clamped, GROUPS, Reason};
+    use super::{Checked, Clamped, GROUPS, Reason, VERTICES};
     use crate::d3d;
 
     /// The reason the pass logged as `code`.
     fn reason(code: u32) -> Option<Reason> {
-        [Reason::AllOnes, Reason::Dimension, Reason::Groups, Reason::Budget].into_iter().find(|r| *r as u32 == code)
+        [Reason::AllOnes, Reason::Dimension, Reason::Groups, Reason::Budget, Reason::Vertices].into_iter().find(|r| *r as u32 == code)
     }
 
     /// The records one list's log holds; past them only the count goes on.
@@ -176,7 +216,7 @@ mod host {
 RWByteAddressBuffer args : register(u0);
 RWByteAddressBuffer state : register(u1);
 RWByteAddressBuffer count : register(u2);
-cbuffer Guard : register(b0) { uint commands; uint stride; uint threads; uint budget; uint fresh; uint call; uint counted; uint logged_max; };
+cbuffer Guard : register(b0) { uint commands; uint stride; uint threads; uint budget; uint fresh; uint call; uint counted; uint logged_max; uint shape; };
 [numthreads(1, 1, 1)]
 void main() {
     uint remaining = fresh != 0 ? budget : state.Load(0);
@@ -185,8 +225,28 @@ void main() {
     uint n = counted != 0 ? min(commands, count.Load(0)) : commands;
     for (uint i = 0; i < n; i++) {
         uint at = i * stride;
-        uint3 g = args.Load3(at);
         checked++;
+        if (shape == 1) {
+            uint2 d = args.Load2(at);
+            uint why = 0;
+            if (d.x == 0xffffffff || d.y == 0xffffffff) why = 1;
+            else if (d.x == 0 || d.y == 0) {
+                if ((d.x | d.y) != 0) args.Store2(at, uint2(0, 0));
+                continue;
+            }
+            else if (d.x > VERTICES / d.y) why = 5;
+            if (why != 0) {
+                args.Store2(at, uint2(0, 0));
+                if (logged < logged_max) {
+                    uint e = 16 + logged * 32;
+                    state.Store4(e, uint4(call, i, why, remaining));
+                    state.Store3(e + 16, uint3(d, 0));
+                }
+                logged++;
+            }
+            continue;
+        }
+        uint3 g = args.Load3(at);
         if (g.x == 0 || g.y == 0 || g.z == 0) continue;
         uint reason = 0;
         uint3 o = g;
@@ -235,7 +295,7 @@ void main() {
     impl Pass {
         pub fn new(device: &ID3D12Device) -> Result<Pass, String> {
             let _scope = owner_scope(Owner::GpuObjects);
-            let source = PASS.replace("GROUPS", &GROUPS.to_string());
+            let source = PASS.replace("GROUPS", &GROUPS.to_string()).replace("VERTICES", &VERTICES.to_string());
             let cs = crate::shader::compile(&source, "main", "cs_5_1").map_err(|e| format!("the indirect guard's program: {e}"))?;
             let uav = |register| D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
@@ -249,7 +309,7 @@ void main() {
                 D3D12_ROOT_PARAMETER {
                     ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                     Anonymous: D3D12_ROOT_PARAMETER_0 {
-                        Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 8 },
+                        Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 9 },
                     },
                     ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
                 },
@@ -381,6 +441,7 @@ void main() {
                 serial,
                 u32::from(records.count.is_some()),
                 LOGGED,
+                checked.shape as u32,
             ];
             // SAFETY: a recording host list; the rooms live until the allocator's reset, the buffer and the pass with
             // the allocator and the device. The dispatch's own pipeline and root signature are set after this.
@@ -467,6 +528,18 @@ mod tests {
         assert_eq!(clamp([70000, 1, 1], 1, &mut left), ([65535, 1, 1], Some(Reason::Dimension)));
         assert_eq!(clamp([u32::MAX, u32::MAX, 1], 1, &mut left), ([0; 3], Some(Reason::Groups)));
         assert_eq!(left, u32::MAX - (1 << 20) - 65535);
+    }
+
+    #[test]
+    fn draw_records_of_all_ones_or_past_the_most_vertices_run_empty() {
+        assert_eq!(clamp_draw(36, 1000), (36, None));
+        assert_eq!(clamp_draw(0, 1 << 30), (0, None), "an empty record passes, with no instances");
+        assert_eq!(clamp_draw(0, u32::MAX), (0, Some(Reason::AllOnes)));
+        assert_eq!(clamp_draw(u32::MAX, 1), (0, Some(Reason::AllOnes)));
+        assert_eq!(clamp_draw(3, u32::MAX), (0, Some(Reason::AllOnes)));
+        assert_eq!(clamp_draw(VERTICES, 1), (VERTICES, None));
+        assert_eq!(clamp_draw(VERTICES / 2 + 1, 2), (0, Some(Reason::Vertices)));
+        assert_eq!(clamp_draw(1 << 20, 1 << 10), (0, Some(Reason::Vertices)));
     }
 
     #[test]

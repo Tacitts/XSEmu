@@ -240,6 +240,12 @@ impl Level {
     pub fn feeds(depth: u8) -> Level {
         Level(Need::Blocking as u8 + 1 + super::feeds::DEEPEST - depth.min(super::feeds::DEEPEST))
     }
+
+    /// How many passes back from the present what a job of this level's draw or dispatch writes is, where the level is
+    /// one [`Level::feeds`] gives.
+    pub fn depth(self) -> Option<u8> {
+        (self.0 > Need::Blocking as u8).then(|| Need::Blocking as u8 + 1 + super::feeds::DEEPEST - self.0)
+    }
 }
 
 impl From<Need> for Level {

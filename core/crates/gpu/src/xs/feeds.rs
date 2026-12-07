@@ -65,6 +65,11 @@ pub fn backwards() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// The frames the title presented so far.
+pub fn presents() -> u64 {
+    FRAME.load(Ordering::Relaxed)
+}
+
 /// The title presented a frame.
 pub fn new_frame() {
     FRAME.fetch_add(1, Ordering::Relaxed);
