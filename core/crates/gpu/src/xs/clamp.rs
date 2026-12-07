@@ -5,7 +5,8 @@
 //! drain or reset the Core dropped or ran wrongly then turns into empty records rather than a GPU that works for
 //! seconds a frame, and every record it changed is logged with the program, the record and its group counts
 //! ([`seen`]). Indirect draws are checked by the same pass: a record whose vertex (or index) count or instance count is
-//! all ones, or that makes more than [`VERTICES`] vertices, runs empty, and draws charge nothing to the budget. An
+//! all ones, or that makes more than [`VERTICES`] vertices, runs empty (its count and instance count both become 0: a
+//! host may still walk every instance of a draw of no vertices), and draws charge nothing to the budget. An
 //! indirect mesh dispatch's records are capped by the pass that flattens them (one row of at most 65535 groups). It hides nothing: the line names what the title asked for. `gpu.indirect_budget` is the budget, 0 off.
 //! The pass is recorded only for a dispatch that issues, so a dispatch the Core drops charges nothing. Plain Rust but
 //! for the host's pass ([`Clamps`]).
@@ -232,7 +233,7 @@ void main() {
             if (d.x == 0xffffffff || d.y == 0xffffffff) why = 1;
             else if (d.x > VERTICES / d.y) why = 5;
             if (why != 0) {
-                args.Store(at, 0);
+                args.Store2(at, uint2(0, 0));
                 if (logged < logged_max) {
                     uint e = 16 + logged * 32;
                     state.Store4(e, uint4(call, i, why, remaining));
