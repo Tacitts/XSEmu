@@ -17,7 +17,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -88,6 +88,9 @@ pub struct PipelineState {
     name: Arc<Mutex<Option<Vec<u16>>>>,
     /// Whether a draw or dispatch has bound it yet.
     bound_once: AtomicBool,
+    /// What the record was told of its binds ([`record::Role`]): bit 7 that one came before the first present, the
+    /// rest one more than the nearest to the present a bound draw or dispatch writing what feeds it was, 0 for none.
+    noted: AtomicU8,
     /// Whether its dispatches wait for it rather than being skipped while it is made ([`compile::waits_for_dispatch`]).
     waits: bool,
     /// Whether a V# a bind read from one of its volatile tables changed before the list ran: its binds read none from then
@@ -457,6 +460,7 @@ impl PipelineState {
             root_signature: None,
             name: Arc::default(),
             bound_once: AtomicBool::new(false),
+            noted: AtomicU8::new(0),
             waits: false,
             volatile_changed: AtomicBool::new(false),
             named: OnceLock::new(),
@@ -513,6 +517,32 @@ impl PipelineState {
     /// pairs are apart; a bind of a shape past [`VARIANTS`], or that reads nothing, takes the build that reads each V#
     /// and checks each pair as it runs.
     pub fn bind(&self, read: &Reads, must: &Cell<Option<Level>>) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
+        let bound = self.bind_now(read, must);
+        self.note_role(must.get());
+        bound
+    }
+
+    /// Tells the record, where one is open, what this bind says of the pipeline that no bind before it did: that it came
+    /// before the title's first present, or that it writes what feeds the present nearer than any before it (`must`).
+    fn note_role(&self, must: Option<Level>) {
+        if !record::enabled() {
+            return;
+        }
+        let role = record::Role { feeds: must.and_then(Level::depth), early: super::feeds::presents() == 0 };
+        let had = self.noted.load(Ordering::Relaxed);
+        let Some(now) = role.news(had) else { return };
+        if self.noted.compare_exchange(had, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            return;
+        }
+        let Some(recipe) = self.recipe.clone() else { return };
+        record::later(move || {
+            if let Some(of) = recorded_of(&recipe) {
+                record::role(&of, role);
+            }
+        });
+    }
+
+    fn bind_now(&self, read: &Reads, must: &Cell<Option<Level>>) -> Result<(&Programs, &ID3D12PipelineState), Refusal> {
         if self.waits {
             must.set(Some(must.get().map_or(Need::Blocking.into(), |l| l.max(Need::Blocking.into()))));
         }
@@ -656,18 +686,19 @@ fn note(recipe: &Recipe, shape: &[Known], read: Vec<record::ReadFrom>) {
 }
 
 fn write_note(order: u64, recipe: &Recipe, shape: &[Known], read: Vec<record::ReadFrom>) {
-    let of = match recipe {
-        Recipe::Compute { program, threads } => {
-            let Some(program) = program.recorded() else { return };
-            record::Of::Compute { program, threads: *threads }
-        }
-        Recipe::Graphics(r) => {
-            let stages = r.stages.programs.iter().map(|(stage, s)| Some((*stage, s.recorded()?))).collect::<Option<Vec<_>>>();
-            let Some(stages) = stages else { return };
-            record::Of::Graphics { g: r.g, serialized: r.stages.serialized, stages }
-        }
-    };
+    let Some(of) = recorded_of(recipe) else { return };
     record::pipeline(order, &record::Pipeline { of, shape: shape.to_vec(), read });
+}
+
+/// What `recipe` runs as the record names it, once the record holds each of its programs.
+fn recorded_of(recipe: &Recipe) -> Option<record::Of> {
+    match recipe {
+        Recipe::Compute { program, threads } => Some(record::Of::Compute { program: program.recorded()?, threads: *threads }),
+        Recipe::Graphics(r) => {
+            let stages = r.stages.programs.iter().map(|(stage, s)| Some((*stage, s.recorded()?))).collect::<Option<Vec<_>>>()?;
+            Some(record::Of::Graphics { g: r.g, serialized: r.stages.serialized, stages })
+        }
+    }
 }
 
 /// What a build for `shape` reads its buffers as.
@@ -1022,6 +1053,7 @@ unsafe fn make(
         root_signature,
         name: Arc::default(),
         bound_once: AtomicBool::new(false),
+        noted: AtomicU8::new(0),
         waits,
         volatile_changed: AtomicBool::new(false),
         named: OnceLock::new(),
