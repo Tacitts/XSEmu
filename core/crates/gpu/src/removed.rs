@@ -89,6 +89,7 @@ fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
             }
         };
         let marked: usize = nodes.iter().map(|n| n.marks.len()).sum();
+        let before = out.len();
         for n in &nodes {
             let done = n.done;
             if done >= n.count {
@@ -106,7 +107,7 @@ fn report(dred: &ID3D12DeviceRemovedExtendedData) -> Vec<String> {
                 .map_or_else(|| unmarked(&n.marks, marked, marks()), |(at, text)| format!(", after marker {at}: {text}"));
             out.push(format!("dred: queue {}, list {}: {done} of {} commands done, stopped at {stopped}{mark}", n.queue, n.list, n.count));
         }
-        if out.is_empty() {
+        if out.len() == before {
             out.push("dred: no unfinished list (breadcrumbs off, or the fault was outside a list)".into());
         }
         if let Ok(fault) = dred.GetPageFaultAllocationOutput() {
