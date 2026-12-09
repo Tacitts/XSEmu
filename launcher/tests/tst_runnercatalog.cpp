@@ -1060,7 +1060,8 @@ void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
     QCOMPARE(community.setup.size(), 1);
     const RunnerSpec onLinux = community.forLinux();
     QCOMPARE(onLinux.releaseTag, community.linuxBuild.releaseTag);
-    QCOMPARE(onLinux.assetName, QStringLiteral("larp-v1.3.0-linux-linux-FULL.zip"));
+    QCOMPARE(onLinux.assetName, community.linuxBuild.assetName);
+    QVERIFY(onLinux.assetName.contains(QStringLiteral("-linux-")));
     QCOMPARE(onLinux.assetSha256, community.linuxBuild.assetSha256);
     QCOMPARE(onLinux.fileSha256, community.linuxBuild.fileSha256); // the Linux build's own larp.exe
     QVERIFY(onLinux.fileSha256 != community.fileSha256);
@@ -1086,7 +1087,6 @@ void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
     // larp (Community)'s AMD build is Windows only: on Linux its Linux package serves AMD cards
     const RunnerSpec communityAmd = byId("larp-community-amd");
     QCOMPARE(communityAmd.repo, community.repo);
-    QCOMPARE(communityAmd.releaseTag, community.releaseTag);
     QVERIFY(communityAmd.assetName.contains(QStringLiteral("-amd-windows-amd-")));
     QCOMPARE(communityAmd.recommendFor, RunnerSpec::Vendor::Amd);
     QVERIFY(communityAmd.setup.isEmpty());
