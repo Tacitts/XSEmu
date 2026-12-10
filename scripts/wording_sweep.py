@@ -78,7 +78,7 @@ CATALOG_DATA_KEYS = {"environment", "variable", "arguments", "args", "launchArgs
 # runner catalog keys the launcher shows people
 CATALOG_SHOWN_KEYS = {
     "name", "author", "badge", "summary", "note", "disclaimer", "recommendWhy", "buildNote", "runtimeHint",
-    "precacheNote", "nothingNote", "precacheMethod", "label", "description",
+    "precacheNote", "nothingNote", "precacheMethod", "label", "description", "licence",
 }
 
 

@@ -31,6 +31,70 @@
       "recommendFor": "nvidia",
       "recommendWhy": "larp's author lists an NVIDIA GPU as a requirement",
       "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "larp",
+          "licence": "GPL-3.0-or-later",
+          "url": "https://www.gnu.org/licenses/gpl-3.0.html",
+          "from": "runner"
+        },
+        {
+          "name": "Replacement shaders made from game files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Compiled from a game's own shader programs; they carry no licence of their own."
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK 1.620.2",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA DLSS 310.9.16",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA Streamline 2.14.16",
+          "licence": "MIT (Streamline's licence)",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/license.txt",
+          "from": "package",
+          "note": "With DLSS frame generation under NVIDIA's DLSS licence."
+        },
+        {
+          "name": "NVIDIA Reflex",
+          "licence": "NVIDIA Reflex SDK License",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/external/reflex-sdk-vk/reflex.license.txt",
+          "from": "package"
+        },
+        {
+          "name": "AMD FidelityFX SDK 2.4.0",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md",
+          "from": "package"
+        },
+        {
+          "name": "SDL3",
+          "licence": "Zlib",
+          "url": "https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft Visual C++ runtime",
+          "licence": "Microsoft Visual C++ Runtime license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft D3DCompiler 47",
+          "licence": "Microsoft Windows SDK License Terms",
+          "url": "https://learn.microsoft.com/en-us/legal/windows-sdk/license",
+          "from": "fetch",
+          "note": "On Linux only: put into the runner's Wine prefix from Microsoft's Windows SDK."
+        }
+      ],
       "note": "The author's release package, hosted by XSEmu with larp's source beside it; from 2026.12.06 XSEmu's copy adds NVIDIA's DLSS and Streamline and AMD's FSR, which the author's package leaves for its own script to download, the same files under their own licences. It includes larp's compiled replacement shaders, made from game files. larp needs one NVIDIA driver setting, a larger shader heap: the launcher checks it before Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below). The first run holds the game at its menu, with a count across the top, until about 58,000 pipelines are made: minutes to an hour depending on the processor. Later runs reuse them, so keep the cache. Its author lists an NVIDIA card with a current driver as a requirement.",
       "linux": {
         "support": "experimental",
@@ -283,6 +347,96 @@
       "recommendFor": "nvidia",
       "recommendWhy": "GIMZZY's notes list an NVIDIA GPU with a current driver as a requirement",
       "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "larp (GIMZZY)",
+          "licence": "GPL-3.0-or-later, with a section 7(b) attribution term",
+          "url": "https://www.gnu.org/licenses/gpl-3.0.html",
+          "from": "runner",
+          "note": "The attribution term is in COPYRIGHT-GIMZZY.txt in the package."
+        },
+        {
+          "name": "Replacement shaders made from game files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Compiled from a game's own shader programs; they carry no licence of their own."
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA DLSS",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt",
+          "from": "package",
+          "note": "Super resolution, ray reconstruction and frame generation."
+        },
+        {
+          "name": "NVIDIA Streamline",
+          "licence": "MIT (Streamline's licence)",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/main/license.txt",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA Reflex",
+          "licence": "NVIDIA Reflex SDK License",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/external/reflex-sdk-vk/reflex.license.txt",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA Image Scaling",
+          "licence": "MIT",
+          "url": "https://github.com/NVIDIAGameWorks/NVIDIAImageScaling/blob/main/licence.txt",
+          "from": "package"
+        },
+        {
+          "name": "AMD FidelityFX SDK",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/docs/license.md",
+          "from": "package"
+        },
+        {
+          "name": "MFG Unlocker 1.7.3",
+          "licence": "MIT",
+          "url": "https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.3/LICENSE",
+          "from": "package",
+          "note": "Off unless its switch on the runner's card is turned on."
+        },
+        {
+          "name": "Intel XeSS frame generation program data in MFG Unlocker",
+          "licence": "Intel's XeSS SDK terms",
+          "url": "https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.3/NOTICE.md",
+          "from": "package"
+        },
+        {
+          "name": "Ultrawide dxgi.dll mod",
+          "licence": "unknown",
+          "from": "package",
+          "note": "The package carries no licence for it, and nothing loads it where it sits."
+        },
+        {
+          "name": "SDL3",
+          "licence": "Zlib",
+          "url": "https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft Visual C++ runtime",
+          "licence": "Microsoft Visual C++ Runtime license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft D3DCompiler 47",
+          "licence": "Microsoft Windows SDK License Terms",
+          "url": "https://learn.microsoft.com/en-us/legal/windows-sdk/license",
+          "from": "fetch",
+          "note": "On Linux only: put into the runner's Wine prefix from Microsoft's Windows SDK."
+        }
+      ],
       "note": "Its author's package and published source, both hosted by XSEmu unchanged but for the package's folder name. The package carries two third-party mods: MFG Unlocker (MIT, with its licence and notice added beside it; off by default below) and an ultrawide dxgi.dll whose licence is not known, which nothing loads. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS and Streamline files under NVIDIA's own licence. Its program would treat two paid add-ons as owned: the launcher turns that off. Its weather fix is on by default and can move a save's season forward, so back up your saves first (Saves, Share ZIP) or turn Weather fix off below. The first start compiles every pipeline at the title's menu, which takes many minutes, once. Known issues from its author: shop interiors can flicker, and frame generation can stop mid-session and does not start at 3440x1440. F10 > Restart now closes the game; press Play to start it again. Against crashes it needs one NVIDIA driver setting: the launcher checks it before Play and sets it with its author's script on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove puts it back).",
       "linux": {
         "support": "experimental",
@@ -963,6 +1117,52 @@
       "recommendFor": "nvidia",
       "recommendWhy": "larp (Community) publishes its Windows release for NVIDIA GPUs",
       "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "larp (Community)",
+          "licence": "GPL-3.0-or-later",
+          "url": "https://github.com/larpcity/larp/blob/v1.3.0/LICENSE",
+          "from": "runner"
+        },
+        {
+          "name": "Replacement shaders made from game files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Compiled from a game's own shader programs; they carry no licence of their own."
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK 1.620.2",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA DLSS 310.9.16",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt",
+          "from": "package",
+          "note": "Super resolution, ray reconstruction and frame generation."
+        },
+        {
+          "name": "AMD FidelityFX SDK",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/docs/license.md",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft Visual C++ runtime",
+          "licence": "Microsoft Visual C++ Runtime license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft D3DCompiler 47",
+          "licence": "Microsoft Windows SDK License Terms",
+          "url": "https://learn.microsoft.com/en-us/legal/windows-sdk/license",
+          "from": "fetch",
+          "note": "On Linux only: put into the runner's Wine prefix from Microsoft's Windows SDK."
+        }
+      ],
       "note": "Its maintainers' release package, unchanged. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS files under NVIDIA's own licence. Against the game stopping with a removed device on an NVIDIA card it needs the driver's shader heap raised once: the launcher asks before the first Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove takes it away). The first start translates every shader and builds the pipelines; later runs and most updates reuse them, so keep the cache.",
       "linux": {
         "support": "supported",
@@ -1367,6 +1567,45 @@
       "recommendFor": "amd",
       "recommendWhy": "larp (Community) publishes this build of its release for AMD Radeon GPUs, and it comes before larp (AMD)",
       "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "larp (Community, AMD)",
+          "licence": "GPL-3.0-or-later",
+          "url": "https://github.com/larpcity/larp/blob/v1.3.0/LICENSE",
+          "from": "runner"
+        },
+        {
+          "name": "Replacement shaders made from game files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Compiled from a game's own shader programs; they carry no licence of their own."
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA DLSS",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt",
+          "from": "package",
+          "note": "Unused on AMD cards."
+        },
+        {
+          "name": "AMD FidelityFX SDK",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/docs/license.md",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft Visual C++ runtime",
+          "licence": "Microsoft Visual C++ Runtime license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+          "from": "package"
+        }
+      ],
       "note": "Its maintainers' AMD release package, unchanged. It includes compiled replacement shaders made from game files, and AMD's FidelityFX files under AMD's own licence. The first start translates every shader and builds the pipelines; later runs and most updates reuse them, so keep the cache.",
       "linux": {
         "support": "none",
@@ -1729,6 +1968,58 @@
       "recommendFor": "amd",
       "recommendWhy": "larp (AMD) is larp with fixes for Radeon GPUs, picked where larp (Community, AMD) cannot be installed",
       "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "larp (AMD)",
+          "licence": "GPL-3.0-or-later",
+          "url": "https://github.com/iceboerg00/larp-amd/blob/v2026.12.06-amd-4.5.1/LICENSE",
+          "from": "runner"
+        },
+        {
+          "name": "Replacement shaders made from game files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Compiled from a game's own shader programs; they carry no licence of their own."
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "package"
+        },
+        {
+          "name": "AMD FidelityFX SDK",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/docs/license.md",
+          "from": "package"
+        },
+        {
+          "name": "NVIDIA DLSS",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt",
+          "from": "package",
+          "note": "Unused on AMD cards."
+        },
+        {
+          "name": "SDL3",
+          "licence": "Zlib",
+          "url": "https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft Visual C++ runtime",
+          "licence": "Microsoft Visual C++ Runtime license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+          "from": "package"
+        },
+        {
+          "name": "Microsoft D3DCompiler 47",
+          "licence": "Microsoft Windows SDK License Terms",
+          "url": "https://learn.microsoft.com/en-us/legal/windows-sdk/license",
+          "from": "fetch",
+          "note": "On Linux only: put into the runner's Wine prefix from Microsoft's Windows SDK."
+        }
+      ],
       "note": "Its author's release package, unchanged. It includes compiled replacement shaders made from game files, and NVIDIA's DLSS files under NVIDIA's own licence (unused on AMD cards). The first start translates every shader and builds the pipelines: 20 to 30 minutes once, and again after an update. For NVIDIA cards, use larp.",
       "linux": {
         "support": "experimental",
@@ -2105,6 +2396,74 @@
       "summary": "A larp descendant built on larp (AMD), renamed and maintained on its own: FSR 4, DLSS and XeSS frame generation, the weather fix, mouse and keyboard, DualSense, HDR10 and an in-game settings menu (F10), with frequent releases.",
       "badge": "DX12 Ultimate",
       "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "Clancy",
+          "licence": "GPL-3.0-or-later",
+          "url": "https://github.com/ka1qux/clancy-larp/blob/v1.6.5/LICENSE",
+          "from": "runner",
+          "note": "Its NOTICE names the parts it builds on."
+        },
+        {
+          "name": "Replacement shaders made from game files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Compiled from a game's own shader programs; they carry no licence of their own."
+        },
+        {
+          "name": "D3D12 Memory Allocator",
+          "licence": "MIT",
+          "url": "https://github.com/ka1qux/clancy-larp/blob/411bf8ffe37f2f564ebc437d42dc749320452732/crates/clancy-gpu/d3d12ma/LICENSE.txt",
+          "from": "package",
+          "note": "Built into clancy.exe."
+        },
+        {
+          "name": "NVIDIA Image Scaling",
+          "licence": "MIT",
+          "url": "https://github.com/ka1qux/clancy-larp/blob/411bf8ffe37f2f564ebc437d42dc749320452732/crates/clancy-gpu/src/nis/LICENSE.txt",
+          "from": "package",
+          "note": "Built into clancy.exe."
+        },
+        {
+          "name": "Rust crates built into clancy.exe",
+          "licence": "Each crate's own licence, not recorded per crate",
+          "url": "https://github.com/ka1qux/clancy-larp/blob/v1.6.5/Cargo.lock",
+          "from": "package",
+          "note": "Its Cargo.lock lists them."
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK 1.620.2",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "fetch"
+        },
+        {
+          "name": "AMD FidelityFX SDK 2.4.0",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md",
+          "from": "fetch"
+        },
+        {
+          "name": "NVIDIA DLSS 310.9.16",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt",
+          "from": "fetch",
+          "note": "Super resolution and frame generation."
+        },
+        {
+          "name": "Intel XeSS SDK 3.0.2",
+          "licence": "Intel Simplified Software License",
+          "url": "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt",
+          "from": "fetch"
+        },
+        {
+          "name": "Microsoft D3DCompiler 47",
+          "licence": "Microsoft Windows SDK License Terms",
+          "url": "https://learn.microsoft.com/en-us/legal/windows-sdk/license",
+          "from": "fetch",
+          "note": "On Linux only: put into the runner's Wine prefix from Microsoft's Windows SDK."
+        }
+      ],
       "note": "Its author's release package from GitHub, unchanged. The package leaves Microsoft's Direct3D 12 Agility SDK, AMD's FSR, NVIDIA's DLSS and Intel's XeSS frame generation for its own launcher to download; XSEmu Launcher fetches the same files, at the versions and SHA-256s that launcher pins, from Microsoft, AMD, NVIDIA and Intel when it installs Clancy, each under its own licence, with the licence files beside them. It includes compiled replacement shaders made from game files. On an NVIDIA card it needs the driver's shader heap raised once against crashes with the graphics device removed: the launcher asks before the first Play and sets it on your word, with Windows asking for administrator rights once (Set NVIDIA driver profile, below; Remove takes it away). The first start prepares the shaders for the graphics card, 10 to 30 minutes once; later starts take seconds. Its author asks for 32 GB of RAM, or a large page file.",
       "linux": {
         "support": "experimental",
@@ -2791,6 +3150,53 @@
       "summary": "TrustNo1 NVIDIA continued, with DLSS, frame generation and the title's memory placed in the card's memory over resizable BAR.",
       "badge": "NVIDIA RTX · resizable BAR",
       "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "SandBar",
+          "licence": "GPL-3.0-or-later",
+          "url": "https://github.com/SandBar-developer/VIctory-SandBar/blob/v0.3.2/LICENSE",
+          "from": "runner"
+        },
+        {
+          "name": "NVIDIA DLSS",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt",
+          "from": "runtime",
+          "note": "It asks at its first start, then downloads them from NVIDIA."
+        },
+        {
+          "name": "NVIDIA Streamline",
+          "licence": "MIT (Streamline's licence)",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/main/license.txt",
+          "from": "runtime"
+        },
+        {
+          "name": "NVIDIA Reflex",
+          "licence": "NVIDIA Reflex SDK License",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/external/reflex-sdk-vk/reflex.license.txt",
+          "from": "runtime"
+        },
+        {
+          "name": "AMD FidelityFX SDK",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/docs/license.md",
+          "from": "runtime"
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "runtime",
+          "note": "On Windows 10 only."
+        },
+        {
+          "name": "MFG Unlocker",
+          "licence": "MIT, with Intel XeSS program data under Intel's terms",
+          "url": "https://github.com/dashdogy/MFG-Unlocker/blob/main/NOTICE.md",
+          "from": "runtime",
+          "note": "Only when turned on in the runner's own menu; the launcher keeps it off."
+        }
+      ],
       "note": "Without GPU upload heaps it still runs, a little slower, and says so in a message box at the start. RTX 20 runs it without the memory model; GTX cards do not run it. Needs 32 GB of RAM. Its first start asks whether to fetch NVIDIA's DLSS files from NVIDIA's GitHub (and on Windows 10 Microsoft's Direct3D 12 runtime); the runner does that itself, this launcher never does. MFG Unlocker, a third-party mod it can load, stays off. It doesn't check the console licence. victory.exe is unsigned, so Windows and some antivirus programs warn about it.",
       "disclaimer": "SandBar's memory model puts the title's memory in the card's own memory through resizable BAR (ReBar), using Direct3D 12 GPU upload heaps. Microsoft's runtime offers them only on Windows 11 24H2 (build 26100) or newer, and only when all of the card's memory is visible through ReBar. Windows 10 and Windows 11 23H2 or older never offer them, even with ReBar on. NVIDIA gives GeForce RTX 20 and GTX 16 cards no ReBar support, so they cannot use it at all.",
       "recommendFor": "nvidia",
@@ -3013,6 +3419,36 @@
       "summary": "TrustNo1 NVIDIA under its new name, for NVIDIA RTX, with DLSS and optional frame generation.",
       "badge": "NVIDIA RTX",
       "licence": "GPL-3.0",
+      "terms": [
+        {"name": "Darner", "licence": "GPL-3.0", "url": "https://www.gnu.org/licenses/gpl-3.0.html", "from": "runner"},
+        {
+          "name": "NVIDIA DLSS",
+          "licence": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt",
+          "from": "runtime",
+          "note": "This release does not include NVIDIA's files; the runner can fetch them itself."
+        },
+        {
+          "name": "NVIDIA Streamline",
+          "licence": "MIT (Streamline's licence)",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/main/license.txt",
+          "from": "runtime"
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK",
+          "licence": "Microsoft Software License Terms (DirectX)",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "runtime",
+          "note": "On Windows 10 only."
+        },
+        {
+          "name": "MFG Unlocker",
+          "licence": "MIT, with Intel XeSS program data under Intel's terms",
+          "url": "https://github.com/dashdogy/MFG-Unlocker/blob/main/NOTICE.md",
+          "from": "runtime",
+          "note": "Only when turned on in the runner's own menu; the launcher keeps it off."
+        }
+      ],
       "note": "Starts in Series S mode. DLSS needs NVIDIA's files, which this release does not include. The runner can fetch optional graphics components itself, including the Direct3D 12 runtime on Windows 10. MFG Unlocker, a third-party mod it can load, stays off. Its first start reads the F1 settings TrustNo1 NVIDIA saved.",
       "recommendFor": "nvidia",
       "recommendWhy": "Darner (formerly the TrustNo1 NVIDIA fork) is tuned for NVIDIA RTX GPUs",
@@ -3265,6 +3701,42 @@
       "summary": "Community runtime for 4 GB VRAM and 16 GB RAM PCs (GTX 16xx or later, RX 6000 or later, Arc): 1080p menus over a half-scale world.",
       "badge": "Low VRAM · 4 GB card",
       "licence": "GPL-3.0",
+      "terms": [
+        {
+          "name": "LITE 4 GB",
+          "licence": "GPL-3.0",
+          "url": "https://github.com/vix0e0e/VIctory-LITE/blob/7b26ecbae1ada4f6015503439c1bba134f3b0213/LICENSE",
+          "from": "runner"
+        },
+        {
+          "name": "Rust crates it is built with",
+          "licence": "Each crate's own licence",
+          "url": "https://github.com/vix0e0e/VIctory-LITE/blob/7b26ecbae1ada4f6015503439c1bba134f3b0213/Cargo.lock",
+          "from": "build",
+          "note": "Downloaded by Cargo during the build; its Cargo.lock lists them."
+        },
+        {
+          "name": "Rust toolchain",
+          "licence": "MIT or Apache-2.0",
+          "url": "https://www.rust-lang.org/policies/licenses",
+          "from": "build",
+          "note": "Installed with rustup only when missing."
+        },
+        {
+          "name": "Git for Windows",
+          "licence": "GPL-2.0",
+          "url": "https://github.com/git-for-windows/git/blob/main/COPYING",
+          "from": "build",
+          "note": "Installed with winget only when missing."
+        },
+        {
+          "name": "Microsoft Visual Studio 2022 Build Tools",
+          "licence": "Microsoft Software License Terms (Build Tools)",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/",
+          "from": "build",
+          "note": "Installed with winget only when missing."
+        }
+      ],
       "note": "The first setup is a long build, and its first start translates the game's shaders (minutes with a black screen) unless you warm up first. Needs a GPU with hardware mesh shaders and shader model 6.6 (GTX 16xx, RTX 20xx and later, RX 6000 and later, or Arc). Always runs the game as a Series S, as its own 4 GB launcher does. On Windows 10, put Microsoft's D3D12Core.dll (Agility SDK 1.620.2) in a D3D12 folder beside victory.exe first, as its README's troubleshooting table says; this launcher does not place it.",
       "consoleOnly": "lockhart",
       "recommendWhy": "LITE 4 GB is tuned for a 4 GB VRAM, 16 GB RAM PC and needs hardware mesh shaders (GTX 16xx or later, RX 6000 or later, or Arc)",
