@@ -115,6 +115,21 @@ class Check(unittest.TestCase):
             edited(lambda c: runner(c, "darner").update(mods={"plugins": {"into": "{runnerDir}/mods", "extensions": [".dll"]}})),
             "darner", "mods/plugins/extensions")
 
+    def test_a_fetch_names_its_archive_with_its_member_and_stays_in_the_package(self):
+        def first_fetch(**change):
+            def edit(c):
+                fetch = runner(c, "clancy")["fetches"][0]
+                fetch.update(change)
+                for key in [k for k, v in change.items() if v is None]:
+                    del fetch[key]
+            return edited(edit)
+
+        self.assertRefused(first_fetch(archiveSha256=None), "clancy", "fetches/0")
+        self.assertRefused(first_fetch(member=None), "clancy", "fetches/0")
+        self.assertRefused(first_fetch(member="../D3D12Core.dll"), "clancy", "fetches/0/member")
+        self.assertRefused(first_fetch(to="../../Startup/x.dll"), "clancy", "fetches/0/to")
+        self.assertRefused(first_fetch(url="http://example.org/x.nupkg"), "clancy", "fetches/0/url")
+
     def test_broken_versions_never_name_the_pin_and_caches_to_clear_stay_in_the_runners_folders(self):
         self.assertRefused(edited(lambda c: runner(c, "larp")["brokenVersions"].append(runner(c, "larp")["releaseTag"])), "larp", "pinned version")
         self.assertRefused(edited(lambda c: runner(c, "larp").update(brokenVersions=[""])), "larp", "brokenVersions")

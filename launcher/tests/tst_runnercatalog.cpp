@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QScopeGuard>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -131,6 +132,7 @@ private slots:
     void eachBuiltInRunnerSaysWhereItComesFromAndNeverNamesTheDownloadMirror();
     void setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLeavesTheEntryOut();
     void theLinuxBlockIsReadAndForLinuxAppliesIt();
+    void clancyIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches();
 
 private:
     QTemporaryDir m_dir;
@@ -250,6 +252,15 @@ void TestRunnerCatalog::anEntryThatBreaksARuleIsLeftOutByName()
                                      {QStringLiteral("toFile"), QStringLiteral("b.txt")}, {QStringLiteral("oldPrefix"), QStringLiteral("A_")}, {QStringLiteral("newPrefix"), QStringLiteral("B_")}}}),
          QStringLiteral("fromRunner")},
         {with(releaseRunner(QStringLiteral("odd-tool")), QStringLiteral("toolchains"), QJsonArray{QStringLiteral("zig")}), QStringLiteral("zig")},
+        {with(releaseRunner(QStringLiteral("fetch-half")), QStringLiteral("fetches"),
+              QJsonArray{QJsonObject{{QStringLiteral("url"), QStringLiteral("https://example.org/a.zip")}, {QStringLiteral("sha256"), QString(64, QLatin1Char('b'))},
+                                     {QStringLiteral("to"), QStringLiteral("bin/a.dll")}, {QStringLiteral("member"), QStringLiteral("a.dll")}}}),
+         QStringLiteral("archiveSha256")},
+        {with(releaseRunner(QStringLiteral("fetch-out")), QStringLiteral("fetches"),
+              QJsonArray{QJsonObject{{QStringLiteral("url"), QStringLiteral("https://example.org/a.zip")}, {QStringLiteral("sha256"), QString(64, QLatin1Char('b'))},
+                                     {QStringLiteral("to"), QStringLiteral("bin/a.dll")}, {QStringLiteral("member"), QStringLiteral("../a.dll")},
+                                     {QStringLiteral("archiveSha256"), QString(64, QLatin1Char('c'))}}}),
+         QStringLiteral("member")},
         {with(releaseRunner(QStringLiteral("good")), QStringLiteral("name"), QStringLiteral("A second good")), QStringLiteral("taken")},
     };
     QJsonArray runners{good};
@@ -1074,7 +1085,7 @@ void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
     QCOMPARE(twice.assetName, onLinux.assetName);
     QCOMPARE(twice.disclaimer, onLinux.disclaimer);
 
-    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "sandbar", "darner"}) {
+    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "clancy", "sandbar", "darner"}) {
         const RunnerSpec r = byId(id);
         QCOMPARE(r.linuxBuild.support, S::Experimental);
         const RunnerSpec l = r.forLinux();
@@ -1268,6 +1279,58 @@ void TestRunnerCatalog::setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLea
         QCOMPARE(args.at(args.indexOf(QStringLiteral("--card-budget")) + 1), QStringLiteral("6144"));
         QCOMPARE(args.last(), QStringLiteral("-skipToIIS"));
     }
+}
+
+// Clancy's release zip leaves the third-party DLLs to its own launcher; the catalog fetches the same
+// pinned files into the package with each licence beside them, and names no add-on switch.
+void TestRunnerCatalog::clancyIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches()
+{
+    const RunnerCatalog c = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    const auto it = std::find_if(c.runners.begin(), c.runners.end(), [](const RunnerSpec& r) { return r.id == QLatin1String("clancy"); });
+    QVERIFY(it != c.runners.end());
+    const RunnerSpec& clancy = *it;
+    QCOMPARE(clancy.repo, QStringLiteral("ka1qux/clancy-larp"));
+    QVERIFY(clancy.fromGitHub() && clancy.assetUrl.isEmpty()); // GitHub's own release download
+    QCOMPARE(clancy.source.url, QStringLiteral("https://github.com/ka1qux/clancy-larp"));
+    QCOMPARE(clancy.licence, QStringLiteral("GPL-3.0-or-later"));
+    QCOMPARE(clancy.assetName, QStringLiteral("Clancy-%1.zip").arg(clancy.releaseTag.mid(1)));
+    QCOMPARE(clancy.recommendFor, RunnerSpec::Vendor::Any);
+    QCOMPARE(clancy.executable, QStringLiteral("bin/clancy.exe"));
+    QVERIFY(std::any_of(clancy.fileSha256.cbegin(), clancy.fileSha256.cend(), [&clancy](const auto& file) { return file.first == clancy.executable; }));
+
+    QSet<QString> places;
+    for (const RunnerSpec::Fetch& f : clancy.fetches) {
+        QVERIFY2(f.url.startsWith(QLatin1String("https://")), qPrintable(f.url));
+        QVERIFY2(!places.contains(f.to), qPrintable(f.to));
+        places.insert(f.to);
+        QCOMPARE(f.member.isEmpty(), f.archiveSha256.isEmpty());
+    }
+    for (const char* dll : {"bin/D3D12/D3D12Core.dll", "bin/D3D12/d3d12SDKLayers.dll", "bin/fsr/amd_fidelityfx_loader_dx12.dll",
+                            "bin/fsr/amd_fidelityfx_upscaler_dx12.dll", "bin/fsr/amd_fidelityfx_framegeneration_dx12.dll", "bin/dlss/nvngx_dlss.dll",
+                            "bin/dlss/nvngx_dlssg.dll", "bin/xess/libxess_fg.dll", "bin/xess/libxell.dll"})
+        QVERIFY2(places.contains(QString::fromLatin1(dll)), dll);
+    // a licence beside every folder of third-party files
+    for (const char* folder : {"bin/D3D12/", "bin/fsr/", "bin/dlss/", "bin/xess/"}) {
+        QVERIFY2(std::any_of(places.cbegin(), places.cend(), [folder](const QString& to) {
+                     return to.startsWith(QLatin1String(folder)) && to.contains(QLatin1String("icense"), Qt::CaseInsensitive);
+                 }),
+                 folder);
+    }
+
+    QStringList set;
+    for (const auto& [name, value] : clancy.environment)
+        set << name;
+    for (const char* name : {"CLANCY_CACHE_DIR", "CLANCY_DATA_DIR", "CLANCY_FSR_PATH", "CLANCY_DLSS_PATH", "CLANCY_XESS_PATH"})
+        QVERIFY2(set.contains(QString::fromLatin1(name)), name);
+    for (const QString& name : clancy.clearEnvironment) {
+        QVERIFY2(name.startsWith(QLatin1String("CLANCY_")), qPrintable(name));
+        QVERIFY2(!set.contains(name), qPrintable(name));
+    }
+    // its store answers own no add-on whatever the environment says: there is no switch to set
+    QVERIFY(!(set + clancy.clearEnvironment).join(QLatin1Char(' ')).contains(QLatin1String("OWNED")));
+    QCOMPARE(clancy.setup.size(), 1);
+    QCOMPARE(clancy.setup.first().apply.args, (QStringList{QStringLiteral("nv-profile"), QStringLiteral("--mb"), QStringLiteral("2048")}));
+    QCOMPARE(clancy.mods.pluginsInto, QStringLiteral("{installDir}/mods"));
 }
 
 QTEST_GUILESS_MAIN(TestRunnerCatalog)

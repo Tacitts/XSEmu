@@ -207,19 +207,29 @@
         "toolchains": {"type": "array", "items": {"enum": ["git", "msvc", "rust", "cmake", "ninja"]}},
         "fetches": {
           "type": "array",
+          "description": "Pinned files fetched beside what the runner's own download carries: into the checkout before a source build, or into the unpacked package of a release before it is put in place (a file the package already has at to is kept, and one the installed copy has with the same SHA-256 is copied instead of fetched again). Launchers older than this field's release use fetch only for source builds.",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": ["url", "sha256", "to"],
             "properties": {
               "url": {"type": "string", "pattern": "^https://[^\\s]+$"},
-              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Of the file put at to (the member, when one is named)."},
               "to": {
                 "type": "string",
                 "minLength": 1,
-                "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!(.*[/\\\\])?\\.\\.([/\\\\]|$)).+$"
-              }
-            }
+                "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!(.*[/\\\\])?\\.\\.([/\\\\]|$)).+$",
+                "description": "Relative to the checkout, or for a release to the unpacked package's root (the folder its executable path is relative to)."
+              },
+              "member": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!(.*[/\\\\])?\\.\\.([/\\\\]|$)).+$",
+                "description": "A path inside the zip archive (a .nupkg is one) at url: that member is the file put at to."
+              },
+              "archiveSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Of the archive at url; required with member, and only with it."}
+            },
+            "dependentRequired": {"member": ["archiveSha256"], "archiveSha256": ["member"]}
           }
         },
         "buildSteps": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "minItems": 1}},

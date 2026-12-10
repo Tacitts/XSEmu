@@ -855,6 +855,41 @@ class OneReleaseForEveryPlatform(unittest.TestCase):
         self.assertFalse(narrow(LARP_PACKAGES, with_linux(fileSha256={LARP_EXE: "cd" * 32, "evil.dll": "ef" * 32})))
 
 
+
+class Clancy(unittest.TestCase):
+    """The catalog's own Clancy pin: its zip is named by its version, and its fetches are no pin."""
+
+    def setUp(self):
+        self.catalog = runner_catalog.load()
+        self.pin = next(p for p in pin_runners.read_pins(self.catalog) if p.runner_id == "clancy")
+        number = self.pin.tag[1:].split(".")
+        self.next_tag = "v" + ".".join(number[:-1] + [str(int(number[-1]) + 1)])
+
+    def release(self, tag: str, **extra) -> dict:
+        name = f"Clancy-{tag[1:]}.zip"
+        return dict({"tag_name": tag, "draft": False, "prerelease": False,
+                     "assets": [{"name": name, "digest": "sha256:" + "ab" * 32},
+                                {"name": name + ".sha256", "digest": "sha256:" + "cd" * 32}]}, **extra)
+
+    def test_the_next_release_moves_the_pin_and_its_zip_name(self):
+        self.assertEqual(self.pin.repo, "ka1qux/clancy-larp")
+        self.assertEqual(self.pin.asset, f"Clancy-{self.pin.tag[1:]}.zip")
+        moved = pin_runners.decide(self.pin, self.release(self.next_tag))
+        self.assertIsNotNone(moved)
+        self.assertEqual(moved[:2], (self.next_tag, "ab" * 32))
+        asset = pin_runners.matching_asset(self.pin, self.release(self.next_tag))
+        self.assertEqual(asset["name"], f"Clancy-{self.next_tag[1:]}.zip")
+
+    def test_a_pre_release_is_never_its_pin(self):
+        self.assertIsNone(pin_runners.decide(self.pin, self.release(self.next_tag, prerelease=True)))
+        self.assertIsNone(pin_runners.decide(self.pin, self.release(self.next_tag + "-rc.1")))
+        self.assertIsNone(pin_runners.decide(self.pin, self.release(self.next_tag + "-test1")))
+
+    def test_a_change_to_its_fetches_is_not_a_pin_change(self):
+        after = copy.deepcopy(self.catalog)
+        entry(after, "clancy")["fetches"][0]["url"] = "https://example.org/other.nupkg"
+        self.assertFalse(pin_runners.change_is_pins(text(self.catalog), text(after)))
+
 def tar_gz_bytes(files: dict[str, bytes], dirs: tuple[str, ...] = ()) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as t:

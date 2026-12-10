@@ -101,6 +101,7 @@ private:
     void ensureGit();
     void ensureMsvc();
     void ensureRust();
+    void fetchReleaseFiles(const QString& stagingDir, int index);
     void finishWithRuntime(const QString& stagingDir);
     void fetchNugetRuntime(const QString& stagingDir);
     void finishInstall(const QString& appDir);

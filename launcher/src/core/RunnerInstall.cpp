@@ -6,6 +6,8 @@
 #include "ProcessTree.h"
 #include "ProgressParsers.h"
 
+#include "miniz.h"
+
 #ifdef Q_OS_WIN
 #include <windows.h>
 #else
@@ -22,8 +24,10 @@
 #include <QNetworkReply>
 #include <QProcess>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 
 namespace {
 
@@ -40,6 +44,59 @@ QString exe(const QString& name)
 #else
     return name;
 #endif
+}
+
+QString fileSha256(const QString& path)
+{
+    QFile f(path);
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    if (!f.open(QIODevice::ReadOnly) || !h.addData(&f))
+        return {};
+    return QString::fromLatin1(h.result().toHex());
+}
+
+// The folder of an unpacked release that its executable path is relative to: the staging folder, or the
+// one folder a release zip wraps everything in, as finishInstall finds it.
+QString packageRoot(const QString& stagingDir, const QString& executable)
+{
+    if (executable.isEmpty() || QFileInfo::exists(QDir(stagingDir).filePath(executable)))
+        return stagingDir;
+    const QStringList subdirs = QDir(stagingDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (subdirs.size() == 1 && QFileInfo::exists(QDir(stagingDir).filePath(subdirs.first() + QLatin1Char('/') + executable)))
+        return QDir(stagingDir).filePath(subdirs.first());
+    return stagingDir;
+}
+
+// The member of the zip archive written to a file; empty, or why it could not be.
+QString extractZipMember(const QString& archive, const QString& member, const QString& to)
+{
+    QFile in(archive);
+    if (!in.open(QIODevice::ReadOnly))
+        return in.errorString();
+    mz_zip_archive zip{};
+    zip.m_pIO_opaque = &in;
+    zip.m_pRead = [](void* opaque, mz_uint64 offset, void* buffer, size_t n) -> size_t {
+        auto* file = static_cast<QFile*>(opaque);
+        if (!file->seek(qint64(offset)))
+            return 0;
+        const qint64 got = file->read(static_cast<char*>(buffer), qint64(n));
+        return got < 0 ? 0 : size_t(got);
+    };
+    if (!mz_zip_reader_init(&zip, mz_uint64(in.size()), 0))
+        return QStringLiteral("it is not a zip archive");
+    const auto end = qScopeGuard([&zip] { mz_zip_reader_end(&zip); });
+    const int index = mz_zip_reader_locate_file(&zip, member.toUtf8().constData(), nullptr, 0);
+    if (index < 0)
+        return QStringLiteral("it has no %1").arg(member);
+    QFile out(to);
+    if (!QDir().mkpath(QFileInfo(to).absolutePath()) || !out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return out.errorString();
+    const auto write = [](void* opaque, mz_uint64, const void* buffer, size_t n) -> size_t {
+        return static_cast<QFile*>(opaque)->write(static_cast<const char*>(buffer), qint64(n)) == qint64(n) ? n : 0;
+    };
+    if (!mz_zip_reader_extract_to_callback(&zip, mz_uint(index), write, &out, 0) || !out.flush())
+        return QStringLiteral("%1 could not be unpacked").arg(member);
+    return {};
 }
 
 // Moves a file into place only while nothing is there, in one step the file system checks: a file that
@@ -107,6 +164,8 @@ RunnerInstall::RunnerInstall(const RunnerSpec& spec, QObject* parent)
                                 runProcess(unpackCommand(archive, staging), m_dir, {});
                             }};
         }
+        if (!spec.fetches.isEmpty())
+            m_steps << Step{QStringLiteral("Fetching the runner's files"), [this, staging] { fetchReleaseFiles(staging, 0); }};
         m_steps << Step{QStringLiteral("Finishing"), [this, staging] { finishWithRuntime(staging); }};
     } else {
         for (const QString& tool : spec.toolchains) {
@@ -812,6 +871,67 @@ void RunnerInstall::fetchNugetRuntime(const QString& stagingDir)
                 log(QStringLiteral("Could not place the Direct3D 12 runtime; put D3D12Core.dll beside the program by hand."));
             finish();
         });
+    });
+}
+
+// The release's fetches, one after another, into the unpacked package: a file the package carries is
+// its author's and is kept; one the installed copy has at the pinned SHA-256 is copied rather than
+// fetched again, so an update downloads only what changed.
+void RunnerInstall::fetchReleaseFiles(const QString& stagingDir, int index)
+{
+    const QString cache = QDir(m_dir).filePath(QStringLiteral("download/fetches"));
+    if (index >= m_spec.fetches.size()) {
+        QDir(cache).removeRecursively();
+        next();
+        return;
+    }
+    const RunnerSpec::Fetch fetch = m_spec.fetches.at(index);
+    const QString root = packageRoot(stagingDir, m_spec.executable);
+    const QString target = QDir(root).filePath(fetch.to);
+    const auto then = [this, stagingDir, index] { fetchReleaseFiles(stagingDir, index + 1); };
+    if (QFileInfo::exists(target)) {
+        log(QStringLiteral("%1 is in the package; it is kept.").arg(fetch.to));
+        then();
+        return;
+    }
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    // the install keeps a release's wrapping folder, as the staging folder has it
+    const QString installed = QDir(QDir(m_spec.installDir()).filePath(QDir(stagingDir).relativeFilePath(root))).filePath(fetch.to);
+    if (fileSha256(installed) == fetch.sha256 && QFile::copy(installed, target)) {
+        log(QStringLiteral("%1 is the installed copy's (the pinned SHA-256).").arg(fetch.to));
+        then();
+        return;
+    }
+    if (fetch.member.isEmpty()) {
+        download(fetch.url, target, fetch.sha256, 0, false, [this, then](bool ok) {
+            if (ok)
+                then();
+            else
+                fail(m_downloadError);
+        });
+        return;
+    }
+    const QString archive = QDir(cache).filePath(fetch.archiveSha256);
+    const auto extract = [this, fetch, archive, target, then] {
+        const QString why = extractZipMember(archive, fetch.member, target);
+        if (!why.isEmpty() || fileSha256(target) != fetch.sha256) {
+            QFile::remove(target);
+            fail(why.isEmpty() ? QStringLiteral("%1 from %2 does not match the pinned SHA-256, so it was not installed.").arg(fetch.member, QUrl(fetch.url).fileName())
+                               : QStringLiteral("Could not take %1 from %2: %3.").arg(fetch.member, QUrl(fetch.url).fileName(), why));
+            return;
+        }
+        log(QStringLiteral("%1 taken from %2.").arg(fetch.to, QUrl(fetch.url).fileName()));
+        then();
+    };
+    if (fileSha256(archive) == fetch.archiveSha256) {
+        extract();
+        return;
+    }
+    download(fetch.url, archive, fetch.archiveSha256, 0, false, [this, extract](bool ok) {
+        if (ok)
+            extract();
+        else
+            fail(m_downloadError);
     });
 }
 
