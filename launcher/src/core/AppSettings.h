@@ -93,6 +93,7 @@ public:
         static constexpr const char* FoundSaves = "saves/found";
         static constexpr const char* RunnerOptions = "runners/options";
         static constexpr const char* RunnerSetup = "runners/setup";
+        static constexpr const char* RunnerTerms = "runners/terms";
         static constexpr const char* CoreSettingsSchema = "core/settingsSchema";
         static constexpr const char* RunnerCatalogUrl = "runners/catalogUrl";
         static constexpr const char* StoreOfflineError = "network/storeOfflineError";
@@ -225,6 +226,9 @@ public:
     // keeps {"outcome", "at", "line"} for each.
     QVariantMap runnerSetup(const QString& id) const;
     void setRunnerSetup(const QString& id, const QString& key, const QVariantMap& state);
+    // The terms the player accepted for a runner, as RunnerSpec::termsKey was then; empty: none yet.
+    QString acceptedRunnerTerms(const QString& id) const;
+    void setAcceptedRunnerTerms(const QString& id, const QString& key);
 
     // The schema the protocol Core sent last (its v2 "settings" line), kept so Game details can offer
     // its settings per game between runs; empty until a Core has sent one.

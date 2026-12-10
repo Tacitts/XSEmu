@@ -26,6 +26,9 @@ schema cannot say:
   * a switch that passes "--" (what follows is the game's) is the last to pass arguments: the launcher
     passes each switch's arguments in order and then each setting's, so any that came later would
     reach the game,
+  * its terms name the runner's own licence first and only there (starting with its "licence"), name
+    each part once, list a fetched part ("fetch") exactly when the launcher fetches something for it
+    (fetches, a Linux prefix file), and what a build downloads ("build") only for a source build,
   * the file is exactly what runner_catalog.dumps writes for it, so every change is the lines it
     changes and nothing else.
 
@@ -93,6 +96,35 @@ def source_problems(runner: dict) -> list[str]:
     for field, value in (("label", label), ("url", url)):
         if DOWNLOAD_MIRROR_HOST.search(value) or any(h in value.lower() for h in downloads):
             out.append(f"{runner_id}: source.{field} names the download mirror its file is kept on; name where it was shared")
+    return out
+
+
+def terms_problems(runner: dict) -> list[str]:
+    """What is wrong with a runner's "terms" beyond the schema: the list the launcher asks players to accept."""
+    terms = [t for t in as_list(runner.get("terms")) if isinstance(t, dict)]
+    if not terms:
+        return []
+    runner_id = runner.get("id")
+    out = []
+    own = [i for i, t in enumerate(terms) if t.get("from") == "runner"]
+    if own != [0]:
+        out.append(f"{runner_id}: terms name the runner's own licence (from \"runner\") first and only once")
+    licence = runner.get("licence")
+    if own and isinstance(licence, str) and not str(terms[own[0]].get("licence", "")).startswith(licence):
+        out.append(f"{runner_id}: terms' runner entry does not start with its licence {licence!r}")
+    names = [t.get("name") for t in terms]
+    for name in sorted({n for n in names if isinstance(n, str) and names.count(n) > 1}):
+        out.append(f"{runner_id}: terms name {name!r} more than once")
+    linux = runner.get("linux") if isinstance(runner.get("linux"), dict) else {}
+    wine = linux.get("wine") if isinstance(linux.get("wine"), dict) else {}
+    fetches = bool(as_list(runner.get("fetches")) or as_list(wine.get("prefixFiles")))
+    fetched = any(t.get("from") == "fetch" for t in terms)
+    if fetches and not fetched:
+        out.append(f"{runner_id}: the launcher fetches files for it, but its terms list none from \"fetch\"")
+    if fetched and not fetches:
+        out.append(f"{runner_id}: terms list a part from \"fetch\", but the launcher fetches nothing for it")
+    if runner.get("install") != "source" and any(t.get("from") == "build" for t in terms):
+        out.append(f"{runner_id}: terms list a part from \"build\", but it is not built from source")
     return out
 
 
@@ -209,6 +241,9 @@ def problems(path: Path, validator) -> list[str]:
             out.append(f"{runner.get('id')}: brokenVersions names the pinned version {pin!r}")
         if runner.get("replacedBy") is not None:
             out.append(f"{runner.get('id')}: brokenVersions is set on a replaced runner, which has no update to offer")
+
+    for runner in runners:
+        out += terms_problems(runner)
 
     canonical = runner_catalog.dumps(catalog)
     if text != canonical:

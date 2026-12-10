@@ -647,6 +647,7 @@ QStringList DevLever::states()
         QStringLiteral("runners-options"), QStringLiteral("runners-sandbar"), QStringLiteral("runners-larp"), QStringLiteral("runners-larp-gimzzy"),
         QStringLiteral("runners-larp-setup"), QStringLiteral("runners-larp-gimzzy-setup"),
         QStringLiteral("runners-install-confirm-sandbar"), QStringLiteral("runners-mirror"),
+        QStringLiteral("runners-terms"), QStringLiteral("runners-terms-clancy"), QStringLiteral("runners-terms-changed"),
         QStringLiteral("runners-victory-lite"), QStringLiteral("details-runs-with-victory-lite"),
         QStringLiteral("runners-install-error"), QStringLiteral("runners-change-location"), QStringLiteral("runners-update-available"),
         QStringLiteral("runners-versions"), QStringLiteral("runners-rollback"), QStringLiteral("runners-catalog-skipped"),
@@ -1514,10 +1515,28 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
         QTimer::singleShot(0, &w, [&w] { w.gameDetailsPage()->findChild<ArtworkCard*>()->chooseMatch(); });
     if (st == QLatin1String("runners-versions"))
         QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::openVersionPicker(&w, s, QStringLiteral("darner")); });
+    // the install confirmation itself: its runner's terms were accepted before
     if (st == QLatin1String("runners-install-confirm"))
-        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::confirmInstall(&w, s, QStringLiteral("victory-lite")); });
+        QTimer::singleShot(0, &w, [&w, &s] {
+            s.runners.acceptTerms(QStringLiteral("victory-lite"), s.runners.spec(QStringLiteral("victory-lite"))->termsKey());
+            RunnerUi::confirmInstall(&w, s, QStringLiteral("victory-lite"));
+        });
     if (st == QLatin1String("runners-install-confirm-sandbar"))
-        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::confirmInstall(&w, s, QStringLiteral("sandbar")); });
+        QTimer::singleShot(0, &w, [&w, &s] {
+            s.runners.acceptTerms(QStringLiteral("sandbar"), s.runners.spec(QStringLiteral("sandbar"))->termsKey());
+            RunnerUi::confirmInstall(&w, s, QStringLiteral("sandbar"));
+        });
+    // the terms asked before an install: a package with parts whose licence nobody knows, one whose
+    // parts the launcher fetches, and terms that changed since the player accepted them
+    if (st == QLatin1String("runners-terms"))
+        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::confirmInstall(&w, s, QStringLiteral("larp-gimzzy")); });
+    if (st == QLatin1String("runners-terms-clancy"))
+        QTimer::singleShot(0, &w, [&w, &s] { RunnerUi::confirmInstall(&w, s, QStringLiteral("clancy")); });
+    if (st == QLatin1String("runners-terms-changed"))
+        QTimer::singleShot(0, &w, [&w, &s] {
+            s.settings.setAcceptedRunnerTerms(QStringLiteral("larp"), QString(64, QLatin1Char('0')));
+            RunnerUi::confirmInstall(&w, s, QStringLiteral("larp"));
+        });
     if (st == QLatin1String("runners-custom-remove-confirm"))
         QTimer::singleShot(0, &w, [&w, &s] {
             for (const RunnerSpec* r : s.runners.specs()) {

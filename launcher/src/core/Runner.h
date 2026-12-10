@@ -70,6 +70,23 @@ struct RunnerSpec {
     // What its author says the PC needs for it to work as meant, shown on its card, before it installs
     // and, when the recommendation passes it over for that, as the reason; empty: none
     QString disclaimer;
+    // The licences and terms what installing and running it puts on the PC come under (the catalog's
+    // "terms"): its own first, then each third-party part its package carries, the launcher fetches for
+    // it, its build downloads or it downloads itself. The player accepts them before the launcher
+    // installs, updates or adopts it (RunnerManager::termsAccepted); empty: nothing to accept.
+    struct Term {
+        enum class From { Runner, Package, Fetch, Build, Runtime };
+        QString name;    // "NVIDIA DLSS 310.9.16"
+        QString licence; // "NVIDIA RTX SDKs License"; "unknown" when nobody knows it
+        QString url;     // its full text; empty exactly when the licence is unknown
+        From from = From::Package;
+        QString note;    // what it is or when it applies; empty: nothing to add
+        bool unknown() const { return licence == QLatin1String("unknown"); }
+    };
+    QList<Term> terms;
+    // What an acceptance is of: every part's name and licence, in any order, as a SHA-256 in hex. A new
+    // part or other terms change it; a moved link or another note does not. Empty when there are none.
+    QString termsKey() const;
     // The id of the runner that took this one's place. A copy already installed keeps running, but
     // nothing installs, repairs or updates this one any more and the recommendation passes it over.
     QString replacedBy;

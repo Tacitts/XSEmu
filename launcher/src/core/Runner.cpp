@@ -6,9 +6,11 @@
 #include <windows.h>
 #endif
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -192,6 +194,18 @@ QString RunnerSpec::forgeName() const
 QString RunnerSpec::fromLabel() const
 {
     return source.label.isEmpty() ? QString() : QStringLiteral("From %1").arg(source.label);
+}
+
+QString RunnerSpec::termsKey() const
+{
+    if (terms.isEmpty())
+        return {};
+    // each part as a JSON pair, so no name or licence can run into the next
+    QStringList parts;
+    for (const Term& t : terms)
+        parts << QString::fromUtf8(QJsonDocument(QJsonArray{t.name, t.licence}).toJson(QJsonDocument::Compact));
+    parts.sort();
+    return QString::fromLatin1(QCryptographicHash::hash(parts.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
 QString RunnerSpec::placeLabel(const QUrl& url)

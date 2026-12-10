@@ -133,6 +133,8 @@ private slots:
     void setupStepsKeysAndRunnerArgumentsAreReadAndABrokenStepLeavesTheEntryOut();
     void theLinuxBlockIsReadAndForLinuxAppliesIt();
     void clancyIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches();
+    void termsAreReadAndABrokenOneLeavesTheEntryOut();
+    void everyBuiltInRunnerListsTheTermsItsFilesComeUnder();
     void vodkaIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches();
 
 private:
@@ -1332,6 +1334,76 @@ void TestRunnerCatalog::clancyIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFe
     QCOMPARE(clancy.setup.size(), 1);
     QCOMPARE(clancy.setup.first().apply.args, (QStringList{QStringLiteral("nv-profile"), QStringLiteral("--mb"), QStringLiteral("2048")}));
     QCOMPARE(clancy.mods.pluginsInto, QStringLiteral("{installDir}/mods"));
+}
+
+void TestRunnerCatalog::termsAreReadAndABrokenOneLeavesTheEntryOut()
+{
+    const auto term = [](const char* name, const char* licence, const char* from, const char* url) {
+        QJsonObject o{{QStringLiteral("name"), QLatin1String(name)}, {QStringLiteral("licence"), QLatin1String(licence)}, {QStringLiteral("from"), QLatin1String(from)}};
+        if (url)
+            o.insert(QStringLiteral("url"), QLatin1String(url));
+        return o;
+    };
+    const QJsonArray terms{term("Runner", "GPL-3.0-or-later", "runner", "https://example.org/LICENSE"),
+                           with(term("Upscaler", "Vendor licence", "fetch", "https://example.org/upscaler"), QStringLiteral("note"), QStringLiteral("Fetched at install.")),
+                           term("Shaders", "unknown", "package", nullptr), term("Toolchain", "MIT", "build", "https://example.org/mit"),
+                           term("Runtime part", "Vendor licence", "runtime", "https://example.org/runtime")};
+    const auto broken = [&](const QString& id, const QJsonObject& t) {
+        return with(releaseRunner(id), QStringLiteral("terms"), QJsonArray{terms.first(), t});
+    };
+    const QList<QPair<QJsonObject, QString>> bad = {
+        {broken(QStringLiteral("no-url"), term("Part", "MIT", "package", nullptr)), QStringLiteral("terms[].url is missing")},
+        {broken(QStringLiteral("unknown-with-url"), term("Part", "unknown", "package", "https://example.org/")), QStringLiteral("terms[].url is set for an unknown licence")},
+        {broken(QStringLiteral("http-url"), term("Part", "MIT", "package", "http://example.org/")), QStringLiteral("terms[].url is not an https URL")},
+        {broken(QStringLiteral("odd-from"), term("Part", "MIT", "somewhere", "https://example.org/")), QStringLiteral("terms[].from")},
+        {broken(QStringLiteral("no-name"), with(term("Part", "MIT", "package", "https://example.org/"), QStringLiteral("name"), QJsonValue(QJsonValue::Undefined))), QStringLiteral("terms[].name is missing")},
+        {broken(QStringLiteral("no-licence"), with(term("Part", "MIT", "package", "https://example.org/"), QStringLiteral("licence"), QJsonValue(QJsonValue::Undefined))), QStringLiteral("terms[].licence is missing")},
+        {with(releaseRunner(QStringLiteral("not-a-list")), QStringLiteral("terms"), QStringLiteral("MIT")), QStringLiteral("terms is not a list")},
+    };
+    QJsonArray runners{with(releaseRunner(QStringLiteral("with-terms")), QStringLiteral("terms"), terms), releaseRunner(QStringLiteral("without-terms"))};
+    for (const auto& [e, why] : bad)
+        runners << e;
+    const RunnerCatalog c = RunnerCatalog::parse(document(runners));
+    QVERIFY2(c.usable(), qPrintable(c.error));
+    QCOMPARE(c.runners.size(), 2);
+    QCOMPARE(c.skipped.size(), bad.size());
+    for (int i = 0; i < bad.size(); ++i)
+        QVERIFY2(c.skipped.at(i).contains(bad.at(i).second), qPrintable(c.skipped.at(i)));
+
+    const QList<RunnerSpec::Term>& read = c.runners.first().terms;
+    QCOMPARE(read.size(), 5);
+    QCOMPARE(read.at(0).from, RunnerSpec::Term::From::Runner);
+    QCOMPARE(read.at(0).licence, QStringLiteral("GPL-3.0-or-later"));
+    QCOMPARE(read.at(1).from, RunnerSpec::Term::From::Fetch);
+    QCOMPARE(read.at(1).url, QStringLiteral("https://example.org/upscaler"));
+    QCOMPARE(read.at(1).note, QStringLiteral("Fetched at install."));
+    QVERIFY(read.at(2).unknown() && read.at(2).url.isEmpty());
+    QCOMPARE(read.at(3).from, RunnerSpec::Term::From::Build);
+    QCOMPARE(read.at(4).from, RunnerSpec::Term::From::Runtime);
+    QCOMPARE(c.runners.first().termsKey().size(), 64);
+    // an entry with none has nothing to accept
+    QVERIFY(c.runners.at(1).terms.isEmpty());
+    QVERIFY(c.runners.at(1).termsKey().isEmpty());
+}
+
+void TestRunnerCatalog::everyBuiltInRunnerListsTheTermsItsFilesComeUnder()
+{
+    const RunnerCatalog c = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    QVERIFY2(c.skipped.isEmpty(), qPrintable(c.skipped.join(QLatin1Char('\n'))));
+    for (const RunnerSpec& r : c.runners) {
+        QVERIFY2(!r.terms.isEmpty(), qPrintable(r.id));
+        QCOMPARE(r.terms.first().from, RunnerSpec::Term::From::Runner);
+        QVERIFY2(r.terms.first().licence.startsWith(r.licence), qPrintable(r.id));
+        QSet<QString> names;
+        for (const RunnerSpec::Term& t : r.terms) {
+            QVERIFY2(!names.contains(t.name), qPrintable(r.id + QLatin1String(": ") + t.name));
+            names.insert(t.name);
+            QVERIFY2(t.unknown() || t.url.startsWith(QLatin1String("https://")), qPrintable(r.id + QLatin1String(": ") + t.name));
+        }
+        // what the launcher fetches for it is listed as fetched
+        const bool fetched = std::any_of(r.terms.cbegin(), r.terms.cend(), [](const RunnerSpec::Term& t) { return t.from == RunnerSpec::Term::From::Fetch; });
+        QCOMPARE(fetched, !r.fetches.isEmpty() || !r.linuxBuild.prefixFiles.isEmpty());
+    }
 }
 
 // VODKA's release zip leaves the third-party DLLs to its own launcher; the catalog fetches the same pinned

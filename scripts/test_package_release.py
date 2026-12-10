@@ -78,6 +78,9 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertIn("XSEmuLauncher/bin/XSEmuLauncher.exe", text)
         self.assertIn(manifest["launcher"]["sha256"], text)
         self.assertIn("THIRD_PARTY.md", text)
+        # every release says runners' files come under their own terms, which the player accepts first
+        self.assertIn("## Runners and their terms", text)
+        self.assertIn("you must accept those terms", text)
         self.assertNotIn("core/", text)
         self.assertNotIn("XSEmuCore", text)
 

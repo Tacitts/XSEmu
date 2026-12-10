@@ -390,6 +390,15 @@ void AppSettings::setRunnerSetup(const QString& id, const QString& key, const QV
     write(Key::RunnerSetup, QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(all)).toJson(QJsonDocument::Compact)));
 }
 
+QString AppSettings::acceptedRunnerTerms(const QString& id) const { return readMap(Key::RunnerTerms).value(id).toString(); }
+
+void AppSettings::setAcceptedRunnerTerms(const QString& id, const QString& key)
+{
+    QVariantMap all = readMap(Key::RunnerTerms);
+    all.insert(id, key);
+    write(Key::RunnerTerms, QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(all)).toJson(QJsonDocument::Compact)));
+}
+
 QHash<QString, bool> AppSettings::runnerOptions(const QString& id, const QString& titleId) const
 {
     QHash<QString, bool> out = runnerOptions(id);

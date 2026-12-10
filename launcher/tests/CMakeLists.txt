@@ -32,6 +32,8 @@ target_compile_definitions(tst_runnercatalog PRIVATE XSEMU_RUNNER_CATALOG_FILE="
 xsemu_test(tst_settingsprofile)
 xsemu_test(tst_quickstart)
 target_link_libraries(tst_quickstart PRIVATE xsemu_ui)
+xsemu_test(tst_runnerterms)
+target_link_libraries(tst_runnerterms PRIVATE xsemu_ui)
 xsemu_test(tst_customrunner)
 target_link_libraries(tst_customrunner PRIVATE xsemu_ui)
 add_executable(fake-custom-runner-tools fake-custom-runner-tools.cpp)

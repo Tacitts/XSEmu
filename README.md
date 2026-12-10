@@ -53,6 +53,13 @@ they were, and the old Cores' saves show on **Saves**, ready to transfer to a ru
 XSEmu is experimental software. Runners are third-party programs with their own compatibility and
 their own bugs; this repository makes no compatibility claims for any title.
 
+Runners and the parts they bring (NVIDIA DLSS, AMD FidelityFX, Intel XeSS, Microsoft's Agility SDK
+and others) come from their authors and vendors under their own licences and terms, not from XSEmu.
+Before the launcher installs, updates or adopts a runner from its list, it lists those terms with a
+link to each text (or says the licence is unknown, where nobody knows it), and you must accept them;
+it asks again only when they change. A runner you add yourself comes under its own repository's terms. Each runner's card on
+**Runners** lists them too.
+
 ## Requirements
 
 XSEmu Launcher runs on Windows 10 or 11, x64. Each runner lists its own needs on its card (GPU
@@ -90,7 +97,8 @@ XSEmu is licensed under [GPL-3.0-or-later](LICENSE). It started from
 [XCL](https://github.com/xcl-dev/xcl) and later carried an import of VIctory-NVIDIA; both are gone from
 the tree now, and [UPSTREAM.md](UPSTREAM.md) says where they live in the history. Third-party sources
 and the runners the launcher fetches are listed with their licences in
-[THIRD_PARTY.md](THIRD_PARTY.md). Code ported from another project carries a provenance note in the
+[THIRD_PARTY.md](THIRD_PARTY.md), and each runner's terms, the ones the launcher asks you to accept,
+are its `terms` in [runners/catalog.json](runners/catalog.json). Code ported from another project carries a provenance note in the
 file.
 
 ## Legal

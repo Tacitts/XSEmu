@@ -512,6 +512,11 @@ private slots:
         QVERIFY(larp);
         QString error;
         QSignalSpy adopted(&runners, &RunnerManager::adopted);
+        // nothing is adopted until the player accepts the terms its files come under
+        QVERIFY(!runners.adopt(*larp, RunnerManager::Adoption::InPlace, &error));
+        QVERIFY2(error.contains(u"Accept the terms"_s), qPrintable(error));
+        QVERIFY(!runners.hasInstall(u"larp"_s));
+        runners.acceptTerms((*larp).runnerId, runners.spec((*larp).runnerId)->termsKey());
         QVERIFY2(runners.adopt(*larp, RunnerManager::Adoption::InPlace, &error), qPrintable(error));
         QCOMPARE(adopted.count(), 1);
 
@@ -561,6 +566,7 @@ private slots:
         runners.setSettings(&settings);
         const auto found = RunnerDetect::scan(m_pc.places, specs());
         QString error;
+        runners.acceptTerms((*byId(found, u"larp-gimzzy"_s)).runnerId, runners.spec((*byId(found, u"larp-gimzzy"_s)).runnerId)->termsKey());
         QVERIFY2(runners.adopt(*byId(found, u"larp-gimzzy"_s), RunnerManager::Adoption::InPlace, &error), qPrintable(error));
         const RunnerSpec& spec = *runners.spec(u"larp-gimzzy"_s);
         QCOMPARE(QDir::cleanPath(runners.status(spec.id).executable), m_pc.gimzzy + u"/bin/larp.exe"_s);
@@ -583,6 +589,7 @@ private slots:
         const auto found = RunnerDetect::scan(m_pc.places, specs());
         QSignalSpy adopted(&runners, &RunnerManager::adopted);
         QString error;
+        runners.acceptTerms((*byId(found, u"larp-gimzzy"_s)).runnerId, runners.spec((*byId(found, u"larp-gimzzy"_s)).runnerId)->termsKey());
         QVERIFY2(runners.adopt(*byId(found, u"larp-gimzzy"_s), RunnerManager::Adoption::Copy, &error), qPrintable(error));
         QCOMPARE(runners.status(u"larp-gimzzy"_s).state, RunnerManager::State::Installing);
         QVERIFY(!runners.busyReason(u"larp-gimzzy"_s).isEmpty());
@@ -618,6 +625,7 @@ private slots:
         QVERIFY(older);
         QSignalSpy adopted(&runners, &RunnerManager::adopted);
         QString error;
+        runners.acceptTerms((*older).runnerId, runners.spec((*older).runnerId)->termsKey());
         QVERIFY2(runners.adopt(*older, RunnerManager::Adoption::Copy, &error), qPrintable(error));
         QVERIFY(adopted.wait(20000));
         QVERIFY2(adopted.first().at(1).toBool(), qPrintable(adopted.first().at(2).toString()));
@@ -644,6 +652,7 @@ private slots:
         QVERIFY(found && found->runnerId == u"larp-amd"_s);
         QSignalSpy adopted(&runners, &RunnerManager::adopted);
         QString error;
+        runners.acceptTerms((*found).runnerId, runners.spec((*found).runnerId)->termsKey());
         QVERIFY2(runners.adopt(*found, RunnerManager::Adoption::Copy, &error), qPrintable(error));
         runners.cancel();
         QVERIFY(adopted.wait(20000));
@@ -672,6 +681,7 @@ private slots:
         QCOMPARE(found->runnerId, u"larp-community"_s);
         QVERIFY(found->program.isEmpty());
         QString error;
+        runners.acceptTerms((*found).runnerId, runners.spec((*found).runnerId)->termsKey());
         QVERIFY(!runners.adopt(*found, RunnerManager::Adoption::InPlace, &error));
         QVERIFY2(error.contains(u"Copy it into XSEmu"_s), qPrintable(error));
         QVERIFY(!runners.hasInstall(u"larp-community"_s));
@@ -704,6 +714,7 @@ private slots:
         const auto found = RunnerDetect::identify(player + u"/larp.exe"_s, m_pc.places, specs());
         QVERIFY(found && !found->pinned);
         QString error;
+        runners.acceptTerms((*found).runnerId, runners.spec((*found).runnerId)->termsKey());
         QVERIFY2(runners.adopt(*found, RunnerManager::Adoption::InPlace, &error), qPrintable(error));
         QCOMPARE(runners.status(u"larp"_s).updateVersion, runners.spec(u"larp"_s)->pinnedVersion());
 

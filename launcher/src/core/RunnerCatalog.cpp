@@ -249,6 +249,27 @@ quint64 gib(qint64 n) { return quint64(n) * 1024ULL * 1024ULL * 1024ULL; }
 bool isUnderDriveC(const QString& path) { return isInside(path) && !path.contains(QLatin1Char('{')) && !path.contains(QLatin1Char(':')); }
 
 // The entry's "linux" block (RunnerSpec::LinuxBuild); without one the runner is not available on Linux.
+// "terms": each part's name, licence, link and where it comes from
+QList<RunnerSpec::Term> readTerms(Reader& r)
+{
+    using From = RunnerSpec::Term::From;
+    QList<RunnerSpec::Term> out;
+    for (const QJsonValue& v : r.array("terms")) {
+        Reader t(v.toObject(), QStringLiteral("terms[]."));
+        RunnerSpec::Term term{t.str("name", true), t.str("licence", true), t.str("url"),
+                              t.choice("from", {{"runner", From::Runner}, {"package", From::Package}, {"fetch", From::Fetch}, {"build", From::Build}, {"runtime", From::Runtime}},
+                                       From::Package, true),
+                              t.str("note")};
+        if (!term.url.isEmpty() && !isHttps(term.url))
+            t.failField(QStringLiteral("url"), QStringLiteral("is not an https URL"));
+        else if (term.unknown() != term.url.isEmpty())
+            t.failField(QStringLiteral("url"), term.unknown() ? QStringLiteral("is set for an unknown licence") : QStringLiteral("is missing"));
+        r.fail(t.problem());
+        out << term;
+    }
+    return out;
+}
+
 void readLinux(Reader& r, RunnerSpec* s)
 {
     RunnerSpec::LinuxBuild& l = s->linuxBuild;
@@ -384,6 +405,7 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
     s.summary = r.str("summary", true);
     s.badge = r.str("badge");
     s.licence = r.str("licence", true);
+    s.terms = readTerms(r);
     s.note = r.str("note");
     s.disclaimer = r.str("disclaimer");
     s.replacedBy = r.str("replacedBy");
@@ -737,6 +759,8 @@ RunnerSpec protocolCore()
 //   "artifacts": {"built": "in-bin"}}}
 // A "repo" is on GitHub unless the entry names its "forge" too. A re-pinned runner keeps none of the
 // curated mirrors; "mirrors": [{"forge": "...", "repo": "...", "url": "file:///..."}] names its own.
+// Nor does it keep the curated terms, which are the real package's: "terms": [...] as the catalog
+// writes them names its own.
 // {"keep": true} keeps the curated pin and only lifts the Linux limit. On Linux a runner the feed names
 // keeps its catalog entry as Windows has it (RunnerSpec::forLinux is not applied): a stand-in plays it.
 QStringList applyFeed(QList<RunnerSpec>& list)
@@ -804,6 +828,13 @@ QStringList applyFeed(QList<RunnerSpec>& list)
         r.fileSha256.clear();
         r.copyFiles.clear();
         r.fetches.clear();
+        // what the curated package comes under is not what a stand-in program does: a feed names its own
+        if (o.contains(QLatin1String("terms"))) {
+            Reader terms(o);
+            r.terms = readTerms(terms);
+        } else {
+            r.terms.clear();
+        }
         r.toolchains.clear();
         r.environment.clear();
         r.options.clear();
