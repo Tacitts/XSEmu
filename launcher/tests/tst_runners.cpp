@@ -1761,9 +1761,12 @@ void TestRunners::aReleaseFetchesItsFilesIntoThePackage()
     const QDir app(QDir(spec.installDir()).filePath(QStringLiteral("fake-1.0"))); // the release's one folder is kept
     QCOMPARE(sha256(app.filePath(QStringLiteral("bin/extra.dll"))), sha256(extra));
     QCOMPARE(sha256(app.filePath(QStringLiteral("licenses/README.txt"))), readme);
-    QFile runtime(app.filePath(QStringLiteral("runtime.dll")));
-    QVERIFY(runtime.open(QIODevice::ReadOnly));
-    QCOMPARE(runtime.readAll(), QByteArray("runtime.dll")); // the package's own file is kept
+    // read and closed at once: Windows refuses to move an install with a file open in it
+    const auto contents = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    QCOMPARE(contents(app.filePath(QStringLiteral("runtime.dll"))), QByteArray("runtime.dll")); // the package's own file is kept
     QVERIFY(!QFileInfo::exists(QDir(Paths::runnerDir(spec.id)).filePath(QStringLiteral("download/fetches"))));
 
     // an update copies an unchanged file from the installed copy: its download is not asked for again
@@ -1771,12 +1774,8 @@ void TestRunners::aReleaseFetchesItsFilesIntoThePackage()
     spec.releaseTag = QStringLiteral("v1.1");
     done = install(spec);
     QVERIFY2(done.at(0).toBool(), qPrintable(done.at(1).toString()));
-    QFile copied(app.filePath(QStringLiteral("bin/extra.dll")));
-    QVERIFY(copied.open(QIODevice::ReadOnly));
-    QCOMPARE(copied.readAll(), QByteArray("a third-party DLL"));
-    QFile log(RunnerInstall::logPath(spec.id));
-    QVERIFY(log.open(QIODevice::ReadOnly));
-    QVERIFY(QString::fromUtf8(log.readAll()).contains(QStringLiteral("bin/extra.dll is the installed copy's")));
+    QCOMPARE(contents(app.filePath(QStringLiteral("bin/extra.dll"))), QByteArray("a third-party DLL"));
+    QVERIFY(QString::fromUtf8(contents(RunnerInstall::logPath(spec.id))).contains(QStringLiteral("bin/extra.dll is the installed copy's")));
 
     // a member that is not the pinned file is never installed
     spec.releaseTag = QStringLiteral("v1.2");
