@@ -55,8 +55,9 @@ their own bugs; this repository makes no compatibility claims for any title.
 
 Runners and the parts they bring (NVIDIA DLSS, AMD FidelityFX, Intel XeSS, Microsoft's Agility SDK
 and others) come from their authors and vendors under their own licences and terms, not from XSEmu.
-Before the launcher installs, updates or adopts a runner, it lists those terms with a link to each
-text, and you must accept them; it asks again only when they change. Each runner's card on
+Before the launcher installs, updates or adopts a runner from its list, it lists those terms with a
+link to each text (or says the licence is unknown, where nobody knows it), and you must accept them;
+it asks again only when they change. A runner you add yourself comes under its own repository's terms. Each runner's card on
 **Runners** lists them too.
 
 ## Requirements

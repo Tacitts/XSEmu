@@ -353,7 +353,7 @@
           "licence": "GPL-3.0-or-later, with a section 7(b) attribution term",
           "url": "https://www.gnu.org/licenses/gpl-3.0.html",
           "from": "runner",
-          "note": "The attribution term is in COPYRIGHT-GIMZZY.txt in the package."
+          "note": "Its added term: GIMZZY's own material must keep the attribution \"GIMZZY\" (COPYRIGHT-GIMZZY.txt in the package)."
         },
         {
           "name": "Replacement shaders made from game files",

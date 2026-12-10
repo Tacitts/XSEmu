@@ -157,11 +157,11 @@ def release_notes(manifest: dict, with_redist: bool, what_is_new: str = "") -> s
         "## Runners and their terms",
         "",
         "No runner comes with this release. The launcher downloads one only when you install it, and "
-        "before it installs, updates or adopts a runner it lists the licences and terms of that runner "
-        "and of every third-party part it brings (upscalers, frame generation, Microsoft's DirectX "
-        "runtime and the like), each with a link to its text. Those files come from their authors and "
-        "vendors under their own terms, not from XSEmu, and you must accept those terms before the "
-        "launcher installs them.",
+        "before it installs, updates or adopts a runner from its list it lists the licences and terms of "
+        "that runner and of every third-party part it brings (upscalers, frame generation, Microsoft's "
+        "DirectX runtime and the like), each with a link to its text or, where nobody knows it, marked "
+        "licence unknown. Those files come from their authors and vendors under their own terms, not "
+        "from XSEmu, and you must accept those terms before the launcher installs them.",
         "",
         "## Source and licence",
         "",

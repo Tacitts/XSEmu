@@ -164,6 +164,11 @@ void TestRunnerTerms::theKeyFollowsThePartsAndTheirTermsOnly()
     RunnerSpec c = a;
     c.terms << RunnerSpec::Term{QStringLiteral("New part"), QStringLiteral("MIT"), QStringLiteral("https://a/3"), RunnerSpec::Term::From::Package, {}};
     QVERIFY(c.termsKey() != key); // a new part
+    // a name and a licence never run into each other
+    RunnerSpec d, e;
+    d.terms = {{QStringLiteral("A\tB"), QStringLiteral("MIT"), QStringLiteral("https://a/1"), RunnerSpec::Term::From::Runner, {}}};
+    e.terms = {{QStringLiteral("A"), QStringLiteral("B\tMIT"), QStringLiteral("https://a/1"), RunnerSpec::Term::From::Runner, {}}};
+    QVERIFY(d.termsKey() != e.termsKey());
 }
 
 void TestRunnerTerms::cancelInstallsNothing()
