@@ -11,6 +11,7 @@
 #include "widgets/Card.h"
 #include "widgets/Dialog.h"
 #include "widgets/Icon.h"
+#include "widgets/Motion.h"
 #include "widgets/InfoNote.h"
 #include "widgets/Text.h"
 
@@ -458,6 +459,78 @@ QString termsStatus(Services& s, const RunnerSpec& spec)
     if (s.settings.acceptedRunnerTerms(spec.id).isEmpty())
         return QStringLiteral("Not accepted yet: installing or updating %1 asks first. Each part comes from its author or vendor under the terms above, not from XSEmu.").arg(spec.name);
     return QStringLiteral("Changed since you accepted them: the next install or update of %1 asks again.").arg(spec.name);
+}
+
+TermsRow::TermsRow(Services& s, const RunnerSpec& spec)
+    : m_s(s)
+    , m_id(spec.id)
+    , m_state(new Label({}, Label::Style::Small, Theme::Role::Text3))
+    , m_full(new QWidget)
+    , m_status(new Label({}, Label::Style::Caption, Theme::Role::Text3))
+    , m_toggle(new Button({}, Button::Variant::Link, Button::Size::Tiny))
+{
+    setObjectName(QStringLiteral("runnerTermsRow-") + spec.id);
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(6);
+
+    auto* line = new QHBoxLayout;
+    line->setContentsMargins(0, 0, 0, 0);
+    line->setSpacing(6);
+    const auto dot = [line] { line->addWidget(new Label(QStringLiteral("\u00B7"), Label::Style::Small, Theme::Role::Text3), 0, Qt::AlignVCenter); };
+    const qsizetype parts = spec.terms.size();
+    const qsizetype unknown = std::count_if(spec.terms.begin(), spec.terms.end(), [](const RunnerSpec::Term& t) { return t.unknown(); });
+    auto* count = new Label(parts == 1 ? QStringLiteral("1 part") : QStringLiteral("%1 parts").arg(parts), Label::Style::Small, Theme::Role::Text2);
+    count->setObjectName(QStringLiteral("runnerTermsParts-") + spec.id);
+    line->addWidget(count, 0, Qt::AlignVCenter);
+    if (unknown) {
+        dot();
+        auto* u = new Label(unknown == 1 ? QStringLiteral("1 licence unknown") : QStringLiteral("%1 licences unknown").arg(unknown), Label::Style::Small, Theme::Role::Warning);
+        u->setObjectName(QStringLiteral("runnerTermsUnknown-") + spec.id);
+        u->setToolTip(QStringLiteral("Nobody knows the licence of %1: it comes with none of its own.").arg(unknown == 1 ? QStringLiteral("one part") : QStringLiteral("these parts")));
+        line->addWidget(u, 0, Qt::AlignVCenter);
+    }
+    dot();
+    m_state->setObjectName(QStringLiteral("runnerTermsState-") + spec.id);
+    line->addWidget(m_state, 0, Qt::AlignVCenter);
+    m_toggle->setObjectName(QStringLiteral("runnerTermsToggle-") + spec.id);
+    line->addWidget(m_toggle, 0, Qt::AlignVCenter);
+    line->addStretch(1);
+    v->addLayout(line);
+
+    auto* fv = new QVBoxLayout(m_full);
+    fv->setContentsMargins(0, 0, 0, 0);
+    fv->setSpacing(6);
+    fv->addWidget(termsList(spec));
+    m_status->setObjectName(QStringLiteral("runnerTermsStatus-") + spec.id);
+    m_status->setWordWrap(true);
+    fv->addWidget(m_status);
+    m_full->hide();
+    v->addWidget(m_full);
+
+    QObject::connect(m_toggle, &Button::clicked, this, [this] { setExpanded(!expanded()); });
+    setExpanded(false);
+    refresh();
+}
+
+void TermsRow::setExpanded(bool expanded)
+{
+    m_expanded = expanded;
+    m_toggle->setText(expanded ? QStringLiteral("Hide terms") : QStringLiteral("Show terms"));
+    m_toggle->setIconName(expanded ? QStringLiteral("chevron-up") : QStringLiteral("chevron-down"));
+    Motion::reveal(m_full, expanded);
+}
+
+void TermsRow::refresh()
+{
+    const RunnerSpec* spec = Runners::find(m_id);
+    if (!spec || spec->terms.isEmpty())
+        return;
+    const bool accepted = m_s.runners.termsAccepted(m_id);
+    const bool changed = !accepted && !m_s.settings.acceptedRunnerTerms(m_id).isEmpty();
+    m_state->setText(accepted ? QStringLiteral("Accepted on this PC") : changed ? QStringLiteral("Changed since you accepted them") : QStringLiteral("Not accepted yet"));
+    m_state->setRole(changed ? Theme::Role::Warning : Theme::Role::Text3);
+    m_status->setText(termsStatus(m_s, *spec));
 }
 
 void confirmInstall(QWidget* window, Services& s, const QString& runnerId, std::function<void()> confirmed)

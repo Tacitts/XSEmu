@@ -74,6 +74,7 @@ private slots:
     void anUnchangedSetIsNotAskedAgain();
     void aChangedSetIsAskedAgainAndTheInstalledCopyStillRuns();
     void termsThatChangeWhileTheDialogIsOpenAreShownAgain();
+    void theCardsTermsRowIsOneLineUntilOpened();
 
 private:
     // re-pin the runner at the local payload with these terms, and read the list again
@@ -317,6 +318,73 @@ void TestRunnerTerms::termsThatChangeWhileTheDialogIsOpenAreShownAgain()
     QVERIFY(click(again, QStringLiteral("acceptTerms")));
     QCOMPARE(ran, 1);
     QVERIFY(s.runners.termsAccepted(kId));
+}
+
+void TestRunnerTerms::theCardsTermsRowIsOneLineUntilOpened()
+{
+    const QJsonArray parts{term(QStringLiteral("Clancy"), QStringLiteral("GPL-3.0-or-later"), QStringLiteral("runner"), QStringLiteral("https://example.org/LICENSE")),
+                           term(QStringLiteral("Upscaler"), QStringLiteral("Vendor licence"), QStringLiteral("fetch"), QStringLiteral("https://example.org/upscaler")),
+                           term(QStringLiteral("Shaders"), QStringLiteral("unknown"), QStringLiteral("package")),
+                           term(QStringLiteral("Overlay"), QStringLiteral("unknown"), QStringLiteral("package"))};
+    feed(parts);
+    Services s;
+    s.settings.setAcceptedRunnerTerms(kId, {});
+    const auto text = [](QWidget& w, const QString& name) {
+        auto* l = w.findChild<QLabel*>(name + kId);
+        return l && !l->isHidden() ? l->text() : QString();
+    };
+    const auto listed = [](QWidget& w, const QString& part) {
+        const auto links = w.findChildren<Button*>();
+        const auto labels = w.findChildren<QLabel*>();
+        return std::any_of(links.begin(), links.end(), [&](Button* b) { return b->isVisible() && b->text().startsWith(part + QStringLiteral(" \u00B7")); })
+               || std::any_of(labels.begin(), labels.end(), [&](QLabel* l) { return l->isVisible() && l->text().startsWith(part + QStringLiteral(" \u00B7")); });
+    };
+
+    {
+        // collapsed: the count, the unknown licences, where the player stands and Show terms; no part
+        RunnerUi::TermsRow row(s, *Runners::find(kId));
+        row.resize(700, 200);
+        row.show();
+        QVERIFY(!row.expanded());
+        QCOMPARE(text(row, QStringLiteral("runnerTermsParts-")), QStringLiteral("4 parts"));
+        QCOMPARE(text(row, QStringLiteral("runnerTermsUnknown-")), QStringLiteral("2 licences unknown"));
+        QCOMPARE(text(row, QStringLiteral("runnerTermsState-")), QStringLiteral("Not accepted yet"));
+        auto* toggle = row.findChild<Button*>(QStringLiteral("runnerTermsToggle-") + kId);
+        QVERIFY(toggle && toggle->isVisible());
+        QCOMPARE(toggle->text(), QStringLiteral("Show terms"));
+        QVERIFY(!row.findChild<QWidget*>(QStringLiteral("runnerTerms-") + kId)->isVisible());
+        QVERIFY(!row.findChild<QWidget*>(QStringLiteral("runnerTermsStatus-") + kId)->isVisible());
+        for (const char* part : {"Clancy", "Upscaler", "Shaders", "Overlay"})
+            QVERIFY(!listed(row, QString::fromLatin1(part)));
+
+        // opened: every part as the list showed it, and the full status
+        toggle->click();
+        QVERIFY(row.expanded());
+        QCOMPARE(toggle->text(), QStringLiteral("Hide terms"));
+        QTRY_VERIFY(row.findChild<QWidget*>(QStringLiteral("runnerTerms-") + kId)->isVisible());
+        for (const char* part : {"Clancy", "Upscaler", "Shaders", "Overlay"})
+            QVERIFY2(listed(row, QString::fromLatin1(part)), part);
+        QVERIFY(text(row, QStringLiteral("runnerTermsStatus-")).startsWith(QStringLiteral("Not accepted yet")));
+        toggle->click();
+        QVERIFY(!row.expanded());
+        QCOMPARE(toggle->text(), QStringLiteral("Show terms"));
+        QTRY_VERIFY(!row.findChild<QWidget*>(QStringLiteral("runnerTerms-") + kId)->isVisible());
+
+        // accepted, then the summary follows
+        QVERIFY(s.runners.acceptTerms(kId, Runners::find(kId)->termsKey()));
+        row.refresh();
+        QCOMPARE(text(row, QStringLiteral("runnerTermsState-")), QStringLiteral("Accepted on this PC"));
+    }
+
+    // one part, every licence known, changed since the acceptance: said on the line, still collapsed
+    feed({term(QStringLiteral("Clancy"), QStringLiteral("MIT"), QStringLiteral("runner"), QStringLiteral("https://example.org/LICENSE"))});
+    RunnerUi::TermsRow row(s, *Runners::find(kId));
+    row.show();
+    QVERIFY(!row.expanded());
+    QCOMPARE(text(row, QStringLiteral("runnerTermsParts-")), QStringLiteral("1 part"));
+    QVERIFY(!row.findChild<QLabel*>(QStringLiteral("runnerTermsUnknown-") + kId));
+    QCOMPARE(text(row, QStringLiteral("runnerTermsState-")), QStringLiteral("Changed since you accepted them"));
+    QVERIFY(!row.findChild<QWidget*>(QStringLiteral("runnerTerms-") + kId)->isVisible());
 }
 
 QTEST_MAIN(TestRunnerTerms)
