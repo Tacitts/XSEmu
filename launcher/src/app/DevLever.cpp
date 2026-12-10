@@ -1518,12 +1518,12 @@ void DevLever::apply(const Options& o, Services& s, MainWindow& w)
     // the install confirmation itself: its runner's terms were accepted before
     if (st == QLatin1String("runners-install-confirm"))
         QTimer::singleShot(0, &w, [&w, &s] {
-            s.runners.acceptTerms(QStringLiteral("victory-lite"));
+            s.runners.acceptTerms(QStringLiteral("victory-lite"), s.runners.spec(QStringLiteral("victory-lite"))->termsKey());
             RunnerUi::confirmInstall(&w, s, QStringLiteral("victory-lite"));
         });
     if (st == QLatin1String("runners-install-confirm-sandbar"))
         QTimer::singleShot(0, &w, [&w, &s] {
-            s.runners.acceptTerms(QStringLiteral("sandbar"));
+            s.runners.acceptTerms(QStringLiteral("sandbar"), s.runners.spec(QStringLiteral("sandbar"))->termsKey());
             RunnerUi::confirmInstall(&w, s, QStringLiteral("sandbar"));
         });
     // the terms asked before an install: a package with parts whose licence nobody knows, one whose

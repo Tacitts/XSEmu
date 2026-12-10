@@ -139,8 +139,10 @@ public:
     // by termsKey), or it has none. Install, update, a rebuild elsewhere and adopt refuse until then,
     // and again when the catalog adds a part or changes its terms; Play and an installed copy never ask.
     bool termsAccepted(const QString& id) const;
-    // Remember that the player accepted the runner's terms as they are now; changed(id) follows.
-    void acceptTerms(const QString& id);
+    // Remember that the player accepted the runner's terms as they were shown (`shown`, the termsKey a
+    // dialog listed); changed(id) follows. False, recording nothing, when the runner's terms are no
+    // longer those (a catalog refresh changed them meanwhile): they have to be shown again.
+    bool acceptTerms(const QString& id, const QString& shown);
 
     // Install, or update to the newest version there is: the catalog's pin, or a newer release or
     // commit the update check found. Returns false with *error when it cannot start now. `starting`

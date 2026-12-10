@@ -422,9 +422,14 @@ void openTerms(QWidget* window, Services& s, const QString& runnerId, const QStr
     d->addButton(cancel);
     auto* accept = new Button(QStringLiteral("Accept and %1").arg(verb), Button::Variant::Primary, Button::Size::Small, QStringLiteral("check"));
     accept->setObjectName(QStringLiteral("acceptTerms"));
-    QObject::connect(accept, &Button::clicked, d, [d, &s, runnerId, accepted = std::move(accepted)] {
-        s.runners.acceptTerms(runnerId);
+    QObject::connect(accept, &Button::clicked, d, [d, &s, window, runnerId, verb, shown = spec->termsKey(), accepted = std::move(accepted)] {
         d->dismiss();
+        // exactly the terms this dialog listed: a catalog refresh that changed them meanwhile shows them again
+        if (!s.runners.acceptTerms(runnerId, shown)) {
+            if (s.runners.spec(runnerId))
+                withTerms(window, s, runnerId, verb, accepted);
+            return;
+        }
         if (accepted)
             accepted();
     });

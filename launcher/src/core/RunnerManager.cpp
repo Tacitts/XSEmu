@@ -1014,16 +1014,17 @@ bool RunnerManager::termsAccepted(const QString& id) const
     return (m_settings ? m_settings->acceptedRunnerTerms(id) : m_acceptedTerms.value(id)) == s->termsKey();
 }
 
-void RunnerManager::acceptTerms(const QString& id)
+bool RunnerManager::acceptTerms(const QString& id, const QString& shown)
 {
     const RunnerSpec* s = spec(id);
-    if (!s || s->terms.isEmpty())
-        return;
+    if (!s || s->terms.isEmpty() || shown != s->termsKey())
+        return false;
     if (m_settings)
-        m_settings->setAcceptedRunnerTerms(id, s->termsKey());
+        m_settings->setAcceptedRunnerTerms(id, shown);
     else
-        m_acceptedTerms.insert(id, s->termsKey());
+        m_acceptedTerms.insert(id, shown);
     emit changed(id);
+    return true;
 }
 
 bool RunnerManager::install(const QString& id, QString* error, std::function<void()> starting)

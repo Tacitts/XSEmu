@@ -73,6 +73,7 @@ private slots:
     void acceptingInstallsAndIsRemembered();
     void anUnchangedSetIsNotAskedAgain();
     void aChangedSetIsAskedAgainAndTheInstalledCopyStillRuns();
+    void termsThatChangeWhileTheDialogIsOpenAreShownAgain();
 
 private:
     // re-pin the runner at the local payload with these terms, and read the list again
@@ -278,6 +279,39 @@ void TestRunnerTerms::aChangedSetIsAskedAgainAndTheInstalledCopyStillRuns()
     QCOMPARE(ran, 1);
     QVERIFY(s.runners.termsAccepted(kId));
     QVERIFY(RunnerUi::termsStatus(s, *Runners::find(kId)).startsWith(QStringLiteral("Accepted on this PC")));
+}
+
+void TestRunnerTerms::termsThatChangeWhileTheDialogIsOpenAreShownAgain()
+{
+    const QJsonArray before{term(QStringLiteral("Clancy"), QStringLiteral("GPL-3.0-or-later"), QStringLiteral("runner"), QStringLiteral("https://example.org/LICENSE")),
+                            term(QStringLiteral("Upscaler"), QStringLiteral("Vendor licence"), QStringLiteral("fetch"), QStringLiteral("https://example.org/upscaler"))};
+    feed(before);
+    Services s;
+    QWidget window;
+    window.resize(1000, 720);
+    window.show();
+    QVERIFY(!s.runners.termsAccepted(kId));
+    int ran = 0;
+    RunnerUi::withTerms(&window, s, kId, QStringLiteral("install"), [&ran] { ++ran; });
+    Dialog* shown = openDialog(window, QStringLiteral("termsDialog"));
+    QVERIFY(shown);
+    QVERIFY(!shows(shown, QStringLiteral("Late part")));
+    const QString seen = Runners::find(kId)->termsKey();
+
+    // a catalog refresh adds a part while the dialog is open: Accept records nothing it did not show
+    QJsonArray after = before;
+    after.append(term(QStringLiteral("Late part"), QStringLiteral("Late licence"), QStringLiteral("fetch"), QStringLiteral("https://example.org/late")));
+    feed(after);
+    QVERIFY(!s.runners.acceptTerms(kId, seen));
+    QVERIFY(click(shown, QStringLiteral("acceptTerms")));
+    QCOMPARE(ran, 0);
+    QVERIFY(!s.runners.termsAccepted(kId));
+    QTRY_VERIFY(openDialog(window, QStringLiteral("termsDialog")) && openDialog(window, QStringLiteral("termsDialog")) != shown);
+    Dialog* again = openDialog(window, QStringLiteral("termsDialog"));
+    QVERIFY(shows(again, QStringLiteral("Late part")));
+    QVERIFY(click(again, QStringLiteral("acceptTerms")));
+    QCOMPARE(ran, 1);
+    QVERIFY(s.runners.termsAccepted(kId));
 }
 
 QTEST_MAIN(TestRunnerTerms)
