@@ -88,8 +88,8 @@ bool game(const QString& dir)
 struct Pc {
     RunnerDetect::Places places;
     QString downloads, desktop, drive, appData, localAppData, runners;
-    QString larp, larpAmd, community, communityAmd, gimzzy, gimzzyCache, sandbar, darner, clancy, vodka, older;
-    QString configuredGame, clancyGame, vodkaGame, foundGame;
+    QString larp, larpAmd, community, communityAmd, gimzzy, gimzzyCache, sandbar, darner, clancy, vodka, jaxe, older;
+    QString configuredGame, clancyGame, vodkaGame, jaxeGame, foundGame;
 };
 
 Pc buildPc(const QTemporaryDir& temp)
@@ -175,6 +175,19 @@ Pc buildPc(const QTemporaryDir& temp)
     save(pc.appData + u"/app.skuza.vodka/data"_s, slot(u"slot_6"_s, "vodka"));
     save(pc.localAppData + u"/larp/data"_s, slot(u"slot_7"_s, "vodka by hand"));
     game(pc.vodkaGame);
+
+    // jaxe-<tag>.zip unpacked in Downloads: its PowerShell launcher beside bin\, which keeps the game folder
+    // in jaxe.ini (written with a byte order mark), the saves in data\ beside it and the shader cache in
+    // %LOCALAPPDATA%\jaxe\cache; jaxe.exe started by hand once, with its own default home
+    pc.jaxe = pc.downloads + u"/jaxe"_s;
+    pc.jaxeGame = at(u"F/Elsewhere/jaxe/the/game"_s);
+    put(pc.jaxe + u"/bin/jaxe.exe"_s, "jaxe stand-in");
+    put(pc.jaxe + u"/jaxe Launcher.cmd"_s, "");
+    put(pc.jaxe + u"/jaxe.ini"_s, ("\xEF\xBB\xBFGameDir=" + QDir::toNativeSeparators(pc.jaxeGame) + "\r\nProfile=Auto\r\nCacheDir=\r\n").toUtf8());
+    save(pc.jaxe + u"/data"_s, slot(u"slot_8"_s, "jaxe"));
+    save(pc.localAppData + u"/jaxe/data"_s, slot(u"slot_9"_s, "jaxe by hand"));
+    put(pc.localAppData + u"/jaxe/cache/pipelines/created-pipelines.bin"_s, "pipelines");
+    game(pc.jaxeGame);
 
     // Darner's release is its program alone
     pc.darner = pc.downloads + u"/darner"_s;
@@ -277,6 +290,13 @@ private slots:
         const QString darner = user + u"/Downloads/darner"_s;
         QVERIFY(put(darner + u"/darner.exe"_s, "darner stand-in"));
         QVERIFY(save(user + u"/AppData/Local/darner/data"_s, slot(u"slot_1"_s, "darner in a prefix")));
+        // jaxe unpacked beside it, its shader cache moved to C:\JaxeCache, a path inside the prefix
+        const QString jaxe = user + u"/Downloads/jaxe"_s;
+        const QString driveC = steam + u"/steamapps/compatdata/4242/pfx/drive_c"_s;
+        QVERIFY(put(jaxe + u"/bin/jaxe.exe"_s, "jaxe stand-in"));
+        QVERIFY(put(jaxe + u"/jaxe.ps1"_s, ""));
+        QVERIFY(put(jaxe + u"/jaxe.ini"_s, "GameDir=\r\nCacheDir=C:\\JaxeCache\r\n"));
+        QVERIFY(QDir().mkpath(driveC + u"/JaxeCache/pipelines"_s));
         // larp (Community)'s Linux package in ~/Games, run by its own linux/run.sh before the launcher
         const QString community = home + u"/Games/larp-linux/Larp"_s;
         QVERIFY(put(community + u"/bin/larp.exe"_s, "community stand-in"));
@@ -330,6 +350,10 @@ private slots:
         QCOMPARE(d->folder, QDir::cleanPath(darner));
         QCOMPARE(d->home, QDir::cleanPath(user + u"/AppData/Local/darner"_s));
         QCOMPARE(d->saves, 1);
+        const auto* j = byId(found, u"jaxe"_s);
+        QVERIFY(j);
+        QCOMPARE(j->home, QDir::cleanPath(jaxe));
+        QCOMPARE(j->cache, QDir::cleanPath(driveC + u"/JaxeCache"_s));
         const auto* sb = byId(found, u"sandbar"_s);
         QVERIFY(sb);
         QCOMPARE(sb->folder, QDir::cleanPath(sandbar));
@@ -417,6 +441,17 @@ private slots:
         QCOMPARE(vodka->saves, 1);
         QVERIFY(found.games.contains(m_pc.vodkaGame));
 
+        // jaxe's package keeps its home beside it and its cache in the shared folder, and jaxe.ini names
+        // the game folder past its byte order mark
+        const auto* jaxe = byId(found, u"jaxe"_s);
+        QVERIFY(jaxe);
+        QCOMPARE(jaxe->folder, m_pc.jaxe);
+        QCOMPARE(jaxe->program, m_pc.jaxe);
+        QCOMPARE(jaxe->home, m_pc.jaxe);
+        QCOMPARE(jaxe->cache, m_pc.localAppData + u"/jaxe/cache"_s);
+        QCOMPARE(jaxe->saves, 1);
+        QVERIFY(found.games.contains(m_pc.jaxeGame));
+
         // an earlier XSEmu copy's runner folder says what it holds in its install record
         const auto* older = byId(found, u"larp-amd"_s, m_pc.older);
         QVERIFY(older);
@@ -428,7 +463,7 @@ private slots:
         // the launcher's own runner folder is not an install found on the PC
         for (const auto& i : found.installs)
             QVERIFY2(!i.folder.startsWith(m_pc.runners), qPrintable(i.folder));
-        QCOMPARE(found.installs.size(), 10);
+        QCOMPARE(found.installs.size(), 11);
 
         // the game in a games folder, and the one larp's options.ini names far below any searched level
         QVERIFY(found.games.contains(m_pc.foundGame));
@@ -446,7 +481,9 @@ private slots:
         QVERIFY(data.contains(m_pc.localAppData + u"/clancy/data"_s));
         QVERIFY(data.contains(m_pc.appData + u"/app.skuza.vodka/data"_s));
         QVERIFY(data.contains(m_pc.localAppData + u"/larp/data"_s));
-        QCOMPARE(data.size(), 8);
+        QVERIFY(data.contains(m_pc.jaxe + u"/data"_s));
+        QVERIFY(data.contains(m_pc.localAppData + u"/jaxe/data"_s));
+        QCOMPARE(data.size(), 10);
     }
 
     // A program whose SHA-256 is the catalog's is the pinned version; a runner whose asset is its program
@@ -752,7 +789,7 @@ private slots:
             homes.insert(home.label, home.data);
         settings.addFoundSaves(homes);
         settings.addFoundSaves(homes); // a second scan adds nothing
-        QCOMPARE(settings.foundSaves().size(), 8);
+        QCOMPARE(settings.foundSaves().size(), 10);
 
         const RunnerSpec* community = Runners::find(u"larp-community"_s);
         const auto target = SaveTransfer::targets(kTitle, settings, {community}).first();
@@ -773,8 +810,9 @@ private slots:
         const auto plan = SaveSync::plan(kTitle, target, sources, m_launcherData);
         QVERIFY(plan.hasConflicts());
         // every found folder offers what it has: GIMZZY's slot_1 against the runner's own, the lineage's
-        // slot_2, the earlier XSEmu folder's slot_3, Clancy's slot_4 and slot_5 and VODKA's slot_6 and slot_7
-        QCOMPARE(plan.steps.size(), 7);
+        // slot_2, the earlier XSEmu folder's slot_3, Clancy's slot_4 and slot_5, VODKA's slot_6 and slot_7
+        // and jaxe's slot_8 and slot_9
+        QCOMPARE(plan.steps.size(), 9);
         for (const auto& step : plan.steps) {
             if (step.container == u"slot_1"_s) {
                 QCOMPARE(step.kind, SaveSync::Step::Kind::Conflict);
@@ -785,7 +823,7 @@ private slots:
         }
         const auto result = SaveSync::apply(plan, SaveSync::Resolve::Newest, m_launcherData);
         QVERIFY2(result.errors.isEmpty(), qPrintable(result.errors.join(u'\n')));
-        QCOMPARE(result.copied.size(), 7);
+        QCOMPARE(result.copied.size(), 9);
         QCOMPARE(std::count_if(result.copied.cbegin(), result.copied.cend(), [](const SaveSync::Outcome& o) { return o.replaced; }), 1);
         QString error;
         const auto now = SaveStore::read(target.root, SaveStore::Format::Victory, u"slot_1"_s, &error);

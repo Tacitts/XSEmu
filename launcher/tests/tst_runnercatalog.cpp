@@ -136,6 +136,7 @@ private slots:
     void termsAreReadAndABrokenOneLeavesTheEntryOut();
     void everyBuiltInRunnerListsTheTermsItsFilesComeUnder();
     void vodkaIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches();
+    void jaxeIsItsAuthorsPackageFromTheCommunityMirrorWithItsLicencesAndXess();
 
 private:
     QTemporaryDir m_dir;
@@ -1088,7 +1089,7 @@ void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
     QCOMPARE(twice.assetName, onLinux.assetName);
     QCOMPARE(twice.disclaimer, onLinux.disclaimer);
 
-    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "clancy", "vodka", "sandbar", "darner"}) {
+    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "clancy", "vodka", "jaxe", "sandbar", "darner"}) {
         const RunnerSpec r = byId(id);
         QCOMPARE(r.linuxBuild.support, S::Experimental);
         const RunnerSpec l = r.forLinux();
@@ -1464,6 +1465,63 @@ void TestRunnerCatalog::vodkaIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFet
     QCOMPARE(vodka.setup.size(), 1);
     QCOMPARE(vodka.setup.first().apply.args, QStringList{QStringLiteral("nvprofile")});
     QCOMPARE(vodka.mods.pluginsInto, QStringLiteral("{installDir}/mods"));
+}
+
+// jaxe's package carries its third-party DLLs but not their licences, and leaves XeSS to its own
+// launcher: the catalog fetches those licences beside their parts and Intel's pinned XeSS files. Its
+// only home is the community mirror, whose name is shown instead of its host.
+void TestRunnerCatalog::jaxeIsItsAuthorsPackageFromTheCommunityMirrorWithItsLicencesAndXess()
+{
+    const RunnerCatalog c = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    const auto it = std::find_if(c.runners.begin(), c.runners.end(), [](const RunnerSpec& r) { return r.id == QLatin1String("jaxe"); });
+    QVERIFY(it != c.runners.end());
+    const RunnerSpec& jaxe = *it;
+    QCOMPARE(jaxe.repo, QStringLiteral("MrEikka/jaxe"));
+    QCOMPARE(jaxe.forge, QStringLiteral("https://git.gtahub.st"));
+    QVERIFY(!jaxe.fromGitHub() && jaxe.assetUrl.isEmpty());
+    QCOMPARE(jaxe.downloadUrl(), QStringLiteral("https://git.gtahub.st/MrEikka/jaxe/releases/download/%1/jaxe-%1.zip").arg(jaxe.releaseTag));
+    QCOMPARE(jaxe.forgeName(), QStringLiteral("the community mirror"));
+    QCOMPARE(jaxe.source.label, QStringLiteral("the community mirror"));
+    QCOMPARE(jaxe.licence, QStringLiteral("GPL-3.0-or-later"));
+    QCOMPARE(jaxe.recommendFor, RunnerSpec::Vendor::Any);
+    QCOMPARE(jaxe.executable, QStringLiteral("bin/jaxe.exe"));
+    QVERIFY(std::any_of(jaxe.fileSha256.cbegin(), jaxe.fileSha256.cend(), [&jaxe](const auto& file) { return file.first == jaxe.executable; }));
+
+    QSet<QString> places;
+    for (const RunnerSpec::Fetch& f : jaxe.fetches) {
+        QVERIFY2(f.url.startsWith(QLatin1String("https://")), qPrintable(f.url));
+        QVERIFY2(!places.contains(f.to), qPrintable(f.to));
+        places.insert(f.to);
+        QCOMPARE(f.member.isEmpty(), f.archiveSha256.isEmpty());
+    }
+    for (const char* dll : {"bin/xess/libxess.dll", "bin/xess/libxess_fg.dll", "bin/xess/libxell.dll"})
+        QVERIFY2(places.contains(QString::fromLatin1(dll)), dll);
+    // the package's own DLLs are not fetched over it
+    for (const char* dll : {"bin/D3D12/D3D12Core.dll", "bin/fsr/amd_fidelityfx_upscaler_dx12.dll", "bin/SDL3.dll"})
+        QVERIFY2(!places.contains(QString::fromLatin1(dll)), dll);
+    // a licence beside every third-party part the package carries or the launcher fetches
+    for (const char* prefix : {"bin/D3D12/", "bin/fsr/", "bin/SDL3-", "bin/xess/", "optiscaler/", "licenses/D3D12MemoryAllocator", "licenses/NVIDIAImageScaling"}) {
+        QVERIFY2(std::any_of(places.cbegin(), places.cend(), [prefix](const QString& to) {
+                     return to.startsWith(QLatin1String(prefix)) && to.contains(QLatin1String("icense"), Qt::CaseInsensitive);
+                 }),
+                 prefix);
+    }
+
+    QHash<QString, QString> set;
+    for (const auto& [name, value] : jaxe.environment)
+        set.insert(name, value);
+    for (const char* name : {"JAXE_CACHE_DIR", "JAXE_DATA_DIR", "JAXE_FSR_PATH", "JAXE_DLSS_PATH", "JAXE_XESS_PATH"})
+        QVERIFY2(set.contains(QString::fromLatin1(name)), name);
+    QCOMPARE(set.value(QStringLiteral("JAXE_OWNED_ADDONS")), QStringLiteral("0"));
+    for (const QString& name : jaxe.clearEnvironment) {
+        QVERIFY2(name.startsWith(QLatin1String("JAXE_")), qPrintable(name));
+        QVERIFY2(!set.contains(name), qPrintable(name));
+    }
+    QVERIFY(jaxe.clearEnvironment.contains(QStringLiteral("JAXE_ULTRAWIDE_DLL")));
+    QCOMPARE(jaxe.terms.first().name, QStringLiteral("jaxe"));
+    QCOMPARE(jaxe.setup.size(), 1);
+    QCOMPARE(jaxe.setup.first().apply.args, (QStringList{QStringLiteral("nv-profile"), QStringLiteral("--mb"), QStringLiteral("2048")}));
+    QCOMPARE(jaxe.mods.pluginsInto, QStringLiteral("{installDir}/mods"));
 }
 
 QTEST_GUILESS_MAIN(TestRunnerCatalog)
