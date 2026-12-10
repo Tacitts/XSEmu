@@ -713,7 +713,9 @@ void LaunchErrors::showLaunchProblem(QWidget* window, Services& s, const Game& g
             if (auto* main = qobject_cast<MainWindow*>(window))
                 main->showPage(Page::Runners);
         }, Button::Variant::Secondary));
-        d->addButton(actionButton(d, QStringLiteral("Install %1").arg(runner.name), [&s, id = runner.id] { s.runners.install(id); }, Button::Variant::Primary, QStringLiteral("download")));
+        d->addButton(actionButton(d, QStringLiteral("Install %1").arg(runner.name), [&s, window, id = runner.id] {
+            RunnerUi::withTerms(window, s, id, QStringLiteral("install"), [&s, id] { s.runners.install(id); });
+        }, Button::Variant::Primary, QStringLiteral("download")));
         d->open();
         return;
     }
@@ -729,10 +731,12 @@ void LaunchErrors::showLaunchProblem(QWidget* window, Services& s, const Game& g
         }, Button::Variant::Secondary));
         d->addButton(actionButton(d, QStringLiteral("Update to %1").arg(st.updateVersion.isEmpty() ? runner.pinnedVersion() : st.updateVersion),
                                   [&s, window, id = runner.id, st] {
-                                      // exactly the update shown; if the list moved meanwhile, the Runners page shows what it is now
-                                      if (!s.runners.installConfirmed(id, st))
-                                          if (auto* main = qobject_cast<MainWindow*>(window))
-                                              main->showPage(Page::Runners);
+                                      RunnerUi::withTerms(window, s, id, QStringLiteral("update"), [&s, window, id, st] {
+                                          // exactly the update shown; if the list moved meanwhile, the Runners page shows what it is now
+                                          if (!s.runners.installConfirmed(id, st))
+                                              if (auto* main = qobject_cast<MainWindow*>(window))
+                                                  main->showPage(Page::Runners);
+                                      });
                                   },
                                   Button::Variant::Primary, QStringLiteral("refresh")));
         d->open();

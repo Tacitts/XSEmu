@@ -135,6 +135,13 @@ public:
     bool refreshCatalog(bool thenCheckUpdates = false);
     const RunnerCatalogFetch& catalogFetch() const { return *m_catalog; }
 
+    // The player accepted the terms the runner's files come under as they are now (RunnerSpec::terms,
+    // by termsKey), or it has none. Install, update, a rebuild elsewhere and adopt refuse until then,
+    // and again when the catalog adds a part or changes its terms; Play and an installed copy never ask.
+    bool termsAccepted(const QString& id) const;
+    // Remember that the player accepted the runner's terms as they are now; changed(id) follows.
+    void acceptTerms(const QString& id);
+
     // Install, or update to the newest version there is: the catalog's pin, or a newer release or
     // commit the update check found. Returns false with *error when it cannot start now. `starting`
     // runs once the install is accepted, immediately before its first step: a synchronous failure
@@ -290,6 +297,7 @@ private:
     QString m_taskId;
     QMetaObject::Connection m_customWatch; // single-shot restore of a replaced custom entry
     QHash<QString, QString> m_errors;
+    QHash<QString, QString> m_acceptedTerms; // without settings: id -> RunnerSpec::termsKey accepted
     QHash<QString, Status> m_simulated;
     QHash<QString, qint64> m_sizes; // -1 while measuring
     struct Move {

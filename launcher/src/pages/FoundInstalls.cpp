@@ -1,4 +1,5 @@
 #include "FoundInstalls.h"
+#include "RunnerUi.h"
 
 #include "app/Services.h"
 #include "core/Runner.h"
@@ -12,6 +13,7 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QPointer>
 #include <QVBoxLayout>
 
 namespace {
@@ -134,12 +136,17 @@ void FoundInstalls::keep(const RunnerDetect::Result& result)
 
 void FoundInstalls::take(const RunnerDetect::Install& found, bool inPlace)
 {
-    QString error;
-    m_errors.remove(found.folder);
-    m_errors.remove(QString());
-    if (!m_s.runners.adopt(found, inPlace ? RunnerManager::Adoption::InPlace : RunnerManager::Adoption::Copy, &error))
-        m_errors.insert(found.folder, error);
-    refresh();
+    const QPointer<FoundInstalls> self = this;
+    RunnerUi::withTerms(window(), m_s, found.runnerId, inPlace ? QStringLiteral("use it") : QStringLiteral("copy it"), [self, found, inPlace] {
+        if (!self)
+            return;
+        QString error;
+        self->m_errors.remove(found.folder);
+        self->m_errors.remove(QString());
+        if (!self->m_s.runners.adopt(found, inPlace ? RunnerManager::Adoption::InPlace : RunnerManager::Adoption::Copy, &error))
+            self->m_errors.insert(found.folder, error);
+        self->refresh();
+    });
 }
 
 void FoundInstalls::refresh()

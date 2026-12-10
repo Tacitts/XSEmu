@@ -99,6 +99,11 @@ RunnerManager::~RunnerManager()
     }
 }
 
+static QString termsRefusal(const RunnerSpec& spec)
+{
+    return QStringLiteral("Accept the terms %1's files come under first: they come from their authors and vendors under their own terms, not from XSEmu.").arg(spec.name);
+}
+
 void RunnerManager::setSettings(AppSettings* settings)
 {
     m_settings = settings;
@@ -463,6 +468,8 @@ bool RunnerManager::relocate(const QString& id, const QString& folder, Relocatio
         return refuse(QStringLiteral("%1 already has a %2 folder; pick another folder or delete that one first.").arg(QDir::toNativeSeparators(target), id));
 
     const QJsonObject rec = installRecord(id);
+    if (how == Relocation::Rebuild && !rec.isEmpty() && !termsAccepted(id))
+        return refuse(termsRefusal(*spec));
     if (how == Relocation::Rebuild && !rec.isEmpty()) {
         const QString installed = rec.value(QLatin1String("version")).toString();
         RunnerSpec same;
@@ -999,6 +1006,26 @@ QString RunnerManager::busyId() const
     return m_task ? m_taskId : QString();
 }
 
+bool RunnerManager::termsAccepted(const QString& id) const
+{
+    const RunnerSpec* s = spec(id);
+    if (!s || s->terms.isEmpty())
+        return true;
+    return (m_settings ? m_settings->acceptedRunnerTerms(id) : m_acceptedTerms.value(id)) == s->termsKey();
+}
+
+void RunnerManager::acceptTerms(const QString& id)
+{
+    const RunnerSpec* s = spec(id);
+    if (!s || s->terms.isEmpty())
+        return;
+    if (m_settings)
+        m_settings->setAcceptedRunnerTerms(id, s->termsKey());
+    else
+        m_acceptedTerms.insert(id, s->termsKey());
+    emit changed(id);
+}
+
 bool RunnerManager::install(const QString& id, QString* error, std::function<void()> starting)
 {
     return installVersion(id, installRecord(id).value(QLatin1String("version")).toString(), error, std::move(starting));
@@ -1123,6 +1150,8 @@ bool RunnerManager::startInstall(const QString& id, const RunnerSpec& chosen, QS
         return refuse(QStringLiteral("That runner is not in the list any more."));
     if (spec->shipsWithLauncher())
         return refuse(QStringLiteral("%1 comes with the launcher and has nothing to install.").arg(spec->name));
+    if (!termsAccepted(id))
+        return refuse(termsRefusal(*spec));
     if (spec->custom && m_inUse) {
         if (const QString busy = m_inUse(id); !busy.isEmpty())
             return refuse(busy);
@@ -1393,6 +1422,8 @@ bool RunnerManager::adopt(const RunnerDetect::Install& found, Adoption how, QStr
     const RunnerSpec* spec = this->spec(id);
     if (!spec || spec->shipsWithLauncher() || spec->custom)
         return refuse(QStringLiteral("That runner is not in the list any more."));
+    if (!termsAccepted(id))
+        return refuse(termsRefusal(*spec));
     if (const QString busy = busyReason(id); !busy.isEmpty())
         return refuse(busy);
     if (m_task || m_copy || m_move)

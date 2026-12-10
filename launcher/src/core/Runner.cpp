@@ -6,6 +6,7 @@
 #include <windows.h>
 #endif
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -192,6 +193,17 @@ QString RunnerSpec::forgeName() const
 QString RunnerSpec::fromLabel() const
 {
     return source.label.isEmpty() ? QString() : QStringLiteral("From %1").arg(source.label);
+}
+
+QString RunnerSpec::termsKey() const
+{
+    if (terms.isEmpty())
+        return {};
+    QStringList parts;
+    for (const Term& t : terms)
+        parts << t.name + QLatin1Char('\t') + t.licence;
+    parts.sort();
+    return QString::fromLatin1(QCryptographicHash::hash(parts.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
 QString RunnerSpec::placeLabel(const QUrl& url)

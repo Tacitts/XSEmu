@@ -231,6 +231,22 @@ public:
             auto* made = new Label(RunnerUi::provenance(spec), Label::Style::Small, Theme::Role::Text2);
             made->setWordWrap(true);
             fact(QStringLiteral("Build"), made);
+        }
+        // what its files come under: the runner's own licence and each third-party part, with where the
+        // player stands with them; filled by refresh()
+        if (!spec.terms.isEmpty()) {
+            auto* terms = new QWidget;
+            auto* tv = new QVBoxLayout(terms);
+            tv->setContentsMargins(0, 0, 0, 0);
+            tv->setSpacing(6);
+            tv->addWidget(RunnerUi::termsList(spec));
+            m_terms = new Label({}, Label::Style::Caption, Theme::Role::Text3);
+            m_terms->setObjectName(QStringLiteral("runnerTermsStatus-") + spec.id);
+            m_terms->setWordWrap(true);
+            tv->addWidget(m_terms);
+            fact(QStringLiteral("Terms"), terms);
+        }
+        if (!spec.shipsWithLauncher()) {
             auto* where = new QWidget;
             auto* wh = new QHBoxLayout(where);
             wh->setContentsMargins(0, 0, 0, 0);
@@ -424,9 +440,11 @@ public:
         connect(m_rebuild, &Button::clicked, this, [this] {
             // Play runs what is installed; this builds it again from the pinned source
             // (a local folder as it is now) without moving anything.
-            QString error;
-            if (!m_s.runners.install(m_spec.id, &error))
-                showNote(false, error);
+            RunnerUi::withTerms(window(), m_s, m_spec.id, QStringLiteral("rebuild"), [this] {
+                QString error;
+                if (!m_s.runners.install(m_spec.id, &error))
+                    showNote(false, error);
+            });
         });
         connect(m_editSummary, &Button::clicked, this, [this] {
             const RunnerSpec* live = m_s.runners.spec(m_spec.id);
@@ -533,6 +551,8 @@ public:
         m_mirror->setToolTip(fromMirror ? QStringLiteral("%1 did not serve this copy, so it came from a mirror of the same repository.").arg(m_spec.sourceLabel()) : QString());
         m_mirror->setVisible(fromMirror);
         m_mirrorCaption->setVisible(fromMirror);
+        if (m_terms)
+            m_terms->setText(RunnerUi::termsStatus(m_s, m_spec));
         RunnerUi::updateStatusBadge(m_status, st);
         const bool update = st.state == S::UpdateAvailable;
         m_verify->setVisible(update);
@@ -708,6 +728,7 @@ private:
     Label* m_detail;
     Label* m_repo = nullptr;
     Label* m_mirror = nullptr;
+    Label* m_terms = nullptr; // where the player stands with the runner's terms; null when it has none
     Label* m_mirrorCaption = nullptr;
     Label* m_summary = nullptr;
     Button* m_editSummary = nullptr;
