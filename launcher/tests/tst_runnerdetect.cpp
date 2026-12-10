@@ -290,6 +290,13 @@ private slots:
         const QString darner = user + u"/Downloads/darner"_s;
         QVERIFY(put(darner + u"/darner.exe"_s, "darner stand-in"));
         QVERIFY(save(user + u"/AppData/Local/darner/data"_s, slot(u"slot_1"_s, "darner in a prefix")));
+        // jaxe unpacked beside it, its shader cache moved to C:\JaxeCache, a path inside the prefix
+        const QString jaxe = user + u"/Downloads/jaxe"_s;
+        const QString driveC = steam + u"/steamapps/compatdata/4242/pfx/drive_c"_s;
+        QVERIFY(put(jaxe + u"/bin/jaxe.exe"_s, "jaxe stand-in"));
+        QVERIFY(put(jaxe + u"/jaxe.ps1"_s, ""));
+        QVERIFY(put(jaxe + u"/jaxe.ini"_s, "GameDir=\r\nCacheDir=C:\\JaxeCache\r\n"));
+        QVERIFY(QDir().mkpath(driveC + u"/JaxeCache/pipelines"_s));
         // larp (Community)'s Linux package in ~/Games, run by its own linux/run.sh before the launcher
         const QString community = home + u"/Games/larp-linux/Larp"_s;
         QVERIFY(put(community + u"/bin/larp.exe"_s, "community stand-in"));
@@ -343,6 +350,10 @@ private slots:
         QCOMPARE(d->folder, QDir::cleanPath(darner));
         QCOMPARE(d->home, QDir::cleanPath(user + u"/AppData/Local/darner"_s));
         QCOMPARE(d->saves, 1);
+        const auto* j = byId(found, u"jaxe"_s);
+        QVERIFY(j);
+        QCOMPARE(j->home, QDir::cleanPath(jaxe));
+        QCOMPARE(j->cache, QDir::cleanPath(driveC + u"/JaxeCache"_s));
         const auto* sb = byId(found, u"sandbar"_s);
         QVERIFY(sb);
         QCOMPARE(sb->folder, QDir::cleanPath(sandbar));

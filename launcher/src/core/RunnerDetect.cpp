@@ -161,7 +161,13 @@ void placeHome(Install& found, const Places& places)
     } else if (found.runnerId == QLatin1String("jaxe")) {
         // its launcher keeps data\ beside the package and one shader cache for every jaxe install,
         // %LOCALAPPDATA%\jaxe\cache, or the folder jaxe.ini's CacheDir names
-        const QString saved = clean(readSetting(QDir(found.folder).filePath(QStringLiteral("jaxe.ini")), QStringLiteral("CacheDir")));
+        QString saved = clean(readSetting(QDir(found.folder).filePath(QStringLiteral("jaxe.ini")), QStringLiteral("CacheDir")).replace(QLatin1Char('\\'), QLatin1Char('/')));
+        // inside a Wine prefix its paths are Windows ones: C: is the prefix's drive_c, Z: the host's root
+        static const QRegularExpression drive(QStringLiteral("^([A-Za-z]):(/.*)?$"));
+        if (const auto m = drive.match(saved); prefix && m.hasMatch()) {
+            const QChar letter = m.captured(1).at(0).toUpper();
+            saved = letter == QLatin1Char('C') ? clean(prefix->driveC + m.captured(2)) : letter == QLatin1Char('Z') ? clean(QLatin1Char('/') + m.captured(2)) : QString();
+        }
         const QString cache = QDir::isAbsolutePath(saved) ? saved : localAppData.isEmpty() ? QString() : QDir(localAppData).filePath(QStringLiteral("jaxe/cache"));
         if (isDir(cache) && pathKey(cache) != pathKey(QDir(found.home).filePath(QStringLiteral("cache"))))
             found.cache = clean(cache);
