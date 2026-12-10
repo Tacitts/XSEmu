@@ -98,6 +98,7 @@ private slots:
     void precacheCapability();
     void larpLaunchesAsItsRelease();
     void larpAmdLaunchesAsItsRelease();
+    void vodkaLaunchesAsItsAuthorsLauncher();
     void larpGimzzyLaunchesAsItsPackage();
     void victoryLite();
     void victoryRunnersDisableOwnPreload();
@@ -368,7 +369,8 @@ void TestRunners::curatedList()
 {
     // the catalog's runners, in its order, then the install tests' fixtures from the saved list
     const QStringList catalogIds{QStringLiteral("larp"), QStringLiteral("larp-gimzzy"), QStringLiteral("larp-community"), QStringLiteral("larp-community-amd"),
-                                 QStringLiteral("larp-amd"), QStringLiteral("clancy"), QStringLiteral("sandbar"), QStringLiteral("darner"), QStringLiteral("victory-lite")};
+                                 QStringLiteral("larp-amd"), QStringLiteral("clancy"), QStringLiteral("vodka"), QStringLiteral("sandbar"), QStringLiteral("darner"),
+                                 QStringLiteral("victory-lite")};
     const QStringList fixtureIds{QStringLiteral("fixture-release"), QStringLiteral("fixture-wrong-hash"), QStringLiteral("fixture-source"),
                                  QStringLiteral("fixture-remotes"), QStringLiteral("fixture-archive"), QStringLiteral("fixture-archive-wrong-hash"),
                                  QStringLiteral("fixture-replaced")};
@@ -500,6 +502,57 @@ void TestRunners::larpLaunchesAsItsRelease()
     QCOMPARE(chosen.value(QStringLiteral("LARP_FRAME_RATE")), QStringLiteral("30"));
     QCOMPARE(chosen.value(QStringLiteral("LARP_RESOLUTION")), QStringLiteral("2560x1440"));
     QVERIFY(l->clearEnvironment.contains(QStringLiteral("LARP_OWNED")));
+}
+
+// VODKA starts the way its author's launcher does (launcher/src-tauri/src/process.rs): only its own
+// LARP_* variables, the fetched runtimes' folders named, the budgets before "--" and -skipToIIS after it
+// by default. LARP_OWNED, which that launcher sets from two add-on switches of its own, never reaches it.
+void TestRunners::vodkaLaunchesAsItsAuthorsLauncher()
+{
+    const RunnerSpec* v = Runners::find(QStringLiteral("vodka"));
+    QVERIFY(v);
+    QCOMPARE(v->executable, QStringLiteral("vodka.exe"));
+    QCOMPARE(v->recommendFor, RunnerSpec::Vendor::Any);
+    const QString exe = QDir::toNativeSeparators(QStringLiteral("/g/Game.exe"));
+    const auto lockhart = v->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("lockhart"), 0);
+    const auto anaconda = v->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("anaconda"), 0);
+    const QStringList start{QStringLiteral("run"), exe, QStringLiteral("--execute"), QStringLiteral("--console")};
+    QCOMPARE(v->runArguments(lockhart, {}, {}), (start + QStringList{QStringLiteral("series-s"), QStringLiteral("--"), QStringLiteral("-skipToIIS")}));
+    QCOMPARE(v->runArguments(anaconda, {{QStringLiteral("skipIntro"), false}},
+                             {{QStringLiteral("streamBudget"), QStringLiteral("2500")}, {QStringLiteral("cardBudget"), QStringLiteral("8192")}}),
+             (start + QStringList{QStringLiteral("series-x"), QStringLiteral("--stream-budget"), QStringLiteral("2500"), QStringLiteral("--card-budget"), QStringLiteral("8192")}));
+
+    qputenv("LARP_OWNED", "9PN4LLBR8RCH");
+    qputenv("LARP_RT", "off");
+    qputenv("LARP_MFG_UNLOCKER", "C:/elsewhere/MFGUnlocker.dll");
+    const QProcessEnvironment defaults = v->processEnvironment(lockhart, {}, false);
+    const QProcessEnvironment chosen = v->processEnvironment(lockhart, {{QStringLiteral("mfgUnlocker"), true}}, false,
+                                                             {{QStringLiteral("dlssInt8"), QStringLiteral("auto-precision")}});
+    qunsetenv("LARP_OWNED");
+    qunsetenv("LARP_RT");
+    qunsetenv("LARP_MFG_UNLOCKER");
+    auto larpNames = [](const QProcessEnvironment& env) {
+        QStringList names;
+        for (const QString& name : env.keys())
+            if (name.startsWith(QLatin1String("LARP_")))
+                names << name;
+        names.sort();
+        return names;
+    };
+    const QStringList always{QStringLiteral("LARP_CACHE_DIR"), QStringLiteral("LARP_DATA_DIR"), QStringLiteral("LARP_DLSS_INT8_DIR"), QStringLiteral("LARP_DLSS_PATH"),
+                             QStringLiteral("LARP_FSR_PATH"), QStringLiteral("LARP_MNK_BINDINGS"), QStringLiteral("LARP_STREAMLINE_DIR")};
+    QCOMPARE(larpNames(defaults), always);
+    const auto inInstall = [v](const QString& path) { return QDir::toNativeSeparators(QDir(v->installDir()).filePath(path)); };
+    const auto native = [](QString value) { return QDir::toNativeSeparators(value.replace(QLatin1Char('\\'), QLatin1Char('/'))); };
+    QCOMPARE(native(defaults.value(QStringLiteral("LARP_DLSS_PATH"))), inInstall(QStringLiteral("dlss")));
+    QCOMPARE(native(defaults.value(QStringLiteral("LARP_STREAMLINE_DIR"))), inInstall(QStringLiteral("streamline")));
+    QCOMPARE(native(defaults.value(QStringLiteral("LARP_MNK_BINDINGS"))), QDir::toNativeSeparators(QDir(v->homeDir()).filePath(QStringLiteral("bindings.ini"))));
+    QStringList withChoices = always + QStringList{QStringLiteral("LARP_DLSS_INT8"), QStringLiteral("LARP_MFG_UNLOCKER")};
+    withChoices.sort();
+    QCOMPARE(larpNames(chosen), withChoices);
+    QCOMPARE(native(chosen.value(QStringLiteral("LARP_MFG_UNLOCKER"))), inInstall(QStringLiteral("mfg/MFGUnlocker.dll")));
+    QCOMPARE(chosen.value(QStringLiteral("LARP_DLSS_INT8")), QStringLiteral("auto-precision"));
+    QVERIFY(v->clearEnvironment.contains(QStringLiteral("LARP_OWNED")));
 }
 
 // larp (AMD) starts the way its package's bin/launch.ps1 does: larp's launch, plus the options.ini
