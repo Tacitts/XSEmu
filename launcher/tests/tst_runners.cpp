@@ -99,6 +99,7 @@ private slots:
     void larpLaunchesAsItsRelease();
     void larpAmdLaunchesAsItsRelease();
     void vodkaLaunchesAsItsAuthorsLauncher();
+    void jaxeLaunchesAsItsAuthorsLauncherAndClaimsNoAddOn();
     void larpGimzzyLaunchesAsItsPackage();
     void victoryLite();
     void victoryRunnersDisableOwnPreload();
@@ -369,8 +370,8 @@ void TestRunners::curatedList()
 {
     // the catalog's runners, in its order, then the install tests' fixtures from the saved list
     const QStringList catalogIds{QStringLiteral("larp"), QStringLiteral("larp-gimzzy"), QStringLiteral("larp-community"), QStringLiteral("larp-community-amd"),
-                                 QStringLiteral("larp-amd"), QStringLiteral("clancy"), QStringLiteral("vodka"), QStringLiteral("sandbar"), QStringLiteral("darner"),
-                                 QStringLiteral("victory-lite")};
+                                 QStringLiteral("larp-amd"), QStringLiteral("clancy"), QStringLiteral("vodka"), QStringLiteral("jaxe"), QStringLiteral("sandbar"),
+                                 QStringLiteral("darner"), QStringLiteral("victory-lite")};
     const QStringList fixtureIds{QStringLiteral("fixture-release"), QStringLiteral("fixture-wrong-hash"), QStringLiteral("fixture-source"),
                                  QStringLiteral("fixture-remotes"), QStringLiteral("fixture-archive"), QStringLiteral("fixture-archive-wrong-hash"),
                                  QStringLiteral("fixture-replaced")};
@@ -553,6 +554,68 @@ void TestRunners::vodkaLaunchesAsItsAuthorsLauncher()
     QCOMPARE(native(chosen.value(QStringLiteral("LARP_MFG_UNLOCKER"))), inInstall(QStringLiteral("mfg/MFGUnlocker.dll")));
     QCOMPARE(chosen.value(QStringLiteral("LARP_DLSS_INT8")), QStringLiteral("auto-precision"));
     QVERIFY(v->clearEnvironment.contains(QStringLiteral("LARP_OWNED")));
+}
+
+// jaxe starts the way its author's jaxe.ps1 does (Start-Game, Get-Launch): only its own JAXE_* variables,
+// the shader options that launcher always passes, the budgets before "--" and -skipToIIS after it by
+// default. Its store claims two paid add-ons unless JAXE_OWNED_ADDONS=0, which that launcher leaves
+// unset by default: here it is always 0, even when the launcher's own environment says otherwise.
+void TestRunners::jaxeLaunchesAsItsAuthorsLauncherAndClaimsNoAddOn()
+{
+    const RunnerSpec* j = Runners::find(QStringLiteral("jaxe"));
+    QVERIFY(j);
+    QCOMPARE(j->executable, QStringLiteral("bin/jaxe.exe"));
+    QCOMPARE(j->recommendFor, RunnerSpec::Vendor::Any);
+    const QString exe = QDir::toNativeSeparators(QStringLiteral("/g/Game.exe"));
+    const auto lockhart = j->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("lockhart"), 0);
+    const auto anaconda = j->tokens(QStringLiteral("/g"), QStringLiteral("/g/Game.exe"), QStringLiteral("T"), QStringLiteral("anaconda"), 0);
+    const QStringList start{QStringLiteral("run"), exe, QStringLiteral("--execute"), QStringLiteral("--console")};
+    QCOMPARE(j->runArguments(lockhart, {}, {}), (start + QStringList{QStringLiteral("series-s"), QStringLiteral("--"), QStringLiteral("-skipToIIS")}));
+    QCOMPARE(j->runArguments(anaconda, {{QStringLiteral("skipIntro"), false}},
+                             {{QStringLiteral("streamBudget"), QStringLiteral("3600")}, {QStringLiteral("cardBudget"), QStringLiteral("8192")}}),
+             (start + QStringList{QStringLiteral("series-x"), QStringLiteral("--stream-budget"), QStringLiteral("3600"), QStringLiteral("--card-budget"), QStringLiteral("8192")}));
+
+    qputenv("JAXE_OWNED_ADDONS", "1");
+    qputenv("JAXE_ULTRAWIDE_DLL", "C:/elsewhere/dxgi.dll");
+    qputenv("JAXE_COOP", "1");
+    const QProcessEnvironment defaults = j->processEnvironment(lockhart, {}, false);
+    const QProcessEnvironment chosen = j->processEnvironment(lockhart, {{QStringLiteral("smoothCompile"), false}, {QStringLiteral("fsrFrameGeneration"), true}}, false,
+                                                             {{QStringLiteral("upscaler"), QStringLiteral("xess")}});
+    qunsetenv("JAXE_OWNED_ADDONS");
+    qunsetenv("JAXE_ULTRAWIDE_DLL");
+    qunsetenv("JAXE_COOP");
+    auto jaxeNames = [](const QProcessEnvironment& env) {
+        QStringList names;
+        for (const QString& name : env.keys())
+            if (name.startsWith(QLatin1String("JAXE_")))
+                names << name;
+        names.sort();
+        return names;
+    };
+    const QStringList always{QStringLiteral("JAXE_CACHE_DIR"), QStringLiteral("JAXE_DATA_DIR"), QStringLiteral("JAXE_DLSS_PATH"), QStringLiteral("JAXE_FEED_DIRECT"),
+                             QStringLiteral("JAXE_FSR_PATH"), QStringLiteral("JAXE_OWNED_ADDONS"), QStringLiteral("JAXE_SHADER_OPT"), QStringLiteral("JAXE_XESS_PATH")};
+    QStringList withSmooth = always + QStringList{QStringLiteral("JAXE_PIPELINE_SMOOTH")};
+    withSmooth.sort();
+    QCOMPARE(jaxeNames(defaults), withSmooth);
+    QCOMPARE(defaults.value(QStringLiteral("JAXE_OWNED_ADDONS")), QStringLiteral("0"));
+    QCOMPARE(chosen.value(QStringLiteral("JAXE_OWNED_ADDONS")), QStringLiteral("0"));
+    QCOMPARE(defaults.value(QStringLiteral("JAXE_SHADER_OPT")), QStringLiteral("200959"));
+    const auto inInstall = [j](const QString& path) { return QDir::toNativeSeparators(QDir(j->installDir()).filePath(path)); };
+    const auto native = [](QString value) { return QDir::toNativeSeparators(value.replace(QLatin1Char('\\'), QLatin1Char('/'))); };
+    QCOMPARE(native(defaults.value(QStringLiteral("JAXE_XESS_PATH"))), inInstall(QStringLiteral("bin/xess")));
+    QCOMPARE(native(defaults.value(QStringLiteral("JAXE_DATA_DIR"))), QDir::toNativeSeparators(QDir(j->homeDir()).filePath(QStringLiteral("data"))));
+    QStringList withChoices = always + QStringList{QStringLiteral("JAXE_EVEN_PACING"), QStringLiteral("JAXE_FRAME_GENERATION"), QStringLiteral("JAXE_FRAME_GENERATOR"),
+                                                   QStringLiteral("JAXE_UPSCALER")};
+    withChoices.sort();
+    QCOMPARE(jaxeNames(chosen), withChoices);
+    QCOMPARE(chosen.value(QStringLiteral("JAXE_FRAME_GENERATOR")), QStringLiteral("fsr"));
+    QCOMPARE(chosen.value(QStringLiteral("JAXE_UPSCALER")), QStringLiteral("xess"));
+    for (const RunnerSpec::Option& o : j->options) {
+        for (const auto& [name, value] : o.environment)
+            QVERIFY2(name != QLatin1String("JAXE_OWNED_ADDONS"), qPrintable(o.key));
+    }
+    for (const RunnerSpec::Setting& s : j->settings)
+        QVERIFY2(s.variable != QLatin1String("JAXE_OWNED_ADDONS"), qPrintable(s.key));
 }
 
 // larp (AMD) starts the way its package's bin/launch.ps1 does: larp's launch, plus the options.ini

@@ -3952,6 +3952,787 @@
       ]
     },
     {
+      "id": "jaxe",
+      "source": {"kind": "website", "label": "the community mirror", "url": "https://git.gtahub.st/MrEikka/jaxe"},
+      "name": "jaxe",
+      "author": "MrEikka",
+      "forge": "https://git.gtahub.st",
+      "repo": "MrEikka/jaxe",
+      "comments": [
+        "jaxe (MrEikka/jaxe, created 2026-12-04, not a fork) is a GPL-3.0-or-later (Cargo workspace licence, LICENSE) larp descendant: its README calls it a modified version of GPL-3.0 code, and its crates are larp (AMD)'s (iceboerg00/larp-amd, larp-amd in this catalog) renamed to jaxe-* with JAXE_* variables (jaxe-pe and jaxe-core match larp-amd's word for word after the rename; the pipeline lists keep larp's VICPSOS1 tag), plus a co-op crate. Clancy's NOTICE credits jaxe for its XeSS frame generation. Its GitHub repository (github.com/MrEikka/jaxe) is gone (HTTP 404, checked 2026-12-10), so the community mirror is its only home; the forks there (Radeon/jaxe, ggwp/jaxe, juhzuri/jaxe, avalondrey51/jaxe) publish no copy of its releases, so there is no mirror to list.",
+        "releases: one tag a day or more (v2026.12.06.x to v2026.12.09.3), each named \"(AMD)\"; the author deletes older releases, so only the newest is published (v2026.12.09.3, 2026-12-09, not a pre-release). Its one asset, jaxe-<tag>.zip, comes with no checksum file, and the forge publishes no digest: the pin's SHA-256 is of the zip as downloaded on 2026-12-10 (8e09a9cc..., 91,839,609 bytes), and pin_runners.py hashes each newer zip from the runner's own forge the same way.",
+        "the package (tools/package of the repository, unchanged here): bin\\jaxe.exe (bin/jaxe.exe below), bin\\bindings.ini, bin\\SDL3.dll (SDL3 3.4.20, the same file as SDL's own release), the Visual C++ runtime (msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll, 14.50.35719), bin\\D3D12\\ (the Agility SDK 1.620.2's D3D12Core.dll and d3d12SDKLayers.dll, the nuget package's files), bin\\fsr\\ (FidelityFX SDK 2.4.0's signed loader, upscaler and frame generation, the same files as AMD's v2.4.0), bin\\shader-replace\\ (156 files: compiled replacement shaders with their .views and .interface files, made from one title's own shader programs, game-derived), optiscaler\\ (OptiScaler nightly-20261206, v10.0.0-pre1 bb537f52, GPL-3.0, with its Licenses folder, and MFG Unlocker 1.7.3's MFGUnlocker.asi with its MIT licence), saves\\ (a save and four save presets, zips of players' save folders), vise-scripts\\ (three Luau scripts for the VISE mod menu, with icons and sounds), and at its root jaxe Launcher.cmd and jaxe.ps1 (its PowerShell launcher, jaxe+ by sneakyacer), jaxe.ico, LICENSE (GPL-3.0), README.md and version.txt. It carries no licence for the Agility SDK, FSR, SDL3 or OptiScaler itself.",
+        "fetches: the licence files the package leaves out, beside their parts: the Agility SDK's LICENSE.txt and LICENSE-CODE.txt from its nuget package, AMD's license.md at FidelityFX SDK v2.4.0, SDL3 3.4.20's LICENSE.txt from SDL's release, OptiScaler's LICENSE at bb537f52, and the MIT licences of D3D12 Memory Allocator and NVIDIA Image Scaling, which jaxe.exe compiles in (crates/jaxe-gpu/d3d12ma, crates/jaxe-gpu/src/nis), from their upstream repositories with the same SHA-256 as the copies in jaxe's source. And Intel's XeSS SDK 3.0.2 (libxess.dll, libxess_fg.dll and libxell.dll into bin\\xess with Intel's LICENSE.txt and third-party-programs.txt), which jaxe.ps1 (Get-Xess) downloads from Intel, pinned by the same SHA-256, when XeSS upscaling or frame generation is picked; here it is fetched at install so those settings work.",
+        "not set up here, though jaxe.ps1 offers them: the VISE mod menu (fetched into vise\\ and copied into bin\\ as an xinput1_4.dll proxy while on; its own launcher updates it to VISE's newest release at each start), sixm online multiplayer (GPL-3.0, its newest release copied into mods\\ while on: it is online, and XSEmu runs the game offline), the ultrawide mod (outcome's dxgi.dll, loaded through JAXE_ULTRAWIDE_DLL with a size its launcher writes into uw-options.ini), Apex ANR frame generation (no redistribution licence) and OptiScaler's frame generation (its launcher copies OptiScaler.dll into bin\\ as winmm.dll and writes its ini per Play). Each needs files put in place per Play, which the catalog cannot do; OptiScaler and MFG Unlocker stay unused in optiscaler\\. The bundled save goes in place only through its launcher's first start (Install-BundledSave); XSEmu never puts it in place.",
+        "the launch is the one jaxe.ps1 starts (Start-Game, Get-Launch): every JAXE_* variable it inherited cleared (clearEnvironment: every JAXE_* name in the source and in jaxe.ps1 at the tag but those set here), then JAXE_CACHE_DIR and JAXE_DATA_DIR (the runner's own folder here; its launcher uses %LOCALAPPDATA%\\jaxe\\cache, shared by every jaxe install, and data\\ beside the package), JAXE_FSR_PATH, JAXE_DLSS_PATH and JAXE_XESS_PATH, the shader translation options and direct heap feed its launcher always passes (JAXE_SHADER_OPT=200959, JAXE_FEED_DIRECT=1: about 17% more frames on an RX 9070 XT, its author says), and bin\\jaxe.exe run <exe> --execute --console series-x|series-s [--stream-budget N] [--card-budget N] -- [-skipToIIS], started in the package folder. JAXE_GAME_DIR is not needed: run reads the game from the executable it is given. jaxe.ps1 also writes the game's own settings file from its profiles (High end, Low end, Ultra); here the game's F10 menu keeps them.",
+        "add-ons: jaxe's store answers (crates/jaxe-hle/src/modules/xstore.rs at the tag) hold the game's own licence valid and, unless JAXE_OWNED_ADDONS=0, the licences of two paid add-ons (an edition upgrade and an add-on pack) valid as well; jaxe.ps1 passes JAXE_OWNED_ADDONS=0 only when its Ultimate switch is Off (On by default). The environment above always sets JAXE_OWNED_ADDONS=0, so no add-on is claimed, and no switch here turns it back on.",
+        "saves: data\\<title id>\\saves\\<XUID 0009000000000001>\\<SCID>\\, the container layout every larp build keeps (crates/jaxe-hle/src/runtime.rs, modules/xgamesave.rs), under JAXE_DATA_DIR; SaveTransfer reads it from that variable. A standalone install keeps data\\ beside the package (RunnerDetect: the folder with jaxe Launcher.cmd or jaxe.ps1), and jaxe.exe started without its launcher uses %LOCALAPPDATA%\\jaxe\\data, which RunnerDetect also lists. Its launcher keeps the game folder as GameDir= in jaxe.ini (written with a UTF-8 byte order mark) and the shader cache as CacheDir= when moved.",
+        "cache: the translated shaders' and pipelines' entries are named by a hash of the translator that made them, so versions share what did not change and never read another's (jaxe.ps1, Initialize-Cache): no clearOnVersionChange. Its own launcher's Compile Shaders is jaxe.exe precompile, which exits 3 when no run has listed pipelines yet; it is not offered as a pre-cache here, as for the other larp builds.",
+        "mods: before the game starts jaxe.exe loads every .dll and .asi in <package>\\mods, bin\\mods and %LOCALAPPDATA%\\jaxe\\mods (apps/jaxe/src/mods.rs, larp (AMD)'s loader renamed; subfolders are not read; JAXE_NO_MODS=1 turns it off), so plugins go flat into {installDir}/mods; it reads the game only from the folder it is given, so game-file mods play from the linked folder.",
+        "setup: jaxe.exe nv-profile --mb 2048 writes the driver profile \"Jaxe (shader heap)\" for jaxe.exe as administrator, and nv-profile --remove deletes it (apps/jaxe/src/nvprofile.rs, ported from Darner like Clancy's; exit 0 done, 1 failed; nv-profile alone only prints the setting). jaxe.ps1 never runs it (its author targets AMD cards); it is offered here on NVIDIA cards only, as for Clancy.",
+        "settings: the variables and switches jaxe.ps1 passes (Get-Launch), each defaulting to what jaxe.exe or its F10 menu does without it; the ones its launcher derives from the card (the RX 6000 crash fix, the frame reset after loads under 12 GB, FSR 3.1 frame generation before RX 9000, the streaming pool under 10 GB) are left to jaxe.exe's own defaults or to the settings below. Its theme colours (JAXE_THEME*), JAXE_RELEASE (its overlay's version line), the display mode and borderless switches (the window is docked here) and the switches for the parts not set up here are not passed."
+      ],
+      "summary": "MrEikka's larp descendant for AMD Radeon cards (RX 6000 and newer): FSR 4 and FSR 3.1 with frame generation, XeSS upscaling and frame generation, Anti-Lag 2, a crash fix for RX 6000, mouse and keyboard with keyboard or PlayStation button icons, HDR10 and an in-game settings menu (F10), with frequent releases.",
+      "badge": "AMD Radeon",
+      "licence": "GPL-3.0-or-later",
+      "terms": [
+        {
+          "name": "jaxe",
+          "licence": "GPL-3.0-or-later",
+          "url": "https://git.gtahub.st/MrEikka/jaxe/src/tag/v2026.12.09.3/LICENSE",
+          "from": "runner",
+          "note": "A modified larp (AMD), renamed. Its package also carries its author's own launcher (jaxe+, by sneakyacer) under the same licence; XSEmu does not run it."
+        },
+        {
+          "name": "Replacement shaders made from game files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Compiled from a game's own shader programs; they carry no licence of their own."
+        },
+        {
+          "name": "Save files",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Players' saves its author ships as zips; XSEmu never puts them in place."
+        },
+        {
+          "name": "Luau scripts for the VISE mod menu, with their icons and sounds",
+          "licence": "unknown",
+          "from": "package",
+          "note": "Nothing runs them here: XSEmu does not set up the mod menu."
+        },
+        {
+          "name": "D3D12 Memory Allocator",
+          "licence": "MIT",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator/blob/effc7adce42a12b4fec956826baaff19d7e26b19/LICENSE.txt",
+          "from": "package",
+          "note": "Built into jaxe.exe; its licence is fetched into the licenses folder."
+        },
+        {
+          "name": "NVIDIA Image Scaling",
+          "licence": "MIT",
+          "url": "https://github.com/NVIDIAGameWorks/NVIDIAImageScaling/blob/35e13ba316c98eeecf16f37eae70ce88019911f6/licence.txt",
+          "from": "package",
+          "note": "Built into jaxe.exe; its licence is fetched into the licenses folder."
+        },
+        {
+          "name": "Rust crates built into jaxe.exe",
+          "licence": "Each crate's own licence, not recorded per crate",
+          "url": "https://git.gtahub.st/MrEikka/jaxe/src/tag/v2026.12.09.3/Cargo.lock",
+          "from": "package",
+          "note": "Its Cargo.lock lists them."
+        },
+        {
+          "name": "Microsoft DirectX 12 Agility SDK 1.620.2",
+          "licence": "Microsoft Software License Terms (DirectX), with MIT for its code",
+          "url": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2/License",
+          "from": "package",
+          "note": "Its licence files are fetched beside it."
+        },
+        {
+          "name": "AMD FidelityFX SDK 2.4.0",
+          "licence": "AMD FidelityFX SDK License (binary redistribution)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md",
+          "from": "package",
+          "note": "Its licence is fetched beside it."
+        },
+        {
+          "name": "SDL3 3.4.20",
+          "licence": "Zlib",
+          "url": "https://github.com/libsdl-org/SDL/blob/release-3.4.20/LICENSE.txt",
+          "from": "package",
+          "note": "Its licence is fetched beside it."
+        },
+        {
+          "name": "Microsoft Visual C++ runtime",
+          "licence": "Microsoft Visual C++ Runtime license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+          "from": "package"
+        },
+        {
+          "name": "OptiScaler nightly 2026-12-06",
+          "licence": "GPL-3.0",
+          "url": "https://github.com/optiscaler/OptiScaler/blob/bb537f52f55c57ce602af080ca5d34f2d26aa121/LICENSE",
+          "from": "package",
+          "note": "Not loaded here: only its own launcher puts it in place, for frame generation picks XSEmu does not offer. Its licence is fetched beside it."
+        },
+        {
+          "name": "DirectX, FidelityFX and XeSS parts in OptiScaler",
+          "licence": "Their own licences, in OptiScaler's Licenses folder",
+          "url": "https://github.com/optiscaler/OptiScaler/tree/bb537f52f55c57ce602af080ca5d34f2d26aa121",
+          "from": "package"
+        },
+        {
+          "name": "MFG Unlocker 1.7.3",
+          "licence": "MIT",
+          "url": "https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.3/LICENSE",
+          "from": "package",
+          "note": "An OptiScaler plugin; not loaded here."
+        },
+        {
+          "name": "Intel XeSS frame generation program data in MFG Unlocker",
+          "licence": "Intel's XeSS SDK terms",
+          "url": "https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.3/NOTICE.md",
+          "from": "package"
+        },
+        {
+          "name": "Dear ImGui, MinHook and Ultimate ASI Loader in MFG Unlocker",
+          "licence": "Their own licences, which its NOTICE.md names",
+          "url": "https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.3/NOTICE.md",
+          "from": "package"
+        },
+        {
+          "name": "Intel XeSS SDK 3.0.2",
+          "licence": "Intel Simplified Software License",
+          "url": "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt",
+          "from": "fetch",
+          "note": "Upscaling and frame generation, with XeLL."
+        },
+        {
+          "name": "Microsoft D3DCompiler 47",
+          "licence": "Microsoft Windows SDK License Terms",
+          "url": "https://learn.microsoft.com/en-us/legal/windows-sdk/license",
+          "from": "fetch",
+          "note": "On Linux only: put into the runner's Wine prefix from Microsoft's Windows SDK."
+        }
+      ],
+      "note": "Its author's release package from the community mirror, unchanged; its GitHub repository is gone, so that is its only home. The package carries Microsoft's Direct3D 12 Agility SDK, AMD's FSR, SDL3 and the Visual C++ runtime; XSEmu Launcher adds the licence files it leaves out, and fetches Intel's XeSS files from Intel at the version and SHA-256 its own launcher pins, so XeSS works too. It includes compiled replacement shaders made from game files, and save files and mod-menu scripts its author ships, which XSEmu never puts in place. The mod menu, online multiplayer, OptiScaler and the ultrawide mod its own launcher offers are not set up here. Paid add-ons are never claimed: XSEmu always starts it with JAXE_OWNED_ADDONS=0, where its own launcher claims them unless told not to. Its author tunes and tests it on AMD Radeon RX 6000 and newer; on an NVIDIA card the driver's shader heap can be raised once against crashes with the graphics device removed (Set NVIDIA driver profile, below). The first start compiles shaders once.",
+      "linux": {
+        "support": "experimental",
+        "note": "Experimental on Linux: its author ships only a Windows build for AMD cards, which runs through Proton here, and nobody has reported it playing there yet.",
+        "wine": {
+          "winetricks": ["d3dcompiler_47"],
+          "prefixFiles": [
+            {
+              "url": "https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab",
+              "sha256": "3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914",
+              "cabMember": "fil3585cb2ea5db13cc0838f8d06b5c9679",
+              "to": "windows/system32/d3dcompiler_47.dll",
+              "replaces": ["e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4"]
+            }
+          ],
+          "environment": ["VKD3D_CONFIG=pipeline_library_app_cache"],
+          "nvidiaEnvironment": [
+            "PROTON_FORCE_NVAPI=1",
+            "VKD3D_FILTER_DEVICE_NAME=NVIDIA",
+            "DXVK_FILTER_DEVICE_NAME=NVIDIA",
+            "__GL_SHADER_DISK_CACHE=1",
+            "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+            "__GL_SHADER_DISK_CACHE_PATH={runnerDir}/cache/gl-shader-cache"
+          ],
+          "amdEnvironment": ["AMD_VULKAN_ICD=RADV", "PROTON_FSR4_UPGRADE=1"],
+          "skipSetup": ["nvidiaProfile"]
+        }
+      },
+      "install": "release",
+      "releaseTag": "v2026.12.09.3",
+      "assetName": "jaxe-v2026.12.09.3.zip",
+      "assetSha256": "8e09a9cc3e57c66ee82a21096bbc1b4986b733f636b7cf16a19ef16c689b19f5",
+      "fileSha256": {"bin/jaxe.exe": "b8b46fce60bb3a092725aae53a17d3e5cfd7d788a1dac9fe061c504ebb15c5f9"},
+      "fetches": [
+        {
+          "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+          "sha256": "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af",
+          "to": "bin/D3D12/LICENSE.txt",
+          "member": "LICENSE.txt",
+          "archiveSha256": "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"
+        },
+        {
+          "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+          "sha256": "903df5512f7d02609fed0c780a9b704f5a3eeb6e4d84ebe42a29845c81899a3c",
+          "to": "bin/D3D12/LICENSE-CODE.txt",
+          "member": "LICENSE-CODE.txt",
+          "archiveSha256": "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md",
+          "sha256": "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb",
+          "to": "bin/fsr/license.md"
+        },
+        {
+          "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
+          "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
+          "to": "bin/SDL3-LICENSE.txt",
+          "member": "LICENSE.txt",
+          "archiveSha256": "368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752"
+        },
+        {
+          "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+          "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
+          "to": "bin/xess/libxess.dll",
+          "member": "bin/libxess.dll",
+          "archiveSha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"
+        },
+        {
+          "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+          "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27",
+          "to": "bin/xess/libxess_fg.dll",
+          "member": "bin/libxess_fg.dll",
+          "archiveSha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"
+        },
+        {
+          "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+          "sha256": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
+          "to": "bin/xess/libxell.dll",
+          "member": "bin/libxell.dll",
+          "archiveSha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"
+        },
+        {
+          "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+          "sha256": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+          "to": "bin/xess/LICENSE.txt",
+          "member": "LICENSE.txt",
+          "archiveSha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"
+        },
+        {
+          "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+          "sha256": "e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c",
+          "to": "bin/xess/third-party-programs.txt",
+          "member": "third-party-programs.txt",
+          "archiveSha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/optiscaler/OptiScaler/bb537f52f55c57ce602af080ca5d34f2d26aa121/LICENSE",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+          "to": "optiscaler/LICENSE"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator/effc7adce42a12b4fec956826baaff19d7e26b19/LICENSE.txt",
+          "sha256": "5478a2f36b736e13dd3250b9c71a4ab521bc327fb9d112a92c647bf3e69ddb68",
+          "to": "licenses/D3D12MemoryAllocator-LICENSE.txt"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/NVIDIAGameWorks/NVIDIAImageScaling/35e13ba316c98eeecf16f37eae70ce88019911f6/licence.txt",
+          "sha256": "62207f1c0fae72800ea7d28ee108e7dbeb852dde20b00c70fc7b0d235e19e46d",
+          "to": "licenses/NVIDIAImageScaling-LICENSE.txt"
+        }
+      ],
+      "executable": "bin/jaxe.exe",
+      "launchArgs": ["run", "{gameExe}", "--execute", "--console", "{console}"],
+      "environment": [
+        "JAXE_CACHE_DIR={runnerDir}/cache",
+        "JAXE_DATA_DIR={runnerDir}/data",
+        "JAXE_FSR_PATH={installDir}\\bin\\fsr",
+        "JAXE_DLSS_PATH={installDir}\\bin\\dlss",
+        "JAXE_XESS_PATH={installDir}\\bin\\xess",
+        "JAXE_SHADER_OPT=200959",
+        "JAXE_FEED_DIRECT=1",
+        "JAXE_OWNED_ADDONS=0"
+      ],
+      "clearEnvironment": [
+        "JAXE_AFTERMATH",
+        "JAXE_AFTERMATH_PATH",
+        "JAXE_AL2_FG",
+        "JAXE_ALIAS_POOL_DUMP",
+        "JAXE_ALIAS_SHARE",
+        "JAXE_AMD_GLASS_PREPASS",
+        "JAXE_AMD_LEAVE_OUT",
+        "JAXE_ANTILAG2",
+        "JAXE_ASK_WHY",
+        "JAXE_ASYNC_COMPUTE",
+        "JAXE_ASYNC_SAVES",
+        "JAXE_BARRIER_DEDUP",
+        "JAXE_BCPACK_OLD_BC7",
+        "JAXE_BENCH_DISPLAY_HZ",
+        "JAXE_BORDERLESS",
+        "JAXE_BORDERLESS_SHORT",
+        "JAXE_BVH_FENCES",
+        "JAXE_CAPTURE",
+        "JAXE_CAPTURE_FRAMES",
+        "JAXE_CAPTURE_WORLD",
+        "JAXE_CAPTURE_WORLD_EVERY",
+        "JAXE_CARD_BUDGET_MB",
+        "JAXE_CARD_CLOCK",
+        "JAXE_CARD_TIMES",
+        "JAXE_CARD_TIMES_ALL",
+        "JAXE_CCD_SINGLE",
+        "JAXE_COMPILER_GUARD",
+        "JAXE_CONSOLE_PATCH",
+        "JAXE_CONSOLE_SHOWN",
+        "JAXE_CONTROLS",
+        "JAXE_CONTROLS_INI",
+        "JAXE_COOP",
+        "JAXE_COOP_ADOPT",
+        "JAXE_COOP_BIND",
+        "JAXE_COOP_BLIPS",
+        "JAXE_COOP_BUILD_LABEL",
+        "JAXE_COOP_CROWD",
+        "JAXE_COOP_DEBUG",
+        "JAXE_COOP_DIR",
+        "JAXE_COOP_DLL",
+        "JAXE_COOP_FOLLOW",
+        "JAXE_COOP_GHOST",
+        "JAXE_COOP_LABEL",
+        "JAXE_COOP_LIVE",
+        "JAXE_COOP_NAME",
+        "JAXE_COOP_OWN",
+        "JAXE_COOP_PEER",
+        "JAXE_COOP_POOL",
+        "JAXE_COOP_PORT",
+        "JAXE_COOP_PUPPET",
+        "JAXE_COOP_RECKON",
+        "JAXE_COOP_ROLE",
+        "JAXE_COOP_SPEECH",
+        "JAXE_COOP_STATS",
+        "JAXE_COOP_TIME",
+        "JAXE_COOP_TRACE",
+        "JAXE_COOP_UI",
+        "JAXE_COOP_WEATHER",
+        "JAXE_CORES",
+        "JAXE_CPU_PROFILE",
+        "JAXE_D3D12_DEBUG",
+        "JAXE_D3D12_DRED",
+        "JAXE_D3D12_GBV",
+        "JAXE_DARK_TITLE",
+        "JAXE_DISPLAY_MODE",
+        "JAXE_DLSS_JITTER",
+        "JAXE_DLSS_LOG",
+        "JAXE_DLSS_PRESET",
+        "JAXE_DOF",
+        "JAXE_DOF_DUMP",
+        "JAXE_DOF_TEST",
+        "JAXE_DRAW_FAST",
+        "JAXE_DSTORAGE_CACHE_CHECK",
+        "JAXE_DSTORAGE_CACHE_GB",
+        "JAXE_DSTORAGE_STAGING_MB",
+        "JAXE_DSTORAGE_WORKERS",
+        "JAXE_DS_LIGHTBAR",
+        "JAXE_DS_TRIGGERS",
+        "JAXE_DS_TRIGGER_RUMBLE",
+        "JAXE_DUALSENSE",
+        "JAXE_DUMP_DRAW_BYTES",
+        "JAXE_DUMP_TARGETS",
+        "JAXE_DXIL",
+        "JAXE_EMIT_DUMP",
+        "JAXE_EVEN_PACING",
+        "JAXE_EXPOSURE",
+        "JAXE_EXP_NO_GLOBAL",
+        "JAXE_FAST_HEAP_TABLES",
+        "JAXE_FG_HUDLESS",
+        "JAXE_FG_LABEL",
+        "JAXE_FIRST_PERSON",
+        "JAXE_FRAME_GENERATION",
+        "JAXE_FRAME_GENERATOR",
+        "JAXE_FRAME_INTERVAL_MS",
+        "JAXE_FRAME_RATE",
+        "JAXE_FRAME_SKIP_ZERO_SLEEP",
+        "JAXE_FSR_FG_VERSION",
+        "JAXE_FSR_VERSION",
+        "JAXE_GAME_DIR",
+        "JAXE_GPU_TIMING",
+        "JAXE_HDR",
+        "JAXE_HDR_MAX_NITS",
+        "JAXE_HDR_PAPER_WHITE",
+        "JAXE_HEAP_CHECK",
+        "JAXE_HEAP_FIRST_LANE",
+        "JAXE_HEAP_NONUNIFORM",
+        "JAXE_HOST_MAX_WAVE",
+        "JAXE_HOST_RAM_FLOOR_MB",
+        "JAXE_HOST_WAVE",
+        "JAXE_INPUT_LIVE",
+        "JAXE_INPUT_SCRIPT",
+        "JAXE_JOIN_WAKE",
+        "JAXE_KEPT_CHECK",
+        "JAXE_KEPT_MIPS_MB",
+        "JAXE_KEY_SOURCES_DUMP",
+        "JAXE_KEY_STICK_MENU",
+        "JAXE_LANGUAGE",
+        "JAXE_LAZY_COMPUTE",
+        "JAXE_LEAVE_OUT",
+        "JAXE_LIST_BENCH_DIR",
+        "JAXE_LOAD_RESET",
+        "JAXE_LOG",
+        "JAXE_LOOP_REPORT",
+        "JAXE_LOW_BANK",
+        "JAXE_MAP_DRAG_INVERT",
+        "JAXE_MAP_DRAG_SENS",
+        "JAXE_MEMORY_ORPHANS",
+        "JAXE_MEMORY_SAVER",
+        "JAXE_MENU_MOUSE",
+        "JAXE_MESH_COUNTS",
+        "JAXE_MESH_EDGE_FLAGS",
+        "JAXE_MFG_UNLOCKER",
+        "JAXE_MFG_UNLOCKER_DLL",
+        "JAXE_MNK",
+        "JAXE_MNK_BINDINGS",
+        "JAXE_MOUSE_INVERT_Y",
+        "JAXE_MOUSE_SENS",
+        "JAXE_NAME_OBJECTS",
+        "JAXE_NATIVE_MOUSE",
+        "JAXE_NOTE_BUFFERS",
+        "JAXE_NO_ADVISOR",
+        "JAXE_NO_MODS",
+        "JAXE_NO_TEARING",
+        "JAXE_ONE_QUEUE",
+        "JAXE_OVERBUDGET_RECLAIM",
+        "JAXE_OWNED_SLAB",
+        "JAXE_OWNERLESS_VIEWS",
+        "JAXE_PACK_COPIES",
+        "JAXE_PAD_SECONDS",
+        "JAXE_PERF_LOG",
+        "JAXE_PERF_OVERLAY",
+        "JAXE_PIPELINE_DROP_MS",
+        "JAXE_PIPELINE_SMOOTH",
+        "JAXE_PIPELINE_WAIT_MS",
+        "JAXE_PIX",
+        "JAXE_PRELOAD",
+        "JAXE_PRELOAD_CPU",
+        "JAXE_PRELOAD_THREADS",
+        "JAXE_PROMPTS",
+        "JAXE_QUIT_LABEL",
+        "JAXE_READ_RECORD_SPINS",
+        "JAXE_RECORD",
+        "JAXE_RECORD_BACKLOG_MB",
+        "JAXE_RECORD_CHUNK_MB",
+        "JAXE_RECORD_CONSTANTS",
+        "JAXE_RECORD_COPIES",
+        "JAXE_RECORD_CROP",
+        "JAXE_RECORD_DEPTH",
+        "JAXE_RECORD_FIRST",
+        "JAXE_RECORD_FLASH",
+        "JAXE_RECORD_POOL_MB",
+        "JAXE_RECORD_PRIORITY",
+        "JAXE_RECORD_RING_MB",
+        "JAXE_RECORD_TOGGLE_GB",
+        "JAXE_REFLEX",
+        "JAXE_RELAUNCHED_FROM",
+        "JAXE_RELEASE",
+        "JAXE_RESET_AT_S",
+        "JAXE_RESIDENCY_PRIORITY",
+        "JAXE_RESOLUTION",
+        "JAXE_RT",
+        "JAXE_RT_POSITIONS_MB",
+        "JAXE_RT_WHOLE",
+        "JAXE_SDL_PATH",
+        "JAXE_SHADER_LOOP_LIMIT",
+        "JAXE_SHADER_NAMES",
+        "JAXE_SHADER_REPLACE",
+        "JAXE_SHADER_SAVE",
+        "JAXE_SHARPENING",
+        "JAXE_SIM_STEP",
+        "JAXE_SKIP_PIPELINES",
+        "JAXE_SLEEP_CAP",
+        "JAXE_SPLIT_UNREAD",
+        "JAXE_STACKS",
+        "JAXE_STALL_S",
+        "JAXE_STORE_ENTRY",
+        "JAXE_STORE_QUIT",
+        "JAXE_STREAMED_FINAL_CHECK",
+        "JAXE_STREAM_AUTO",
+        "JAXE_STREAM_FLOOR_MB",
+        "JAXE_STREAM_LOAN",
+        "JAXE_STRETCH",
+        "JAXE_SUBRENDER_WORKERS",
+        "JAXE_TEXTURE_DETAIL",
+        "JAXE_THEME",
+        "JAXE_THEME_ACCENT",
+        "JAXE_THEME_BG",
+        "JAXE_TILES_AFTER_COPIES",
+        "JAXE_TIMER_LOG",
+        "JAXE_TIMER_RES_US",
+        "JAXE_TITLE_FPS",
+        "JAXE_TRACY_FINE",
+        "JAXE_TRACY_WAIT",
+        "JAXE_TRAINER",
+        "JAXE_TURN_LIMIT",
+        "JAXE_ULTRAWIDE_DLL",
+        "JAXE_UPSCALER",
+        "JAXE_UPSCALER_SCALE",
+        "JAXE_VEHICLE_AUTO_CENTER",
+        "JAXE_VIEW_HEAP",
+        "JAXE_VIEW_LIMIT",
+        "JAXE_VIEW_MODE_TEST",
+        "JAXE_VIGNETTE",
+        "JAXE_VOICE_LOG",
+        "JAXE_WAIT_SPIN_US",
+        "JAXE_WARP",
+        "JAXE_WATCH_PICKS",
+        "JAXE_WCHEAP_FINAL_CHECK",
+        "JAXE_WEATHER_FIX",
+        "JAXE_WHEEL_HOLD",
+        "JAXE_WHEEL_SCROLL_INVERT",
+        "JAXE_WHEEL_SENS",
+        "JAXE_WRITERS",
+        "JAXE_XESS_FG",
+        "JAXE_XESS_FG_UNCAPPED",
+        "JAXE_XESS_JITTER",
+        "JAXE_XMA_REFERENCE",
+        "JAXE_XMA_STREAMS"
+      ],
+      "options": [
+        {
+          "key": "smoothCompile",
+          "label": "Smooth shader compiles",
+          "on": true,
+          "environment": ["JAXE_PIPELINE_SMOOTH=1"],
+          "description": "JAXE_PIPELINE_SMOOTH=1: a shader met for the first time while playing never holds a frame longer than the frame's budget; what is not ready yet is left out for that frame and pops in late. Off: the game waits for each one, nothing missing but stutters until all are built. On by default, as in jaxe's own launcher."
+        },
+        {
+          "key": "fsrFrameGeneration",
+          "label": "FSR frame generation",
+          "on": false,
+          "environment": ["JAXE_FRAME_GENERATION=2x", "JAXE_FRAME_GENERATOR=fsr", "JAXE_EVEN_PACING=1"],
+          "description": "JAXE_FRAME_GENERATION=2x with JAXE_FRAME_GENERATOR=fsr: AMD's frame generation, one generated frame between two of the game's, from about 40 real frames a second up, with even frame pacing as jaxe's own launcher pairs it. It needs an upscaler of jaxe's (FSR or XeSS below). Off: the F10 menu's frame generation decides."
+        },
+        {
+          "key": "evenPacing",
+          "label": "Even frame pacing",
+          "on": false,
+          "environment": ["JAXE_EVEN_PACING=1"],
+          "description": "JAXE_EVEN_PACING=1: a frame never begins early to catch up after a late one, against judder with frame generation. jaxe's own launcher turns it on whenever frame generation is."
+        },
+        {
+          "key": "antiLag2",
+          "label": "Anti-Lag 2",
+          "on": false,
+          "environment": ["JAXE_ANTILAG2=1"],
+          "description": "JAXE_ANTILAG2=1: AMD Radeon Anti-Lag 2, less delay between input and picture, on AMD cards with a 2024 or newer driver. It works with frame generation off or FSR 2x, not with XeSS frame generation."
+        },
+        {
+          "key": "crashFixAll",
+          "label": "AMD crash fix on every AMD card",
+          "on": false,
+          "environment": ["JAXE_HEAP_FIRST_LANE=1", "JAXE_MESH_COUNTS=exact"],
+          "description": "JAXE_HEAP_FIRST_LANE=1 and JAXE_MESH_COUNTS=exact: shader changes against crashes with the graphics device removed seconds into the world, on any AMD card. Off: jaxe.exe applies the first one on RX 6000 cards by itself. It can make some shadows flicker on RX 9000; the first start after a change builds shaders again."
+        },
+        {
+          "key": "hdr",
+          "label": "HDR10",
+          "on": false,
+          "environment": ["JAXE_HDR=1", "JAXE_HDR_PAPER_WHITE=200"],
+          "description": "JAXE_HDR=1: an HDR10 picture on an HDR monitor, with menus and HUD at 200 nits (JAXE_HDR_PAPER_WHITE). Turn HDR on in Windows first, else the picture stays SDR."
+        },
+        {
+          "key": "firstPerson",
+          "label": "Start in first person",
+          "on": false,
+          "environment": ["JAXE_FIRST_PERSON=on"],
+          "description": "JAXE_FIRST_PERSON=on: the camera starts at the character's eyes. V or the F10 menu switches it in the game."
+        },
+        {
+          "key": "vignette",
+          "label": "Darkened screen edges",
+          "on": false,
+          "environment": ["JAXE_VIGNETTE=on"],
+          "description": "JAXE_VIGNETTE=on: the game's own darkened screen edges, which jaxe leaves out by default."
+        },
+        {
+          "key": "depthOfField",
+          "label": "Depth of field",
+          "on": false,
+          "environment": ["JAXE_DOF=on"],
+          "description": "JAXE_DOF=on: the game's own depth of field (what is out of focus blurred). Off by default, everything sharp; a change rebuilds a few shaders once."
+        },
+        {
+          "key": "perfOverlay",
+          "label": "Performance panel at the start",
+          "on": false,
+          "environment": ["JAXE_PERF_OVERLAY=1"],
+          "description": "JAXE_PERF_OVERLAY=1: the F3 performance panel (frame rate, upscaler, frame generation, memory) shows from the start; F3 switches it either way."
+        },
+        {
+          "key": "gpuDebug",
+          "label": "GPU crash data",
+          "on": false,
+          "environment": ["JAXE_D3D12_DRED=1"],
+          "description": "JAXE_D3D12_DRED=1: Direct3D's device-removed data, so a crash names the shader it stopped at in jaxe's log. A little slower."
+        },
+        {
+          "key": "skipIntro",
+          "label": "Skip the intro movies",
+          "on": true,
+          "arguments": ["--", "-skipToIIS"],
+          "description": "-skipToIIS, the game's own argument: it starts at its first interactive screen. On by default, as in jaxe's own launcher."
+        }
+      ],
+      "settings": [
+        {
+          "key": "resolution",
+          "label": "Resolution",
+          "variable": "JAXE_RESOLUTION",
+          "description": "JAXE_RESOLUTION: the output size the game renders at, over the F10 menu's. Default: the F10 menu's, 4K until it is changed there (jaxe's own launcher picks 1080p, or the monitor's height).",
+          "choices": [
+            {"label": "Default (the F10 menu's)", "value": ""},
+            {"label": "4K", "value": "3840x2160"},
+            {"label": "1440p", "value": "2560x1440"},
+            {"label": "1080p", "value": "1920x1080"},
+            {"label": "936p", "value": "1664x936"},
+            {"label": "720p", "value": "1280x720"}
+          ]
+        },
+        {
+          "key": "frameRate",
+          "label": "Frame rate cap",
+          "variable": "JAXE_FRAME_RATE",
+          "description": "JAXE_FRAME_RATE: the frame rate the game aims for, over the F10 menu's. Uncapped paces by the display.",
+          "choices": [
+            {"label": "Default (the F10 menu's)", "value": ""},
+            {"label": "30", "value": "30"},
+            {"label": "40", "value": "40"},
+            {"label": "45", "value": "45"},
+            {"label": "50", "value": "50"},
+            {"label": "60", "value": "60"},
+            {"label": "90", "value": "90"},
+            {"label": "120", "value": "120"},
+            {"label": "Uncapped", "value": "0"}
+          ]
+        },
+        {
+          "key": "upscaler",
+          "label": "Upscaler",
+          "variable": "JAXE_UPSCALER",
+          "description": "JAXE_UPSCALER: FSR (FSR 4 on RX 9000, else FSR 3.1), Intel XeSS on any card, or Off: none of jaxe's, the game's own at two thirds of the output size. Default: the F10 menu's.",
+          "choices": [
+            {"label": "Default (the F10 menu's)", "value": ""},
+            {"label": "FSR", "value": "fsr"},
+            {"label": "XeSS", "value": "xess"},
+            {"label": "Off", "value": "off"}
+          ]
+        },
+        {
+          "key": "upscaleQuality",
+          "label": "Upscale quality",
+          "variable": "JAXE_UPSCALER_SCALE",
+          "description": "JAXE_UPSCALER_SCALE: the render size while FSR or XeSS upscales, each side as a part of the output's. Native is anti-aliasing only.",
+          "choices": [
+            {"label": "Default (the F10 menu's)", "value": ""},
+            {"label": "Native", "value": "1.0"},
+            {"label": "Ultra Quality", "value": "0.77"},
+            {"label": "Quality", "value": "0.6667"},
+            {"label": "Balanced", "value": "0.58"},
+            {"label": "Performance", "value": "0.5"},
+            {"label": "Ultra Performance", "value": "0.3333"}
+          ]
+        },
+        {
+          "key": "fsrVersion",
+          "label": "FSR version",
+          "variable": "JAXE_FSR_VERSION",
+          "description": "JAXE_FSR_VERSION: the FSR the upscaler uses. By default the newest the driver offers (FSR 4 on RX 9000); 3.1 is lighter there.",
+          "choices": [
+            {"label": "Default (newest)", "value": ""},
+            {"label": "4.1", "value": "4.1"},
+            {"label": "4.0", "value": "4.0"},
+            {"label": "3.1", "value": "3.1"}
+          ]
+        },
+        {
+          "key": "fsrFgVersion",
+          "label": "FSR frame generation version",
+          "variable": "JAXE_FSR_FG_VERSION",
+          "description": "JAXE_FSR_FG_VERSION: FSR 4's frame generation runs on RX 9000 only, though a driver may offer it to an RX 7000 and then make no frames; jaxe's own launcher picks 3.1 on every card before RX 9000.",
+          "choices": [{"label": "Default (newest)", "value": ""}, {"label": "3.1", "value": "3.1"}]
+        },
+        {
+          "key": "xessFrameGeneration",
+          "label": "XeSS frame generation",
+          "variable": "JAXE_XESS_FG",
+          "description": "JAXE_XESS_FG: Intel's XeSS frame generation with XeLL latency reduction, on any card (3x and 4x on Intel Arc only, else 2x); the game's own frame generation stays off while it runs.",
+          "choices": [
+            {"label": "Off", "value": ""},
+            {"label": "2x", "value": "2"},
+            {"label": "3x", "value": "3"},
+            {"label": "4x", "value": "4"}
+          ]
+        },
+        {
+          "key": "controls",
+          "label": "Controls",
+          "variable": "JAXE_CONTROLS",
+          "description": "JAXE_CONTROLS: Auto mixes pad, mouse and keyboard; Mouse and keyboard turns the camera with the mouse 1:1; Controller only reads pads.",
+          "choices": [
+            {"label": "Auto", "value": ""},
+            {"label": "Mouse and keyboard", "value": "mnk"},
+            {"label": "Controller only", "value": "pad"}
+          ]
+        },
+        {
+          "key": "buttonIcons",
+          "label": "Button icons",
+          "variable": "JAXE_PROMPTS",
+          "description": "JAXE_PROMPTS: the button icons the game shows. By default PlayStation symbols with a DualSense or DualShock connected, else the game's own.",
+          "choices": [
+            {"label": "Default", "value": ""},
+            {"label": "Keyboard", "value": "keys"},
+            {"label": "PlayStation", "value": "playstation"},
+            {"label": "Xbox", "value": "xbox"}
+          ]
+        },
+        {
+          "key": "loadReset",
+          "label": "Frame reset after loads",
+          "variable": "JAXE_LOAD_RESET",
+          "description": "JAXE_LOAD_RESET: after a load jaxe makes the renderer's resources again, against flicker. jaxe's own launcher turns it off on cards under 12 GB, where testers saw the frame rate fall after it.",
+          "choices": [{"label": "On", "value": ""}, {"label": "Off", "value": "0"}]
+        },
+        {
+          "key": "compileThreads",
+          "label": "Shader build threads",
+          "variable": "JAXE_PRELOAD_THREADS",
+          "description": "JAXE_PRELOAD_THREADS: how many CPU threads build the shaders. By default three quarters of them; fewer for a crash while the shaders are built (amdxc64 in the log).",
+          "choices": [
+            {"label": "Default", "value": ""},
+            {"label": "Max", "value": "max"},
+            {"label": "Fewer", "value": "medium"},
+            {"label": "Few", "value": "low"}
+          ]
+        },
+        {
+          "key": "streamBudget",
+          "label": "Stream budget",
+          "runnerArguments": ["--stream-budget", "{value}"],
+          "description": "--stream-budget: the game's budget for streamed textures and geometry in MB, for a card whose memory fills: it drops texture detail to fit. Default: the game's own pool (6236 MB as Series X, 3977 MB as Series S). Blurry or missing ground and walls: pick more.",
+          "choices": [
+            {"label": "Default (the game's own)", "value": ""},
+            {"label": "2000 MB", "value": "2000"},
+            {"label": "3000 MB", "value": "3000"},
+            {"label": "3600 MB", "value": "3600"},
+            {"label": "4500 MB", "value": "4500"},
+            {"label": "6000 MB", "value": "6000"}
+          ]
+        },
+        {
+          "key": "cardBudget",
+          "label": "Card memory budget",
+          "runnerArguments": ["--card-budget", "{value}"],
+          "description": "--card-budget: the video memory jaxe goes by, in place of the card's own where that is more: for a card other programs share, or to play as a smaller card. Default: the card's own.",
+          "choices": [
+            {"label": "Default (the card's)", "value": ""},
+            {"label": "4096 MB", "value": "4096"},
+            {"label": "6144 MB", "value": "6144"},
+            {"label": "8192 MB", "value": "8192"},
+            {"label": "10240 MB", "value": "10240"},
+            {"label": "12288 MB", "value": "12288"}
+          ]
+        }
+      ],
+      "setup": [
+        {
+          "key": "nvidiaProfile",
+          "label": "NVIDIA driver profile",
+          "description": "The driver setting jaxe can need on an NVIDIA card against crashes with the graphics device removed (0x887A0005): a 2048 MiB shader heap (0x001ABC0F) in the driver's profile for jaxe.exe, up from the driver's 512 MB. Its own jaxe.exe nv-profile --mb 2048 writes it as administrator into a profile \"Jaxe (shader heap)\", and nv-profile --remove deletes that profile. Set it again if the game starts closing with Device Lost after a driver update.",
+          "action": "Set NVIDIA driver profile",
+          "undoAction": "Remove NVIDIA driver profile",
+          "gpu": "nvidia",
+          "apply": {"args": ["nv-profile", "--mb", "2048"], "exitCodes": {"0": "done", "1": "failed"}},
+          "undo": {"args": ["nv-profile", "--remove"], "exitCodes": {"0": "done", "1": "failed"}},
+          "elevate": "always"
+        }
+      ],
+      "keys": [
+        {
+          "keys": "F10",
+          "action": "jaxe's settings menu: picture, upscaler, frame generation and controls (key bindings too), kept for the next start; it also lets the mouse go"
+        },
+        {"keys": "F3", "action": "The performance panel: full, frame rate only, off"}
+      ],
+      "cacheDir": "{runnerDir}/cache",
+      "mods": {"gameFiles": "linkedFolder", "plugins": {"into": "{installDir}/mods", "extensions": ["dll", "asi"]}},
+      "stop": "sysCommandClose",
+      "stopGraceMs": 10000,
+      "embed": "docked"
+    },
+    {
       "id": "sandbar",
       "source": {"kind": "github", "label": "GitHub", "url": "https://github.com/SandBar-developer/VIctory-SandBar"},
       "name": "SandBar",
