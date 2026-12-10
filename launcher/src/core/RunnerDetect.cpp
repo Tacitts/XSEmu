@@ -96,6 +96,8 @@ bool marked(const QString& id, const QString& pkg)
         return says(pkg, QStringLiteral("SOURCE.txt"), QStringLiteral("SandBar"));
     if (id == QLatin1String("clancy"))
         return has(pkg, QStringLiteral("Clancy Launcher.exe"));
+    if (id == QLatin1String("vodka"))
+        return has(pkg, QStringLiteral("vodka-launcher.exe"));
     return false;
 }
 
@@ -130,6 +132,12 @@ void placeHome(Install& found, const Places& places)
             cache = saved;
         if (pathKey(cache) != pathKey(QDir(found.home).filePath(QStringLiteral("cache"))))
             found.cache = clean(cache);
+    } else if (found.runnerId == QLatin1String("vodka")) {
+        // its launcher's LARP_DATA_DIR: data\ beside it when its launcher-config.json is there (portable),
+        // else data\ in its app data folder
+        const QString vodka = appData.isEmpty() ? QString() : QDir(appData).filePath(QStringLiteral("app.skuza.vodka"));
+        if (!has(found.folder, QStringLiteral("launcher-config.json")) && isDir(QDir(vodka).filePath(QStringLiteral("data"))))
+            found.home = vodka;
     } else if (found.runnerId == QLatin1String("darner")) {
         // DARNER_HOME's default; its first start moves %LOCALAPPDATA%\victory there
         const QString darner = localAppData.isEmpty() ? QString() : QDir(localAppData).filePath(QStringLiteral("darner"));
@@ -152,6 +160,15 @@ const RunnerSpec* findSpec(const QList<const RunnerSpec*>& specs, const QString&
 }
 
 bool detectable(const RunnerSpec* s) { return s && !s->shipsWithLauncher() && !s->custom && !s->executable.isEmpty(); }
+
+// VODKA's launcher-config.json names the game folder as paths.gameDir
+QString readJsonGameDir(const QString& file)
+{
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return clean(QJsonDocument::fromJson(f.read(1 << 20)).object().value(QStringLiteral("paths")).toObject().value(QStringLiteral("gameDir")).toString());
+}
 
 QString readGameDir(const QString& file)
 {
@@ -360,13 +377,13 @@ int RunnerDetect::saveCount(const QString& data)
 
 QString RunnerDetect::configuredGame(const QString& folder)
 {
-    // options.ini: larp's scripts; launcher.ini: Clancy's own launcher
+    // options.ini: larp's scripts; launcher.ini: Clancy's own launcher; launcher-config.json: VODKA's
     for (const QString& file : {QStringLiteral("options.ini"), QStringLiteral("launcher.ini"), QStringLiteral("data/victory.toml"), QStringLiteral("victory.toml")}) {
         const QString root = gameRoot(readGameDir(QDir(folder).filePath(file)));
         if (!root.isEmpty())
             return root;
     }
-    return {};
+    return gameRoot(readJsonGameDir(QDir(folder).filePath(QStringLiteral("launcher-config.json"))));
 }
 
 std::optional<RunnerDetect::Install> RunnerDetect::identify(const QString& exe, const Places& places, const QList<const RunnerSpec*>& specs)
@@ -525,27 +542,34 @@ RunnerDetect::Result RunnerDetect::scan(const Places& places, const QList<const 
         addSaves(r, seenSaves, QStringLiteral("%1 in %2").arg(spec ? spec->name : found.runnerId, QDir::toNativeSeparators(found.home)), found.dataDir());
     }
     // the homes standalone installs keep, even when the program itself is somewhere the scan did not go
-    if (!places.appData.isEmpty())
+    if (!places.appData.isEmpty()) {
         addSaves(r, seenSaves, QStringLiteral("larp (GIMZZY) in %1").arg(QDir::toNativeSeparators(QDir(places.appData).filePath(QStringLiteral("GimzzyLarp")))),
                  QDir(places.appData).filePath(QStringLiteral("GimzzyLarp/data")));
+        addSaves(r, seenSaves, QStringLiteral("VODKA in %1").arg(QDir::toNativeSeparators(QDir(places.appData).filePath(QStringLiteral("app.skuza.vodka")))),
+                 QDir(places.appData).filePath(QStringLiteral("app.skuza.vodka/data")));
+    }
+    // before %LOCALAPPDATA%'s larp\, which on Linux is this same folder
+    if (!places.larpLinuxHome.isEmpty())
+        addSaves(r, seenSaves, QStringLiteral("larp's Linux saves in %1").arg(places.larpLinuxHome), QDir(places.larpLinuxHome).filePath(QStringLiteral("data")));
     if (!places.localAppData.isEmpty()) {
-        // clancy: clancy.exe's own default when started without its launcher
-        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner"), QStringLiteral("clancy")}) {
+        // clancy: clancy.exe's own default when started without its launcher; larp: larp.exe's and
+        // vodka.exe's
+        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner"), QStringLiteral("clancy"), QStringLiteral("larp")}) {
             const QString home = QDir(places.localAppData).filePath(folder);
             addSaves(r, seenSaves, QStringLiteral("A runner's saves in %1").arg(QDir::toNativeSeparators(home)), QDir(home).filePath(QStringLiteral("data")));
         }
     }
-    // the same homes inside each Wine prefix, and larp's own Linux home
+    // the same homes inside each Wine prefix
     for (const Places::Prefix& prefix : places.prefixes) {
         addSaves(r, seenSaves, QStringLiteral("larp (GIMZZY) in %1").arg(QDir(prefix.appData).filePath(QStringLiteral("GimzzyLarp"))),
                  QDir(prefix.appData).filePath(QStringLiteral("GimzzyLarp/data")));
-        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner"), QStringLiteral("clancy")}) {
+        addSaves(r, seenSaves, QStringLiteral("VODKA in %1").arg(QDir(prefix.appData).filePath(QStringLiteral("app.skuza.vodka"))),
+                 QDir(prefix.appData).filePath(QStringLiteral("app.skuza.vodka/data")));
+        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner"), QStringLiteral("clancy"), QStringLiteral("larp")}) {
             const QString home = QDir(prefix.localAppData).filePath(folder);
             addSaves(r, seenSaves, QStringLiteral("A runner's saves in %1").arg(home), QDir(home).filePath(QStringLiteral("data")));
         }
     }
-    if (!places.larpLinuxHome.isEmpty())
-        addSaves(r, seenSaves, QStringLiteral("larp's Linux saves in %1").arg(places.larpLinuxHome), QDir(places.larpLinuxHome).filePath(QStringLiteral("data")));
     return r;
 }
 

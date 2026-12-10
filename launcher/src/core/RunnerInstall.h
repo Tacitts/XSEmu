@@ -46,6 +46,9 @@ public:
     // The unpack command for an archive (Windows: the system tar.exe, which reads zip; elsewhere
     // unzip for .zip and tar for the rest), tested.
     static QStringList unpackCommand(const QString& archive, const QString& intoDir);
+    // Whether a command that exited so did its work: exit 0, or unzip's exit 1 when all it said is that
+    // a zip made on Windows separates folders with backslashes, which it unpacks as folders all the same.
+    static bool finishedCleanly(const QStringList& command, int exitCode, const QString& output);
     // The program a step runs, found on the PATH the step gets (env), not the launcher's: Windows looks
     // a bare name up on the parent's PATH, which lacks the Rust the install bootstrapped. Unchanged when
     // it is already a path or is not found there.

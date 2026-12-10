@@ -135,6 +135,7 @@ private slots:
     void clancyIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches();
     void termsAreReadAndABrokenOneLeavesTheEntryOut();
     void everyBuiltInRunnerListsTheTermsItsFilesComeUnder();
+    void vodkaIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches();
 
 private:
     QTemporaryDir m_dir;
@@ -1087,7 +1088,7 @@ void TestRunnerCatalog::theLinuxBlockIsReadAndForLinuxAppliesIt()
     QCOMPARE(twice.assetName, onLinux.assetName);
     QCOMPARE(twice.disclaimer, onLinux.disclaimer);
 
-    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "clancy", "sandbar", "darner"}) {
+    for (const char* id : {"larp", "larp-amd", "larp-gimzzy", "clancy", "vodka", "sandbar", "darner"}) {
         const RunnerSpec r = byId(id);
         QCOMPARE(r.linuxBuild.support, S::Experimental);
         const RunnerSpec l = r.forLinux();
@@ -1403,6 +1404,66 @@ void TestRunnerCatalog::everyBuiltInRunnerListsTheTermsItsFilesComeUnder()
         const bool fetched = std::any_of(r.terms.cbegin(), r.terms.cend(), [](const RunnerSpec::Term& t) { return t.from == RunnerSpec::Term::From::Fetch; });
         QCOMPARE(fetched, !r.fetches.isEmpty() || !r.linuxBuild.prefixFiles.isEmpty());
     }
+}
+
+// VODKA's release zip leaves the third-party DLLs to its own launcher; the catalog fetches the same pinned
+// files into the package with each licence beside them, and LARP_OWNED, which names add-ons owned, is
+// cleared and never set.
+void TestRunnerCatalog::vodkaIsItsAuthorsGitHubPackageWithTheFilesItsLauncherFetches()
+{
+    const RunnerCatalog c = RunnerCatalog::parse(RunnerCatalog::builtIn());
+    const auto it = std::find_if(c.runners.begin(), c.runners.end(), [](const RunnerSpec& r) { return r.id == QLatin1String("vodka"); });
+    QVERIFY(it != c.runners.end());
+    const RunnerSpec& vodka = *it;
+    QCOMPARE(vodka.repo, QStringLiteral("skuza-oss/vodka"));
+    QVERIFY(vodka.fromGitHub() && vodka.assetUrl.isEmpty()); // GitHub's own release download
+    QCOMPARE(vodka.source.url, QStringLiteral("https://github.com/skuza-oss/vodka"));
+    QCOMPARE(vodka.licence, QStringLiteral("GPL-3.0-or-later"));
+    QCOMPARE(vodka.assetName, QStringLiteral("vodka-win64.zip"));
+    QCOMPARE(vodka.recommendFor, RunnerSpec::Vendor::Any);
+    QCOMPARE(vodka.executable, QStringLiteral("vodka.exe"));
+    QVERIFY(std::any_of(vodka.fileSha256.cbegin(), vodka.fileSha256.cend(), [&vodka](const auto& file) { return file.first == vodka.executable; }));
+
+    QSet<QString> places;
+    for (const RunnerSpec::Fetch& f : vodka.fetches) {
+        QVERIFY2(f.url.startsWith(QLatin1String("https://")), qPrintable(f.url));
+        QVERIFY2(!places.contains(f.to), qPrintable(f.to));
+        places.insert(f.to);
+        QCOMPARE(f.member.isEmpty(), f.archiveSha256.isEmpty());
+    }
+    // what runtimes.rs installs, in the folders process.rs points vodka.exe at
+    for (const char* dll : {"D3D12/D3D12Core.dll", "SDL3.dll", "dlss/nvngx_dlss.dll", "dlss/nvngx_dlssd.dll", "dlss-int8/dlssg_sm86.dll",
+                            "dlss-int8/dlssg_sm86/runtime/nvngx_dlssg.dll", "streamline/sl.interposer.dll", "streamline/sl.common.dll",
+                            "streamline/sl.dlss_g.dll", "streamline/sl.reflex.dll", "streamline/sl.pcl.dll", "streamline/nvngx_dlssg.dll",
+                            "mfg/MFGUnlocker.dll", "fsr/amd_fidelityfx_loader_dx12.dll", "fsr/amd_fidelityfx_upscaler_dx12.dll",
+                            "fsr/amd_fidelityfx_framegeneration_dx12.dll"})
+        QVERIFY2(places.contains(QString::fromLatin1(dll)), dll);
+    // a licence beside every folder of third-party files, and SDL3's beside its DLL
+    for (const char* folder : {"D3D12/", "dlss/", "dlss-int8/", "streamline/", "mfg/", "fsr/", "sdl3-"}) {
+        QVERIFY2(std::any_of(places.cbegin(), places.cend(), [folder](const QString& to) {
+                     return to.startsWith(QLatin1String(folder)) && to.contains(QLatin1String("icense"), Qt::CaseInsensitive);
+                 }),
+                 folder);
+    }
+
+    QStringList set;
+    for (const auto& [name, value] : vodka.environment)
+        set << name;
+    for (const RunnerSpec::Option& o : vodka.options) {
+        for (const auto& [name, value] : o.environment)
+            set << name;
+    }
+    for (const RunnerSpec::Setting& s : vodka.settings)
+        set << s.variable;
+    for (const char* name : {"LARP_CACHE_DIR", "LARP_DATA_DIR", "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_STREAMLINE_DIR", "LARP_DLSS_INT8_DIR"})
+        QVERIFY2(set.contains(QString::fromLatin1(name)), name);
+    QVERIFY(!set.join(QLatin1Char(' ')).contains(QLatin1String("OWNED")));
+    QVERIFY(vodka.clearEnvironment.contains(QStringLiteral("LARP_OWNED")));
+    for (const QString& name : vodka.clearEnvironment)
+        QVERIFY2(name.startsWith(QLatin1String("LARP_")), qPrintable(name));
+    QCOMPARE(vodka.setup.size(), 1);
+    QCOMPARE(vodka.setup.first().apply.args, QStringList{QStringLiteral("nvprofile")});
+    QCOMPARE(vodka.mods.pluginsInto, QStringLiteral("{installDir}/mods"));
 }
 
 QTEST_GUILESS_MAIN(TestRunnerCatalog)

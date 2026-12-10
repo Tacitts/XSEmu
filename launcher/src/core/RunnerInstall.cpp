@@ -29,6 +29,9 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <algorithm>
+#include <memory>
+
 namespace {
 
 // Microsoft's D3D12 Agility SDK 1.614.1, the copy VIctory-NVIDIA's own getter pins. Forks without a
@@ -287,6 +290,22 @@ QStringList RunnerInstall::unpackCommand(const QString& archive, const QString& 
         return {QStringLiteral("unzip"), QStringLiteral("-q"), QStringLiteral("-o"), QStringLiteral("-DD"), archive, QStringLiteral("-d"), intoDir};
     return {QStringLiteral("tar"), QStringLiteral("-m"), QStringLiteral("-xf"), archive, QStringLiteral("-C"), intoDir};
 #endif
+}
+
+bool RunnerInstall::finishedCleanly(const QStringList& command, int exitCode, const QString& output)
+{
+    if (exitCode == 0)
+        return true;
+    if (exitCode != 1 || command.value(0) != QLatin1String("unzip"))
+        return false;
+    QStringList said;
+    for (const QString& line : output.split(QLatin1Char('\n'))) {
+        if (!line.trimmed().isEmpty())
+            said << line;
+    }
+    return !said.isEmpty() && std::all_of(said.cbegin(), said.cend(), [](const QString& line) {
+        return line.contains(QLatin1String("appears to use backslashes as path separators"));
+    });
 }
 
 void RunnerInstall::start()
@@ -585,9 +604,13 @@ void RunnerInstall::runProcess(const QStringList& command, const QString& workDi
     m_process->setProcessEnvironment(m_env);
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     m_progress.bytes = false;
-    connect(m_process, &QProcess::readyReadStandardOutput, this, [this, parser] {
+    // what this process printed, for finishedCleanly; past its cap it never reads as a lone warning
+    const auto output = std::make_shared<QString>();
+    connect(m_process, &QProcess::readyReadStandardOutput, this, [this, parser, output] {
         // git and cargo redraw progress with \r; treat it as a line end
-        const QString text = RunnerSpec::forPeople(QString::fromUtf8(m_process->readAllStandardOutput()).replace(QLatin1Char('\r'), QLatin1Char('\n')));
+        const QString printed = QString::fromUtf8(m_process->readAllStandardOutput()).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        *output += output->size() < 65536 ? printed : QStringLiteral("\n…\n");
+        const QString text = RunnerSpec::forPeople(printed);
         log(text);
         m_tail = (m_tail + text).right(4000); // what a look at a failure needs, without the whole log
         for (const QString& raw : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
@@ -618,16 +641,17 @@ void RunnerInstall::runProcess(const QStringList& command, const QString& workDi
         if (e == QProcess::FailedToStart)
             fail(QStringLiteral("Could not start %1 in %2: %3").arg(command.join(QLatin1Char(' ')), QDir::toNativeSeparators(workDir), m_process->errorString()));
     });
-    connect(m_process, &QProcess::finished, this, [this, command, then](int code, QProcess::ExitStatus status) {
+    connect(m_process, &QProcess::finished, this, [this, command, then, output](int code, QProcess::ExitStatus status) {
         m_process->deleteLater();
         if (m_cancelled || m_done)
             return;
         log(QStringLiteral("exit code %1").arg(code));
+        const bool ok = status == QProcess::NormalExit && finishedCleanly(command, code, *output);
         if (then) {
-            then(status == QProcess::NormalExit && code == 0);
+            then(ok);
             return;
         }
-        if (status != QProcess::NormalExit || code != 0) {
+        if (!ok) {
             // a missing toolchain reaches the card as what to install, not as the line cargo printed
             const QString plain = explainBuildFailure(m_tail);
             fail(QStringLiteral("%1 stopped with exit code %2%3").arg(QFileInfo(command.value(0)).fileName()).arg(code)

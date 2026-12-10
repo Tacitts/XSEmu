@@ -110,8 +110,9 @@ bool unpack(const QString& archive, const QString& into, QString* error)
     if (!p.waitForStarted(30000))
         return fail(error, QStringLiteral("Could not start %1 to unpack the mod: %2").arg(cmd.value(0), p.errorString()));
     p.waitForFinished(-1);
-    if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
-        const QString out = QString::fromLocal8Bit(p.readAll()).trimmed().split(QLatin1Char('\n')).mid(0, 3).join(QLatin1Char(' '));
+    const QString output = QString::fromLocal8Bit(p.readAll());
+    if (p.exitStatus() != QProcess::NormalExit || !RunnerInstall::finishedCleanly(cmd, p.exitCode(), output)) {
+        const QString out = output.trimmed().split(QLatin1Char('\n')).mid(0, 3).join(QLatin1Char(' '));
         return fail(error, QStringLiteral("The mod could not be unpacked%1").arg(out.isEmpty() ? QStringLiteral(".") : QStringLiteral(": ") + out));
     }
     return true;

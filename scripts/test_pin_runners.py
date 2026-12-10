@@ -890,6 +890,57 @@ class Clancy(unittest.TestCase):
         entry(after, "clancy")["fetches"][0]["url"] = "https://example.org/other.nupkg"
         self.assertFalse(pin_runners.change_is_pins(text(self.catalog), text(after)))
 
+
+class Vodka(unittest.TestCase):
+    """The catalog's own VODKA pin: its zip keeps one name in every release, and its fetches are no pin."""
+
+    def setUp(self):
+        self.catalog = runner_catalog.load()
+        self.pin = next(p for p in pin_runners.read_pins(self.catalog) if p.runner_id == "vodka")
+        number = self.pin.tag[1:].split(".")
+        self.next_tag = "v" + ".".join(number[:-1] + [str(int(number[-1]) + 1)])
+
+    def release(self, tag: str, **extra) -> dict:
+        return dict({"tag_name": tag, "draft": False, "prerelease": False,
+                     "assets": [{"name": "vodka-win64.zip", "digest": "sha256:" + "ab" * 32},
+                                {"name": "SHA256SUMS.txt", "digest": "sha256:" + "cd" * 32}]}, **extra)
+
+    def test_the_next_release_moves_the_pin_and_keeps_its_zip_name(self):
+        self.assertEqual(self.pin.repo, "skuza-oss/vodka")
+        self.assertEqual(self.pin.asset, "vodka-win64.zip")
+        self.assertEqual(self.pin.executable, "vodka.exe")
+        self.assertEqual([repo for _, repo in self.pin.mirrors], ["skuza/vodka"])
+        moved = pin_runners.decide(self.pin, self.release(self.next_tag))
+        self.assertIsNotNone(moved)
+        self.assertEqual(moved[:2], (self.next_tag, "ab" * 32))
+        self.assertEqual(pin_runners.matching_asset(self.pin, self.release(self.next_tag))["name"], "vodka-win64.zip")
+
+    def test_a_pre_release_is_never_its_pin(self):
+        self.assertIsNone(pin_runners.decide(self.pin, self.release(self.next_tag, prerelease=True)))
+        self.assertIsNone(pin_runners.decide(self.pin, self.release(self.next_tag + "-rc.1")))
+        self.assertIsNone(pin_runners.decide(self.pin, self.release(self.next_tag + "-beta2")))
+        self.assertIsNone(pin_runners.decide(self.pin, self.release(self.next_tag, draft=True)))
+
+    def test_its_zip_made_on_windows_is_read_with_its_backslashes_as_folders(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            for name, data in (("vodka.exe", b"program"), ("shader-replace\\a.dxil", b"shader")):
+                info = zipfile.ZipInfo(name)
+                info.create_system = 0
+                z.writestr(info, data)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "vodka-win64.zip"
+            archive.write_bytes(buffer.getvalue())
+            hashes = pin_runners.inner_hashes(archive, "vodka-win64.zip", "vodka.exe", ["vodka.exe", "shader-replace/a.dxil"])
+        self.assertEqual(hashes, {"vodka.exe": hashlib.sha256(b"program").hexdigest(),
+                                  "shader-replace/a.dxil": hashlib.sha256(b"shader").hexdigest()})
+
+    def test_a_change_to_its_fetches_is_not_a_pin_change(self):
+        after = copy.deepcopy(self.catalog)
+        entry(after, "vodka")["fetches"][0]["url"] = "https://example.org/other.nupkg"
+        self.assertFalse(pin_runners.change_is_pins(text(self.catalog), text(after)))
+
+
 def tar_gz_bytes(files: dict[str, bytes], dirs: tuple[str, ...] = ()) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as t:
