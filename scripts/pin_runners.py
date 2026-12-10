@@ -12,7 +12,9 @@ moves the pin to it when, and only when, nothing else has to change:
   * the runner installs from a release asset, or from a mirrored source archive (below), not from
     a Git commit,
   * the newest release publishes a digest (`sha256:...`) for its asset; Gitea and Forgejo publish
-    none, so there the release's own checksum file (below) is the digest, and without one the pin stays,
+    none, so there the release's own checksum file (below) is the digest, and without one the asset as
+    the runner's own forge serves it is downloaded and hashed (the forge's word for its file, as
+    GitHub's digest is GitHub's); a mirror's release without a checksum file leaves the pin,
   * the asset has the same file name the pin names, or the same name with the version and a commit
     id moved along (`VIctory-SandBar-0.3.0-e8d65e5a.zip` -> `VIctory-SandBar-0.4.0-1a2b3c4d.zip`);
     any other renamed asset is a layout change to review,
@@ -437,6 +439,49 @@ def with_checksum_digest(pin: Pin, release: dict | None, fetch_text) -> dict | N
     return release
 
 
+def hash_download(url: str) -> str | None:
+    """The SHA-256 of the file at `url` as downloaded whole, or None when it could not be downloaded or
+    is larger than MAX_ASSET_BYTES."""
+    request = urllib.request.Request(url)
+    request.add_header("User-Agent", "xsemu-pin-runners")
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            for chunk in iter(lambda: answer.read(1 << 20), b""):
+                size += len(chunk)
+                if size > MAX_ASSET_BYTES:
+                    return None
+                digest.update(chunk)
+    except (OSError, ValueError):
+        return None
+    return digest.hexdigest()
+
+
+def with_download_digest(pin: Pin, release: dict | None, hash_url) -> dict | None:
+    """A release from the runner's own Gitea or Forgejo that names no SHA-256 for the asset standing in
+    for the pin (no digest, no checksum file), with the SHA-256 of that asset as the forge serves it
+    filled in as its digest. Only a release decide() would otherwise take is downloaded, so a current
+    pin, a pre-release or a broken version costs nothing; an asset served from another host gets none."""
+    if release is None:
+        return None
+    tag = str(release.get("tag_name", "")).strip()
+    if (not tag or release.get("draft") or release.get("prerelease") or prerelease_word(tag) or tag.lower() in pin.broken
+            or not is_newer(tag, pin.tag)):
+        return release
+    asset = matching_asset(pin, release)
+    if asset is None or asset.get("digest"):
+        return release
+    url = str(asset.get("browser_download_url") or "")
+    forge_host = urllib.parse.urlsplit(pin.forge).hostname
+    if not url.startswith("https://") or not forge_host or urllib.parse.urlsplit(url).hostname != forge_host:
+        return release
+    sha = hash_url(url)
+    if sha is not None and SHA256.fullmatch(sha):
+        asset["digest"] = "sha256:" + sha
+    return release
+
+
 def decide(pin: Pin, release: dict | None) -> tuple[str, str, str] | None:
     """(new tag, new digest, why) when the pin should move, else None with the reason in check()."""
     if release is None:
@@ -724,6 +769,8 @@ def latest_release(pin: Pin, github_api: str, token: str | None) -> dict | None:
         try:
             if forge:
                 release = with_checksum_digest(pin, fetch_latest(repo, forge.rstrip("/") + "/api/v1", None, accept="application/json"), fetch_text)
+                if index == 0:
+                    release = with_download_digest(pin, release, hash_download)
             else:
                 release = fetch_latest(repo, github_api, token)
         except (OSError, ValueError) as error:  # HTTPError and URLError are OSErrors; a body that is not JSON

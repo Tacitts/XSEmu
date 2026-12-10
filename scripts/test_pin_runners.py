@@ -521,10 +521,28 @@ class GiteaForge(unittest.TestCase):
             else:
                 self.assertIsNone(authorization, url)
 
-    def test_a_release_without_a_checksum_file_is_left_unverified(self):
+    def test_a_release_without_a_checksum_file_is_pinned_by_its_asset_as_the_forge_serves_it(self):
+        asset = "https://git.example.org/github/owner--fork/releases/download/v1.1.0/fork-1.1.0-win64.zip"
+        with mock.patch.object(pin_runners, "hash_download", return_value="ef" * 32) as hashed:
+            out, written, server = self.run_main({self.LATEST: gitea_release(False), self.GITHUB: GITHUB_RELEASE})
+        hashed.assert_called_once_with(asset)
+        self.assertIn("bump forked: v1.0.0 -> v1.1.0", out)
+        self.assertEqual(entry(written, "forked")["assetSha256"], "ef" * 32)
+        self.assertEqual(entry(written, "forked")["assetName"], "fork-1.1.0-win64.zip")
+
+    def test_a_release_without_a_checksum_file_that_cannot_be_downloaded_is_left_unverified(self):
         out, written, _ = self.run_main({self.LATEST: gitea_release(False), self.GITHUB: GITHUB_RELEASE})
         self.assertIn("skip forked: v1.1.0 publishes no usable SHA-256 digest", out)
         self.assertEqual(entry(written, "forked")["releaseTag"], "v1.0.0")
+
+    def test_the_download_is_hashed_whole(self):
+        with mock.patch.object(pin_runners.urllib.request, "urlopen", Server({})):
+            self.assertIsNone(pin_runners.hash_download("https://git.example.org/missing.zip"))
+        reads = iter([b"zip ", b"bytes", b""])
+        opened = mock.MagicMock()
+        opened.__enter__.return_value.read.side_effect = lambda *size: next(reads)
+        with mock.patch.object(pin_runners.urllib.request, "urlopen", return_value=opened):
+            self.assertEqual(pin_runners.hash_download("https://git.example.org/a.zip"), hashlib.sha256(b"zip bytes").hexdigest())
 
     def test_a_forge_that_does_not_answer_is_named(self):
         out, written, _ = self.run_main({self.GITHUB: GITHUB_RELEASE})
@@ -938,6 +956,63 @@ class Vodka(unittest.TestCase):
     def test_a_change_to_its_fetches_is_not_a_pin_change(self):
         after = copy.deepcopy(self.catalog)
         entry(after, "vodka")["fetches"][0]["url"] = "https://example.org/other.nupkg"
+        self.assertFalse(pin_runners.change_is_pins(text(self.catalog), text(after)))
+
+
+class Jaxe(unittest.TestCase):
+    """The catalog's own jaxe pin: on the community mirror, which publishes no digest and jaxe no
+    checksum file, so its own forge's zip is hashed as downloaded; the zip is named by its tag."""
+
+    def setUp(self):
+        self.catalog = runner_catalog.load()
+        self.pin = next(p for p in pin_runners.read_pins(self.catalog) if p.runner_id == "jaxe")
+        number = self.pin.tag[1:].split(".")
+        self.next_tag = "v" + ".".join(number[:-1] + [str(int(number[-1]) + 1)])
+
+    def release(self, tag: str, host: str = "git.gtahub.st", **extra) -> dict:
+        name = f"jaxe-{tag}.zip"
+        return dict({"id": 1, "tag_name": tag, "draft": False, "prerelease": False,
+                     "assets": [{"id": 2, "name": name, "size": 10, "type": "attachment",
+                                 "browser_download_url": f"https://{host}/MrEikka/jaxe/releases/download/{tag}/{name}"}]}, **extra)
+
+    def hashed(self, release: dict) -> tuple[dict, list]:
+        asked = []
+        return pin_runners.with_download_digest(self.pin, release, lambda url: asked.append(url) or "ab" * 32), asked
+
+    def test_its_pin_is_on_its_forge_with_no_mirror(self):
+        self.assertEqual((self.pin.forge, self.pin.repo), ("https://git.gtahub.st", "MrEikka/jaxe"))
+        self.assertEqual(self.pin.mirrors, ())
+        self.assertEqual(self.pin.asset, f"jaxe-{self.pin.tag}.zip")
+        self.assertEqual(self.pin.executable, "bin/jaxe.exe")
+
+    def test_the_next_release_is_hashed_as_downloaded_and_moves_the_pin_and_its_zip_name(self):
+        release, asked = self.hashed(self.release(self.next_tag))
+        self.assertEqual(asked, [f"https://git.gtahub.st/MrEikka/jaxe/releases/download/{self.next_tag}/jaxe-{self.next_tag}.zip"])
+        moved = pin_runners.decide(self.pin, release)
+        self.assertIsNotNone(moved)
+        self.assertEqual(moved[:2], (self.next_tag, "ab" * 32))
+        self.assertEqual(pin_runners.matching_asset(self.pin, release)["name"], f"jaxe-{self.next_tag}.zip")
+
+    def test_a_pre_release_or_a_draft_is_never_downloaded_nor_its_pin(self):
+        for release in (self.release(self.next_tag, prerelease=True), self.release(self.next_tag + "-rc.1"),
+                        self.release(self.next_tag + "-test1"), self.release(self.next_tag, draft=True)):
+            hashed, asked = self.hashed(release)
+            self.assertEqual(asked, [], release["tag_name"])
+            self.assertIsNone(pin_runners.decide(self.pin, hashed), release["tag_name"])
+
+    def test_the_pinned_release_downloads_nothing(self):
+        release, asked = self.hashed(self.release(self.pin.tag))
+        self.assertEqual(asked, [])
+        self.assertIsNone(pin_runners.decide(self.pin, release))
+
+    def test_a_zip_served_from_another_host_is_not_hashed(self):
+        release, asked = self.hashed(self.release(self.next_tag, host="files.example.org"))
+        self.assertEqual(asked, [])
+        self.assertIsNone(pin_runners.decide(self.pin, release))
+
+    def test_a_change_to_its_fetches_is_not_a_pin_change(self):
+        after = copy.deepcopy(self.catalog)
+        entry(after, "jaxe")["fetches"][0]["url"] = "https://example.org/other.nupkg"
         self.assertFalse(pin_runners.change_is_pins(text(self.catalog), text(after)))
 
 
