@@ -235,16 +235,8 @@ public:
         // what its files come under: the runner's own licence and each third-party part, with where the
         // player stands with them; filled by refresh()
         if (!spec.terms.isEmpty()) {
-            auto* terms = new QWidget;
-            auto* tv = new QVBoxLayout(terms);
-            tv->setContentsMargins(0, 0, 0, 0);
-            tv->setSpacing(6);
-            tv->addWidget(RunnerUi::termsList(spec));
-            m_terms = new Label({}, Label::Style::Caption, Theme::Role::Text3);
-            m_terms->setObjectName(QStringLiteral("runnerTermsStatus-") + spec.id);
-            m_terms->setWordWrap(true);
-            tv->addWidget(m_terms);
-            fact(QStringLiteral("Terms"), terms);
+            m_terms = new RunnerUi::TermsRow(m_s, spec);
+            fact(QStringLiteral("Terms"), m_terms);
         }
         if (!spec.shipsWithLauncher()) {
             auto* where = new QWidget;
@@ -552,7 +544,7 @@ public:
         m_mirror->setVisible(fromMirror);
         m_mirrorCaption->setVisible(fromMirror);
         if (m_terms)
-            m_terms->setText(RunnerUi::termsStatus(m_s, m_spec));
+            m_terms->refresh();
         RunnerUi::updateStatusBadge(m_status, st);
         const bool update = st.state == S::UpdateAvailable;
         m_verify->setVisible(update);
@@ -728,7 +720,7 @@ private:
     Label* m_detail;
     Label* m_repo = nullptr;
     Label* m_mirror = nullptr;
-    Label* m_terms = nullptr; // where the player stands with the runner's terms; null when it has none
+    RunnerUi::TermsRow* m_terms = nullptr; // where the player stands with the runner's terms; null when it has none
     Label* m_mirrorCaption = nullptr;
     Label* m_summary = nullptr;
     Button* m_editSummary = nullptr;

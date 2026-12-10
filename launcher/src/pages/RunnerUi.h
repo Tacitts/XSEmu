@@ -5,8 +5,11 @@
 #include <QList>
 #include <QString>
 
+#include <QWidget>
+
 class Badge;
-class QWidget;
+class Button;
+class Label;
 class Services;
 
 // Pieces every runner surface shares (Runners page, the "Runs with" picker, launch errors).
@@ -67,6 +70,24 @@ void openTerms(QWidget* window, Services& s, const QString& runnerId, const QStr
 QWidget* termsList(const RunnerSpec& spec);
 // Where the player stands with them on this PC: accepted, not yet, or changed since.
 QString termsStatus(Services& s, const RunnerSpec& spec);
+// A runner card's Terms row, collapsed to one line: "9 parts · 1 licence unknown · Accepted on this PC"
+// and Show terms, which opens termsList and termsStatus below it. refresh() follows the acceptance.
+class TermsRow : public QWidget {
+public:
+    TermsRow(Services& s, const RunnerSpec& spec);
+    void refresh();
+    bool expanded() const { return m_expanded; }
+    void setExpanded(bool expanded);
+
+private:
+    Services& m_s;
+    const QString m_id;
+    Label* m_state;
+    QWidget* m_full;
+    Label* m_status;
+    Button* m_toggle;
+    bool m_expanded = false;
+};
 
 // "Install Kelvaroq?": what will be downloaded or built (the update, the installed version again, or
 // the pin), its licence, its check, a warning when it is tuned for another GPU vendor than this PC's,
