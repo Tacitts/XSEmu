@@ -66,6 +66,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -439,21 +440,27 @@ def with_checksum_digest(pin: Pin, release: dict | None, fetch_text) -> dict | N
     return release
 
 
-def hash_download(url: str) -> str | None:
-    """The SHA-256 of the file at `url` as downloaded whole, or None when it could not be downloaded or
-    is larger than MAX_ASSET_BYTES."""
+def hash_download(url: str, expected_size: int | None = None) -> str | None:
+    """The SHA-256 of the file at `url` as downloaded whole, or None when it could not be downloaded, is
+    larger than MAX_ASSET_BYTES, or ended short of the length the server announced or `expected_size`
+    (the size the release lists for the asset)."""
     request = urllib.request.Request(url)
     request.add_header("User-Agent", "xsemu-pin-runners")
     digest = hashlib.sha256()
     size = 0
     try:
         with urllib.request.urlopen(request, timeout=60) as answer:
+            announced = answer.headers.get("Content-Length") if answer.headers is not None else None
             for chunk in iter(lambda: answer.read(1 << 20), b""):
                 size += len(chunk)
                 if size > MAX_ASSET_BYTES:
                     return None
                 digest.update(chunk)
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    if isinstance(announced, str) and announced.strip().isdigit() and int(announced) != size:
+        return None
+    if expected_size is not None and expected_size != size:
         return None
     return digest.hexdigest()
 
@@ -466,17 +473,18 @@ def with_download_digest(pin: Pin, release: dict | None, hash_url) -> dict | Non
     if release is None:
         return None
     tag = str(release.get("tag_name", "")).strip()
-    if (not tag or release.get("draft") or release.get("prerelease") or prerelease_word(tag) or tag.lower() in pin.broken
-            or not is_newer(tag, pin.tag)):
+    if (not tag or not TAG.fullmatch(tag) or release.get("draft") or release.get("prerelease") or prerelease_word(tag)
+            or tag.lower() in pin.broken or not is_newer(tag, pin.tag) or (pin.pins_inner_files and not pin.inner_files)):
         return release
     asset = matching_asset(pin, release)
-    if asset is None or asset.get("digest"):
+    if asset is None or asset.get("digest") or not ASSET.fullmatch(str(asset.get("name", ""))):
         return release
     url = str(asset.get("browser_download_url") or "")
     forge_host = urllib.parse.urlsplit(pin.forge).hostname
     if not url.startswith("https://") or not forge_host or urllib.parse.urlsplit(url).hostname != forge_host:
         return release
-    sha = hash_url(url)
+    listed = asset.get("size")
+    sha = hash_url(url, listed if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0 else None)
     if sha is not None and SHA256.fullmatch(sha):
         asset["digest"] = "sha256:" + sha
     return release

@@ -525,7 +525,7 @@ class GiteaForge(unittest.TestCase):
         asset = "https://git.example.org/github/owner--fork/releases/download/v1.1.0/fork-1.1.0-win64.zip"
         with mock.patch.object(pin_runners, "hash_download", return_value="ef" * 32) as hashed:
             out, written, server = self.run_main({self.LATEST: gitea_release(False), self.GITHUB: GITHUB_RELEASE})
-        hashed.assert_called_once_with(asset)
+        hashed.assert_called_once_with(asset, 10)
         self.assertIn("bump forked: v1.0.0 -> v1.1.0", out)
         self.assertEqual(entry(written, "forked")["assetSha256"], "ef" * 32)
         self.assertEqual(entry(written, "forked")["assetName"], "fork-1.1.0-win64.zip")
@@ -538,11 +538,32 @@ class GiteaForge(unittest.TestCase):
     def test_the_download_is_hashed_whole(self):
         with mock.patch.object(pin_runners.urllib.request, "urlopen", Server({})):
             self.assertIsNone(pin_runners.hash_download("https://git.example.org/missing.zip"))
-        reads = iter([b"zip ", b"bytes", b""])
-        opened = mock.MagicMock()
-        opened.__enter__.return_value.read.side_effect = lambda *size: next(reads)
-        with mock.patch.object(pin_runners.urllib.request, "urlopen", return_value=opened):
-            self.assertEqual(pin_runners.hash_download("https://git.example.org/a.zip"), hashlib.sha256(b"zip bytes").hexdigest())
+        def opened(chunks: list, length: str | None = None, error: Exception | None = None):
+            reads = iter(chunks)
+            answer = mock.MagicMock()
+            answer.__enter__.return_value.headers = {"Content-Length": length} if length is not None else {}
+
+            def read(*size):
+                chunk = next(reads)
+                if chunk is None:
+                    raise error
+                return chunk
+            answer.__enter__.return_value.read.side_effect = read
+            return mock.patch.object(pin_runners.urllib.request, "urlopen", return_value=answer)
+
+        whole = hashlib.sha256(b"zip bytes").hexdigest()
+        with opened([b"zip ", b"bytes", b""]):
+            self.assertEqual(pin_runners.hash_download("https://git.example.org/a.zip"), whole)
+        with opened([b"zip ", b"bytes", b""], length="9"):
+            self.assertEqual(pin_runners.hash_download("https://git.example.org/a.zip", 9), whole)
+        # a body that ends short of the length announced, or of the size the release lists, is no hash
+        with opened([b"zip ", b""], length="9"):
+            self.assertIsNone(pin_runners.hash_download("https://git.example.org/a.zip"))
+        with opened([b"zip ", b"bytes", b""]):
+            self.assertIsNone(pin_runners.hash_download("https://git.example.org/a.zip", 12))
+        # an interrupted chunked body is a failed download, not an error that ends the pass
+        with opened([b"zip ", None], error=pin_runners.http.client.IncompleteRead(b"zip ", 5)):
+            self.assertIsNone(pin_runners.hash_download("https://git.example.org/a.zip"))
 
     def test_a_forge_that_does_not_answer_is_named(self):
         out, written, _ = self.run_main({self.GITHUB: GITHUB_RELEASE})
@@ -977,7 +998,7 @@ class Jaxe(unittest.TestCase):
 
     def hashed(self, release: dict) -> tuple[dict, list]:
         asked = []
-        return pin_runners.with_download_digest(self.pin, release, lambda url: asked.append(url) or "ab" * 32), asked
+        return pin_runners.with_download_digest(self.pin, release, lambda url, size: asked.append((url, size)) or "ab" * 32), asked
 
     def test_its_pin_is_on_its_forge_with_no_mirror(self):
         self.assertEqual((self.pin.forge, self.pin.repo), ("https://git.gtahub.st", "MrEikka/jaxe"))
@@ -987,7 +1008,7 @@ class Jaxe(unittest.TestCase):
 
     def test_the_next_release_is_hashed_as_downloaded_and_moves_the_pin_and_its_zip_name(self):
         release, asked = self.hashed(self.release(self.next_tag))
-        self.assertEqual(asked, [f"https://git.gtahub.st/MrEikka/jaxe/releases/download/{self.next_tag}/jaxe-{self.next_tag}.zip"])
+        self.assertEqual(asked, [(f"https://git.gtahub.st/MrEikka/jaxe/releases/download/{self.next_tag}/jaxe-{self.next_tag}.zip", 10)])
         moved = pin_runners.decide(self.pin, release)
         self.assertIsNotNone(moved)
         self.assertEqual(moved[:2], (self.next_tag, "ab" * 32))
@@ -995,7 +1016,8 @@ class Jaxe(unittest.TestCase):
 
     def test_a_pre_release_or_a_draft_is_never_downloaded_nor_its_pin(self):
         for release in (self.release(self.next_tag, prerelease=True), self.release(self.next_tag + "-rc.1"),
-                        self.release(self.next_tag + "-test1"), self.release(self.next_tag, draft=True)):
+                        self.release(self.next_tag + "-test1"), self.release(self.next_tag, draft=True),
+                        self.release(self.next_tag + "/release")):
             hashed, asked = self.hashed(release)
             self.assertEqual(asked, [], release["tag_name"])
             self.assertIsNone(pin_runners.decide(self.pin, hashed), release["tag_name"])
