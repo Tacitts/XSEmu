@@ -88,8 +88,8 @@ bool game(const QString& dir)
 struct Pc {
     RunnerDetect::Places places;
     QString downloads, desktop, drive, appData, localAppData, runners;
-    QString larp, larpAmd, community, communityAmd, gimzzy, gimzzyCache, sandbar, darner, older;
-    QString configuredGame, foundGame;
+    QString larp, larpAmd, community, communityAmd, gimzzy, gimzzyCache, sandbar, darner, clancy, older;
+    QString configuredGame, clancyGame, foundGame;
 };
 
 Pc buildPc(const QTemporaryDir& temp)
@@ -151,6 +151,17 @@ Pc buildPc(const QTemporaryDir& temp)
     put(pc.sandbar + u"/victory.exe"_s, "sandbar stand-in");
     put(pc.sandbar + u"/SOURCE.txt"_s, "VIctory-SandBar 0.3.2\nBuilt from commit 5f53e6a5\n");
     save(pc.localAppData + u"/victory/data"_s, slot(u"slot_2"_s, "lineage"));
+
+    // Clancy-1.6.5.zip unpacked in Downloads: its launcher beside bin\, which keeps the game folder in
+    // launcher.ini and the saves in data\ beside it; clancy.exe started by hand once, with its own default home
+    pc.clancy = pc.downloads + u"/Clancy"_s;
+    pc.clancyGame = at(u"F/Elsewhere/deep/below/the/game"_s);
+    put(pc.clancy + u"/bin/clancy.exe"_s, "clancy stand-in");
+    put(pc.clancy + u"/Clancy Launcher.exe"_s, "");
+    put(pc.clancy + u"/launcher.ini"_s, ("ui_language = en\r\ngame_dir = " + QDir::toNativeSeparators(pc.clancyGame) + "\r\nconsole = series-s\r\n").toUtf8());
+    save(pc.clancy + u"/data"_s, slot(u"slot_4"_s, "clancy"));
+    save(pc.localAppData + u"/clancy/data"_s, slot(u"slot_5"_s, "clancy by hand"));
+    game(pc.clancyGame);
 
     // Darner's release is its program alone
     pc.darner = pc.downloads + u"/darner"_s;
@@ -375,6 +386,15 @@ private slots:
         QVERIFY(darner);
         QCOMPARE(darner->program, m_pc.darner);
 
+        // Clancy's package keeps its home beside it, and its launcher names the game folder
+        const auto* clancy = byId(found, u"clancy"_s);
+        QVERIFY(clancy);
+        QCOMPARE(clancy->folder, m_pc.clancy);
+        QCOMPARE(clancy->program, m_pc.clancy);
+        QCOMPARE(clancy->home, m_pc.clancy);
+        QCOMPARE(clancy->saves, 1);
+        QVERIFY(found.games.contains(m_pc.clancyGame));
+
         // an earlier XSEmu copy's runner folder says what it holds in its install record
         const auto* older = byId(found, u"larp-amd"_s, m_pc.older);
         QVERIFY(older);
@@ -386,7 +406,7 @@ private slots:
         // the launcher's own runner folder is not an install found on the PC
         for (const auto& i : found.installs)
             QVERIFY2(!i.folder.startsWith(m_pc.runners), qPrintable(i.folder));
-        QCOMPARE(found.installs.size(), 8);
+        QCOMPARE(found.installs.size(), 9);
 
         // the game in a games folder, and the one larp's options.ini names far below any searched level
         QVERIFY(found.games.contains(m_pc.foundGame));
@@ -400,7 +420,9 @@ private slots:
         QVERIFY(data.contains(m_pc.appData + u"/GimzzyLarp/data"_s));
         QVERIFY(data.contains(m_pc.localAppData + u"/victory/data"_s));
         QVERIFY(data.contains(m_pc.older + u"/data"_s));
-        QCOMPARE(data.size(), 4);
+        QVERIFY(data.contains(m_pc.clancy + u"/data"_s));
+        QVERIFY(data.contains(m_pc.localAppData + u"/clancy/data"_s));
+        QCOMPARE(data.size(), 6);
     }
 
     // A program whose SHA-256 is the catalog's is the pinned version; a runner whose asset is its program
@@ -695,7 +717,7 @@ private slots:
             homes.insert(home.label, home.data);
         settings.addFoundSaves(homes);
         settings.addFoundSaves(homes); // a second scan adds nothing
-        QCOMPARE(settings.foundSaves().size(), 4);
+        QCOMPARE(settings.foundSaves().size(), 6);
 
         const RunnerSpec* community = Runners::find(u"larp-community"_s);
         const auto target = SaveTransfer::targets(kTitle, settings, {community}).first();
@@ -716,8 +738,8 @@ private slots:
         const auto plan = SaveSync::plan(kTitle, target, sources, m_launcherData);
         QVERIFY(plan.hasConflicts());
         // every found folder offers what it has: GIMZZY's slot_1 against the runner's own, the lineage's
-        // slot_2 and the earlier XSEmu folder's slot_3
-        QCOMPARE(plan.steps.size(), 3);
+        // slot_2, the earlier XSEmu folder's slot_3 and Clancy's slot_4 and slot_5
+        QCOMPARE(plan.steps.size(), 5);
         for (const auto& step : plan.steps) {
             if (step.container == u"slot_1"_s) {
                 QCOMPARE(step.kind, SaveSync::Step::Kind::Conflict);
@@ -728,7 +750,7 @@ private slots:
         }
         const auto result = SaveSync::apply(plan, SaveSync::Resolve::Newest, m_launcherData);
         QVERIFY2(result.errors.isEmpty(), qPrintable(result.errors.join(u'\n')));
-        QCOMPARE(result.copied.size(), 3);
+        QCOMPARE(result.copied.size(), 5);
         QCOMPARE(std::count_if(result.copied.cbegin(), result.copied.cend(), [](const SaveSync::Outcome& o) { return o.replaced; }), 1);
         QString error;
         const auto now = SaveStore::read(target.root, SaveStore::Format::Victory, u"slot_1"_s, &error);

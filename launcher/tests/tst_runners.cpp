@@ -335,7 +335,7 @@ void TestRunners::curatedList()
 {
     // the catalog's runners, in its order, then the install tests' fixtures from the saved list
     const QStringList catalogIds{QStringLiteral("larp"), QStringLiteral("larp-gimzzy"), QStringLiteral("larp-community"), QStringLiteral("larp-community-amd"),
-                                 QStringLiteral("larp-amd"), QStringLiteral("sandbar"), QStringLiteral("darner"), QStringLiteral("victory-lite")};
+                                 QStringLiteral("larp-amd"), QStringLiteral("clancy"), QStringLiteral("sandbar"), QStringLiteral("darner"), QStringLiteral("victory-lite")};
     const QStringList fixtureIds{QStringLiteral("fixture-release"), QStringLiteral("fixture-wrong-hash"), QStringLiteral("fixture-source"),
                                  QStringLiteral("fixture-remotes"), QStringLiteral("fixture-archive"), QStringLiteral("fixture-archive-wrong-hash"),
                                  QStringLiteral("fixture-replaced")};

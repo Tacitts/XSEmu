@@ -94,6 +94,8 @@ bool marked(const QString& id, const QString& pkg)
         return says(pkg, QStringLiteral("XSEMU-PACKAGE.txt"), QStringLiteral("repackaging of larp ")) || says(pkg, QStringLiteral("BUILD.txt"), QStringLiteral("cross-built"));
     if (id == QLatin1String("sandbar"))
         return says(pkg, QStringLiteral("SOURCE.txt"), QStringLiteral("SandBar"));
+    if (id == QLatin1String("clancy"))
+        return has(pkg, QStringLiteral("Clancy Launcher.exe"));
     return false;
 }
 
@@ -358,7 +360,8 @@ int RunnerDetect::saveCount(const QString& data)
 
 QString RunnerDetect::configuredGame(const QString& folder)
 {
-    for (const QString& file : {QStringLiteral("options.ini"), QStringLiteral("data/victory.toml"), QStringLiteral("victory.toml")}) {
+    // options.ini: larp's scripts; launcher.ini: Clancy's own launcher
+    for (const QString& file : {QStringLiteral("options.ini"), QStringLiteral("launcher.ini"), QStringLiteral("data/victory.toml"), QStringLiteral("victory.toml")}) {
         const QString root = gameRoot(readGameDir(QDir(folder).filePath(file)));
         if (!root.isEmpty())
             return root;
@@ -526,7 +529,8 @@ RunnerDetect::Result RunnerDetect::scan(const Places& places, const QList<const 
         addSaves(r, seenSaves, QStringLiteral("larp (GIMZZY) in %1").arg(QDir::toNativeSeparators(QDir(places.appData).filePath(QStringLiteral("GimzzyLarp")))),
                  QDir(places.appData).filePath(QStringLiteral("GimzzyLarp/data")));
     if (!places.localAppData.isEmpty()) {
-        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner")}) {
+        // clancy: clancy.exe's own default when started without its launcher
+        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner"), QStringLiteral("clancy")}) {
             const QString home = QDir(places.localAppData).filePath(folder);
             addSaves(r, seenSaves, QStringLiteral("A runner's saves in %1").arg(QDir::toNativeSeparators(home)), QDir(home).filePath(QStringLiteral("data")));
         }
@@ -535,7 +539,7 @@ RunnerDetect::Result RunnerDetect::scan(const Places& places, const QList<const 
     for (const Places::Prefix& prefix : places.prefixes) {
         addSaves(r, seenSaves, QStringLiteral("larp (GIMZZY) in %1").arg(QDir(prefix.appData).filePath(QStringLiteral("GimzzyLarp"))),
                  QDir(prefix.appData).filePath(QStringLiteral("GimzzyLarp/data")));
-        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner")}) {
+        for (const QString& folder : {QStringLiteral("victory"), QStringLiteral("darner"), QStringLiteral("clancy")}) {
             const QString home = QDir(prefix.localAppData).filePath(folder);
             addSaves(r, seenSaves, QStringLiteral("A runner's saves in %1").arg(home), QDir(home).filePath(QStringLiteral("data")));
         }
