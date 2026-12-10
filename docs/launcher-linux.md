@@ -26,6 +26,12 @@ larp (GIMZZY), Clancy, SandBar and Darner are `experimental` with their Windows 
 larp (Community, AMD) are `none` (the first builds from source with Visual Studio's C++ tools; on
 Linux larp (Community)'s own Linux package serves AMD cards). Custom runners are `none`.
 
+On Linux a release's `.zip` is unpacked with Info-ZIP's `unzip`. A zip made on Windows that separates
+folders with backslashes (VODKA's are) is unpacked into those folders all the same, and `unzip` then
+exits 1 with only a warning saying so; the launcher takes that exit as a success
+(`RunnerInstall::finishedCleanly`), and anything else it says or any other exit as a failure. Launchers
+up to 0.7.2 fail such an install.
+
 On Linux the launcher applies the block to the entry (`RunnerSpec::forLinux`): the block's own pin
 (`releaseTag`, `assetName`, `assetSha256`, optional `assetUrl`, `executable`, `fileSha256`)
 replaces the Windows one, setup steps listed in `wine.skipSetup` are dropped (larp's NVIDIA driver

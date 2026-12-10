@@ -33,6 +33,7 @@
 #include <QTest>
 #include <QTimeZone>
 #include <QUrl>
+#include <QtEndian>
 
 #include <tuple>
 
@@ -55,6 +56,36 @@ QString sha256(const QString& path)
     f.open(QIODevice::ReadOnly);
     h.addData(&f);
     return QString::fromLatin1(h.result().toHex());
+}
+
+quint32 crc32(const QByteArray& bytes)
+{
+    quint32 crc = 0xFFFFFFFFu;
+    for (const char c : bytes) {
+        crc ^= static_cast<unsigned char>(c);
+        for (int k = 0; k < 8; ++k)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+// A stored zip as a Windows tool makes one: made on MS-DOS's file system, its paths as given (with
+// backslashes between folders)
+QByteArray windowsZip(const QList<QPair<QString, QByteArray>>& files)
+{
+    const auto u16 = [](quint16 v) { QByteArray b(2, '\0'); qToLittleEndian(v, b.data()); return b; };
+    const auto u32 = [](quint32 v) { QByteArray b(4, '\0'); qToLittleEndian(v, b.data()); return b; };
+    QByteArray body, directory;
+    for (const auto& [path, bytes] : files) {
+        const QByteArray name = path.toUtf8();
+        const QByteArray common = u16(20) + u16(0) + u16(0) + u16(0) + u16(0x21) + u32(crc32(bytes)) + u32(quint32(bytes.size()))
+            + u32(quint32(bytes.size())) + u16(quint16(name.size())) + u16(0);
+        directory += u32(0x02014b50) + u16(20) + common + u16(0) + u16(0) + u16(0) + u32(0x20) + u32(quint32(body.size())) + name;
+        body += u32(0x04034b50) + common + name + bytes;
+    }
+    const quint16 count = quint16(files.size());
+    return body + directory + u32(0x06054b50) + u16(0) + u16(0) + u16(count) + u16(count) + u32(quint32(directory.size()))
+        + u32(quint32(body.size())) + u16(0);
 }
 
 }
@@ -89,6 +120,8 @@ private slots:
     void parsers();
     void installsReleaseAsset();
     void aReleaseFetchesItsFilesIntoThePackage();
+    void unzipsBackslashWarningAloneIsNoFailure();
+    void aZipMadeOnWindowsUnpacksIntoItsFolders();
     void installsStandaloneExecutable();
     void reinstallKeepsPlacedRuntime();
     void copyPlacedRuntimeCoversARebuildElsewhere();
@@ -1785,6 +1818,60 @@ void TestRunners::aReleaseFetchesItsFilesIntoThePackage()
     QVERIFY(!done.at(0).toBool());
     QVERIFY2(done.at(1).toString().contains(QStringLiteral("does not match the pinned SHA-256")), qPrintable(done.at(1).toString()));
     QVERIFY(!QFileInfo::exists(app.filePath(QStringLiteral("licenses/OTHER.txt"))));
+}
+
+// Info-ZIP's unzip exits 1 on a zip made on Windows with backslashes between folders, having unpacked
+// it into those folders all the same: that warning alone is no failure, and only from unzip
+void TestRunners::unzipsBackslashWarningAloneIsNoFailure()
+{
+    const QStringList unzip{QStringLiteral("unzip"), QStringLiteral("-q"), QStringLiteral("a.zip")};
+    const QString warning = QStringLiteral("warning:  /d/a.zip appears to use backslashes as path separators\n");
+    QVERIFY(RunnerInstall::finishedCleanly(unzip, 0, {}));
+    QVERIFY(RunnerInstall::finishedCleanly(unzip, 1, warning));
+    QVERIFY(!RunnerInstall::finishedCleanly(unzip, 1, {}));
+    QVERIFY(!RunnerInstall::finishedCleanly(unzip, 1, warning + QStringLiteral("   skipping: a.dll   unsupported compression method 99\n")));
+    QVERIFY(!RunnerInstall::finishedCleanly(unzip, 2, warning));
+    QVERIFY(!RunnerInstall::finishedCleanly({QStringLiteral("tar"), QStringLiteral("-xf"), QStringLiteral("a.zip")}, 1, warning));
+}
+
+// VODKA's release zips are made on Windows with backslashes between folders: an install puts each file
+// in its folder, with Windows' tar and with unzip elsewhere
+void TestRunners::aZipMadeOnWindowsUnpacksIntoItsFolders()
+{
+#ifndef Q_OS_WIN
+    if (QStandardPaths::findExecutable(QStringLiteral("unzip")).isEmpty())
+        QSKIP("no unzip on this machine");
+#endif
+    const QString zip = m_dir.filePath(QStringLiteral("windows-made.zip"));
+    {
+        QFile f(zip);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(windowsZip({{QStringLiteral("app.exe"), "program"},
+                            {QStringLiteral("shader-replace\\a.dxil"), "shader"},
+                            {QStringLiteral("licenses\\deep\\LICENSE.txt"), "licence"}}));
+    }
+    RunnerSpec spec;
+    spec.id = QStringLiteral("fixture-windows-zip");
+    spec.name = QStringLiteral("Windows zip fixture");
+    spec.install = RunnerSpec::Install::ReleaseAsset;
+    spec.releaseTag = QStringLiteral("v1.0");
+    spec.assetName = QStringLiteral("windows-made.zip");
+    spec.assetUrl = QUrl::fromLocalFile(zip).toString();
+    spec.assetSha256 = sha256(zip);
+    spec.executable = QStringLiteral("app.exe");
+    RunnerInstall installer(spec);
+    QSignalSpy finished(&installer, &RunnerInstall::finished);
+    installer.start();
+    QVERIFY(!finished.isEmpty() || finished.wait(30000));
+    QVERIFY2(finished.first().at(0).toBool(), qPrintable(finished.first().at(1).toString()));
+    const auto contents = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    const QDir app(spec.installDir());
+    QCOMPARE(contents(app.filePath(QStringLiteral("app.exe"))), QByteArray("program"));
+    QCOMPARE(contents(app.filePath(QStringLiteral("shader-replace/a.dxil"))), QByteArray("shader"));
+    QCOMPARE(contents(app.filePath(QStringLiteral("licenses/deep/LICENSE.txt"))), QByteArray("licence"));
 }
 
 void TestRunners::cancellingLeavesNoFailure()
