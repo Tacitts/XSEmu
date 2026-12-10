@@ -443,9 +443,14 @@ QString readRunner(const QJsonObject& o, RunnerSpec* out)
     }
     for (const QJsonValue& v : r.array("fetches")) {
         Reader f(v.toObject(), QStringLiteral("fetches[]."));
-        RunnerSpec::Fetch fetch{f.str("url", true), f.str("sha256", kSha256, QStringLiteral("is not a lowercase SHA-256")), f.str("to", true)};
+        RunnerSpec::Fetch fetch{f.str("url", true), f.str("sha256", kSha256, QStringLiteral("is not a lowercase SHA-256")), f.str("to", true), f.str("member"),
+                                f.str("archiveSha256", kSha256, QStringLiteral("is not a lowercase SHA-256"))};
         if (fetch.sha256.isEmpty())
             f.failField(QStringLiteral("sha256"), QStringLiteral("is missing"));
+        if (!fetch.member.isEmpty() && !isInside(fetch.member))
+            f.failField(QStringLiteral("member"), QStringLiteral("is not a path inside the archive"));
+        if (fetch.member.isEmpty() != fetch.archiveSha256.isEmpty())
+            f.failField(QStringLiteral("archiveSha256"), fetch.member.isEmpty() ? QStringLiteral("is set without a member") : QStringLiteral("is missing for the member"));
         if (!fetch.url.isEmpty() && !isHttps(fetch.url))
             f.failField(QStringLiteral("url"), QStringLiteral("is not an https URL"));
         if (!fetch.to.isEmpty() && !isInside(fetch.to))

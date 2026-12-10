@@ -88,6 +88,7 @@ private slots:
     void parsers_data();
     void parsers();
     void installsReleaseAsset();
+    void aReleaseFetchesItsFilesIntoThePackage();
     void installsStandaloneExecutable();
     void reinstallKeepsPlacedRuntime();
     void copyPlacedRuntimeCoversARebuildElsewhere();
@@ -1719,6 +1720,72 @@ void TestRunners::installsReleaseAsset()
     QVERIFY(gone.wait(10000));
     QVERIFY(gone.first().at(1).toBool());
     QCOMPARE(m.status(id).state, RunnerManager::State::NotInstalled);
+}
+
+// A release's fetches land in the unpacked package before it is put in place: a plain file, a zip
+// archive's member, never over a file the package carries, and from the installed copy when it matches.
+void TestRunners::aReleaseFetchesItsFilesIntoThePackage()
+{
+    if (!QFileInfo::exists(m_zip) || !QFileInfo::exists(m_sourceZip))
+        QSKIP("no zip tool on this machine");
+    const QString extra = m_dir.filePath(QStringLiteral("fetch-source/extra.dll"));
+    QVERIFY(QDir().mkpath(QFileInfo(extra).absolutePath()));
+    {
+        QFile f(extra);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("a third-party DLL");
+    }
+    const QString readme = QString::fromLatin1(QCryptographicHash::hash("runner source from an archive\n", QCryptographicHash::Sha256).toHex());
+    RunnerSpec spec;
+    spec.id = QStringLiteral("fixture-fetches");
+    spec.name = QStringLiteral("Fetches fixture");
+    spec.install = RunnerSpec::Install::ReleaseAsset;
+    spec.releaseTag = QStringLiteral("v1.0");
+    spec.assetName = QStringLiteral("fake-1.0.zip");
+    spec.assetUrl = QUrl::fromLocalFile(m_zip).toString();
+    spec.assetSha256 = sha256(m_zip);
+    spec.executable = QStringLiteral("native/engine");
+    spec.fetches = {{QUrl::fromLocalFile(extra).toString(), sha256(extra), QStringLiteral("bin/extra.dll")},
+                    {QUrl::fromLocalFile(m_sourceZip).toString(), readme, QStringLiteral("licenses/README.txt"), QStringLiteral("README"), sha256(m_sourceZip)},
+                    {QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("nowhere.dll"))).toString(), QString(64, QLatin1Char('0')), QStringLiteral("runtime.dll")}};
+    const auto install = [](const RunnerSpec& s) {
+        RunnerInstall installer(s);
+        QSignalSpy finished(&installer, &RunnerInstall::finished);
+        installer.start();
+        if (finished.isEmpty())
+            finished.wait(30000);
+        return finished.isEmpty() ? QVariantList{false, QStringLiteral("timed out")} : finished.first();
+    };
+    QVariantList done = install(spec);
+    QVERIFY2(done.at(0).toBool(), qPrintable(done.at(1).toString()));
+    const QDir app(QDir(spec.installDir()).filePath(QStringLiteral("fake-1.0"))); // the release's one folder is kept
+    QCOMPARE(sha256(app.filePath(QStringLiteral("bin/extra.dll"))), sha256(extra));
+    QCOMPARE(sha256(app.filePath(QStringLiteral("licenses/README.txt"))), readme);
+    QFile runtime(app.filePath(QStringLiteral("runtime.dll")));
+    QVERIFY(runtime.open(QIODevice::ReadOnly));
+    QCOMPARE(runtime.readAll(), QByteArray("runtime.dll")); // the package's own file is kept
+    QVERIFY(!QFileInfo::exists(QDir(Paths::runnerDir(spec.id)).filePath(QStringLiteral("download/fetches"))));
+
+    // an update copies an unchanged file from the installed copy: its download is not asked for again
+    QVERIFY(QFile::remove(extra));
+    spec.releaseTag = QStringLiteral("v1.1");
+    done = install(spec);
+    QVERIFY2(done.at(0).toBool(), qPrintable(done.at(1).toString()));
+    QFile copied(app.filePath(QStringLiteral("bin/extra.dll")));
+    QVERIFY(copied.open(QIODevice::ReadOnly));
+    QCOMPARE(copied.readAll(), QByteArray("a third-party DLL"));
+    QFile log(RunnerInstall::logPath(spec.id));
+    QVERIFY(log.open(QIODevice::ReadOnly));
+    QVERIFY(QString::fromUtf8(log.readAll()).contains(QStringLiteral("bin/extra.dll is the installed copy's")));
+
+    // a member that is not the pinned file is never installed
+    spec.releaseTag = QStringLiteral("v1.2");
+    spec.fetches[1].to = QStringLiteral("licenses/OTHER.txt");
+    spec.fetches[1].sha256 = QString(64, QLatin1Char('1'));
+    done = install(spec);
+    QVERIFY(!done.at(0).toBool());
+    QVERIFY2(done.at(1).toString().contains(QStringLiteral("does not match the pinned SHA-256")), qPrintable(done.at(1).toString()));
+    QVERIFY(!QFileInfo::exists(app.filePath(QStringLiteral("licenses/OTHER.txt"))));
 }
 
 void TestRunners::cancellingLeavesNoFailure()

@@ -250,6 +250,15 @@ void TestRunnerCatalog::anEntryThatBreaksARuleIsLeftOutByName()
                                      {QStringLiteral("toFile"), QStringLiteral("b.txt")}, {QStringLiteral("oldPrefix"), QStringLiteral("A_")}, {QStringLiteral("newPrefix"), QStringLiteral("B_")}}}),
          QStringLiteral("fromRunner")},
         {with(releaseRunner(QStringLiteral("odd-tool")), QStringLiteral("toolchains"), QJsonArray{QStringLiteral("zig")}), QStringLiteral("zig")},
+        {with(releaseRunner(QStringLiteral("fetch-half")), QStringLiteral("fetches"),
+              QJsonArray{QJsonObject{{QStringLiteral("url"), QStringLiteral("https://example.org/a.zip")}, {QStringLiteral("sha256"), QString(64, QLatin1Char('b'))},
+                                     {QStringLiteral("to"), QStringLiteral("bin/a.dll")}, {QStringLiteral("member"), QStringLiteral("a.dll")}}}),
+         QStringLiteral("archiveSha256")},
+        {with(releaseRunner(QStringLiteral("fetch-out")), QStringLiteral("fetches"),
+              QJsonArray{QJsonObject{{QStringLiteral("url"), QStringLiteral("https://example.org/a.zip")}, {QStringLiteral("sha256"), QString(64, QLatin1Char('b'))},
+                                     {QStringLiteral("to"), QStringLiteral("bin/a.dll")}, {QStringLiteral("member"), QStringLiteral("../a.dll")},
+                                     {QStringLiteral("archiveSha256"), QString(64, QLatin1Char('c'))}}}),
+         QStringLiteral("member")},
         {with(releaseRunner(QStringLiteral("good")), QStringLiteral("name"), QStringLiteral("A second good")), QStringLiteral("taken")},
     };
     QJsonArray runners{good};

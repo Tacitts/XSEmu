@@ -153,10 +153,14 @@ struct RunnerSpec {
     QStringList toolchains;  //   bootstrapped first, in order: "git", "msvc" (VS C++ build tools), "rust"
     struct Fetch {
         QString url;
-        QString sha256;
-        QString to;          // relative to the checkout
+        QString sha256;        // of the file put at to (the member, when one is named)
+        QString to;            // relative to the checkout, or for a release to the unpacked package's root
+        QString member;        // a path inside the zip archive at url to take; empty: url is the file
+        QString archiveSha256; // of the archive at url, when member is named
     };
-    QList<Fetch> fetches;    //   files the build needs that the repository does not carry
+    // Files the build needs that the repository does not carry, or that a release package leaves for
+    // its own script to download (a file the package already has at to is kept)
+    QList<Fetch> fetches;
     QList<QStringList> buildSteps; // commands run in the checkout, each {program, args...}
     QList<QPair<QString, QString>> artifacts; // {built file relative to the target dir, file in bin}
     QString executable;      // the runner's program, relative to its install dir
